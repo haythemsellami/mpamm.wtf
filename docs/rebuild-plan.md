@@ -202,9 +202,12 @@ done with the script.
 - [x] `chain`: JSON-RPC client (calls, batches, URL-free errors); pinned reads with
       explicit gas arrive with the quote engine (M9), the hosted hot client with fallback
       mode (M14)
-- [ ] Revisions: dated, one-shot history repairs as data (`historyRevisions` /
-      `gasRevisions` / `markets`); the table exists, the logic lands with the first venue
-      that declares one (M5)
+- [x] Revisions: dated, one-shot history repairs as data (`historyRevisions` /
+      `markets`): built with M13's history repairs, today's markers adopted
+- [ ] Gas revisions (today's `gasRevisions`: ThogAMM's `params-pushed-topic`, Capricorn's
+      `receipts-by-block`): a venue whose gas rules change needs its past days re-costed
+      from blocks; history repairs never touch gas, so this is a job kind of its own
+      (blocks from the archive pool, the venue's rules, its venue-days replaced as exact)
 
 On the host (2026-11-27), with no venues: every final block committed from the ring at a
 lag of 1–2 blocks, no holds; stopped by SIGTERM and restarted 30 s later, it resumed at
@@ -342,7 +345,11 @@ sits within today's estimate's error band per venue.
       horizon; `mpamm-tools archive-marks` against `server/scripts/archive-marks.ts`). Four
       real Bybit days (MONUSDT, USDCUSDT) replay byte-identical to today's cache files. A
       closed day takes ~1.5 min to fetch (1-second klines dominate: 8–23 s a symbol-day)
-- [ ] Quote stats (with the stream, M11)
+- [x] Quote stats (`/api/quotes/stats`, five-minute windows per venue): against
+      production's for the same window, 2026-11-28, every venue's median within 0.02 bp
+      on MON/USDC, ETH/USDC and wANTx/USDC (Uniswap v4's MON/USDC 1.6 bp apart on
+      different samples); the service samples ThogAMM ~4% less often (late frames, M10's
+      RPC cores) and quotes Metric's wANTx pool, which production's Metric fails on
 
 **Done when:** for a recorded day, markouts match today's within the expected shift from
 the precise anchor, and every analytics endpoint's numbers match today's.
