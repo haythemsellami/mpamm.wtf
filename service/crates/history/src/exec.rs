@@ -93,6 +93,63 @@ pub fn day_start_s(day: &str) -> Option<u64> {
     u64::try_from(days * 86_400).ok()
 }
 
+/// The first block at or after `ts` (seconds) in `floor..=hi`; `hi + 1`
+/// when even `hi` is earlier. The search starts a little below the
+/// target, estimated from the chain's recent block rate, rather than at
+/// `floor`, which a node holding only recent history can't read; it steps
+/// back while still too late, then interpolates over block timestamps,
+/// falling back to halving. `at` reads a block's timestamp (seconds).
+pub async fn first_block_at<F, Fut>(at: F, ts: u64, floor: u64, hi: u64) -> Result<u64, String>
+where
+    F: Fn(u64) -> Fut,
+    Fut: std::future::Future<Output = Result<u64, String>>,
+{
+    let mut hi_ts = at(hi).await?;
+    if hi_ts < ts {
+        return Ok(hi + 1);
+    }
+    let mut hi = hi;
+    let probe = hi.saturating_sub(100).max(floor);
+    let rate = if probe < hi {
+        let p_ts = at(probe).await?;
+        (hi_ts.saturating_sub(p_ts) as f64 / (hi - probe) as f64).max(1e-3)
+    } else {
+        1.0
+    };
+    let mut span = ((hi_ts - ts) as f64 / rate * 1.05).ceil() as u64 + 16;
+    let (mut lo, mut lo_ts) = loop {
+        let lo = hi.saturating_sub(span).max(floor);
+        let lo_ts = at(lo).await?;
+        if lo_ts < ts {
+            break (lo, lo_ts);
+        }
+        if lo == floor {
+            return Ok(floor);
+        }
+        (hi, hi_ts) = (lo, lo_ts);
+        span = span / 2 + 16;
+    };
+    let mut halve = false;
+    while hi - lo > 1 {
+        let guess = if halve || hi_ts <= lo_ts {
+            lo + (hi - lo) / 2
+        } else {
+            let g = lo as u128 + (ts - lo_ts) as u128 * (hi - lo) as u128 / (hi_ts - lo_ts) as u128;
+            (g as u64).clamp(lo + 1, hi - 1)
+        };
+        let width = hi - lo;
+        let t = at(guess).await?;
+        if t < ts {
+            (lo, lo_ts) = (guess, t);
+        } else {
+            (hi, hi_ts) = (guess, t);
+        }
+        // Interpolation that didn't halve the bracket halves next time.
+        halve = (hi - lo) * 2 > width;
+    }
+    Ok(hi)
+}
+
 pub struct Executor {
     pub pool: Arc<ArchivePool>,
     pub writer: Writer,
@@ -131,59 +188,9 @@ impl Executor {
         v.discover(&ChainCx { rpc: &self.local, registry: self.registry }).await.map_err(|e| e.to_string())
     }
 
-    /// The first block at or after `ts` (seconds) in `floor..=hi`; `hi + 1`
-    /// when even `hi` is earlier. The search starts a little below the
-    /// target, estimated from the chain's recent block rate, rather than at
-    /// `floor`, which a node holding only recent history can't read; it steps
-    /// back while still too late, then interpolates over block timestamps,
-    /// falling back to halving.
     async fn first_block_at(&self, ts: u64, floor: u64, hi: u64) -> Result<u64, String> {
-        let at =
-            |n: u64| async move { Ok::<u64, String>(self.pool.timestamps(&[n]).await.map_err(|e| e.to_string())?[0]) };
-        let mut hi_ts = at(hi).await?;
-        if hi_ts < ts {
-            return Ok(hi + 1);
-        }
-        let mut hi = hi;
-        let probe = hi.saturating_sub(100).max(floor);
-        let rate = if probe < hi {
-            let p_ts = at(probe).await?;
-            (hi_ts.saturating_sub(p_ts) as f64 / (hi - probe) as f64).max(1e-3)
-        } else {
-            1.0
-        };
-        let mut span = ((hi_ts - ts) as f64 / rate * 1.05).ceil() as u64 + 16;
-        let (mut lo, mut lo_ts) = loop {
-            let lo = hi.saturating_sub(span).max(floor);
-            let lo_ts = at(lo).await?;
-            if lo_ts < ts {
-                break (lo, lo_ts);
-            }
-            if lo == floor {
-                return Ok(floor);
-            }
-            (hi, hi_ts) = (lo, lo_ts);
-            span = span / 2 + 16;
-        };
-        let mut halve = false;
-        while hi - lo > 1 {
-            let guess = if halve || hi_ts <= lo_ts {
-                lo + (hi - lo) / 2
-            } else {
-                let g = lo as u128 + (ts - lo_ts) as u128 * (hi - lo) as u128 / (hi_ts - lo_ts) as u128;
-                (g as u64).clamp(lo + 1, hi - 1)
-            };
-            let width = hi - lo;
-            let t = at(guess).await?;
-            if t < ts {
-                (lo, lo_ts) = (guess, t);
-            } else {
-                (hi, hi_ts) = (guess, t);
-            }
-            // Interpolation that didn't halve the bracket halves next time.
-            halve = (hi - lo) * 2 > width;
-        }
-        Ok(hi)
+        let at = |n: u64| async move { Ok(self.pool.timestamps(&[n]).await.map_err(|e| e.to_string())?[0]) };
+        first_block_at(at, ts, floor, hi).await
     }
 
     /// Runs one job to its end, or to the first failure (the job resumes at

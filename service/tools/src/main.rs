@@ -16,6 +16,7 @@
 //! half of the depth parity check (see `depth.rs`).
 
 mod depth;
+mod gas_day;
 mod load;
 mod migrate;
 mod parity;
@@ -201,6 +202,24 @@ enum Cmd {
         to: u64,
         #[arg(long, env = "RPC_URL", default_value = "http://127.0.0.1:8080")]
         rpc: String,
+    },
+    /// One UTC day's gas per venue recounted from the node's receipts, beside
+    /// the pipeline's costing of the same blocks and (with `--db`) the day's
+    /// stored rows; exits 1 on any difference.
+    GasDay {
+        #[arg(long)]
+        day: String,
+        #[arg(long, env = "RPC_URL", default_value = "http://127.0.0.1:8080")]
+        rpc: String,
+        /// A database to compare with (opened read-only).
+        #[arg(long)]
+        db: Option<PathBuf>,
+        /// Only these venues (comma-separated); default every venue.
+        #[arg(long, value_delimiter = ',')]
+        venues: Vec<String>,
+        /// Batches of 25 blocks read ahead.
+        #[arg(long, default_value_t = 2)]
+        inflight: usize,
     },
     /// The live checklist for a venue module's PR (today's verify-adapter):
     /// registry entry, discovery, quotes, watch set, a recent window decoded,
@@ -511,127 +530,18 @@ async fn decode_range(
 }
 
 async fn gas_check(venue_id: &str, from: u64, to: u64, rpc_url: &str) -> Result<(), String> {
-    use std::sync::Arc;
-    let registry = Registry::get();
     let rpc = Rpc::new("node", rpc_url, Duration::from_secs(60));
-    let venue = mpamm_venues::all().into_iter().find(|v| v.id() == venue_id).ok_or(format!("no venue {venue_id}"))?;
-    venue.discover(&ChainCx { rpc: &rpc, registry }).await.map_err(|e| e.to_string())?;
-    // As the pipeline does: a venue may load a gas source in decode (WOOFi's
-    // persisted Wooracles), so one empty block is decoded before the sources
-    // are read, and each block after.
-    let state = VenueState::new(std::collections::HashMap::new());
-    let empty = mpamm_core::FinalBlock {
-        number: from,
-        hash: [0; 32],
-        parent_hash: [0; 32],
-        timestamp: 0,
-        proposal_ns: None,
-        base_fee: 0,
-        txns: vec![],
-        logs: vec![],
-        origin: mpamm_core::Origin::Rpc("warm-up".into()),
-    };
-    let _ = venue.decode(&DecodeCx { registry, pricer: &mpamm_core::NoPrices, state: &state }, &empty);
-    state.take_pending();
-    let sources = venue.gas_sources().map_err(|e| e.to_string())?.ok_or("venue has no gas sources")?;
-    // The recount reads receipts, independently of the pipeline's rules: a
-    // transaction is the venue's when it is sent to a destination, when its
-    // receipt holds one of the venue's gas logs, or when it calls a relay
-    // naming one of the relay's targets in its head word.
-    let dests: std::collections::HashSet<String> =
-        sources.destinations.iter().map(|d| format!("0x{}", hex(d))).collect();
-    let gas_logs: std::collections::HashSet<(String, String)> =
-        sources.logs.iter().map(|(a, t)| (format!("0x{}", hex(a)), format!("0x{}", hex(t)))).collect();
-    let relays: Vec<(String, String, usize, std::collections::HashSet<String>)> = sources
-        .relays
-        .iter()
-        .map(|r| {
-            let targets = if r.targets.is_empty() { &sources.destinations } else { &r.targets };
-            (
-                format!("0x{}", hex(&r.address)),
-                format!("0x{}", hex(&r.selector)),
-                r.target_word,
-                targets.iter().map(|t| hex(t)).collect(),
-            )
-        })
-        .collect();
-    let relayed = |tx: &Value| {
-        let to = tx["to"].as_str().unwrap_or("").to_ascii_lowercase();
-        let input = tx["input"].as_str().unwrap_or("").to_ascii_lowercase();
-        relays.iter().any(|(addr, sel, word, targets)| {
-            let at = 10 + 64 * word; // "0x" + selector, then 32-byte words
-            *addr == to
-                && input.starts_with(sel.as_str())
-                && input.get(at..at + 24).is_some_and(|z| z.bytes().all(|b| b == b'0'))
-                && input.get(at + 24..at + 64).is_some_and(|a| targets.contains(a))
-        })
-    };
-    let watch = venue.watch().map_err(|e| e.to_string())?;
-    let venues: Vec<Arc<dyn mpamm_core::Venue>> = vec![venue];
-    let (mut a_mon, mut a_txs, mut b_mon, mut b_txs, mut differ) = (0.0f64, 0u64, 0.0f64, 0u64, 0u64);
-    let mut n = from;
-    while n <= to {
-        let end = (n + 24).min(to);
-        let nums: Vec<u64> = (n..=end).collect();
-        let blocks: Vec<(&str, Value)> =
-            nums.iter().map(|b| ("eth_getBlockByNumber", json!([quantity(*b), true]))).collect();
-        let receipts: Vec<(&str, Value)> =
-            nums.iter().map(|b| ("eth_getBlockReceipts", json!([quantity(*b)]))).collect();
-        let (bs, rs) = (
-            rpc.batch(&blocks).await.map_err(|e| e.to_string())?,
-            rpc.batch(&receipts).await.map_err(|e| e.to_string())?,
+    let venues = gas_day::venues(&rpc, &[venue_id.to_string()]).await?;
+    venues[0].gas_sources().map_err(|e| e.to_string())?.ok_or("venue has no gas sources")?;
+    let got = gas_day::recount(&rpc, &venues, from, to, 2, |_| {}).await?;
+    let mut differ = 0;
+    for (id, r) in &got {
+        println!(
+            "{id} {from}..={to}: pipeline {} txs {:.12} MON; receipts {} txs {:.12} MON; blocks differing {}",
+            r.pipeline.txs, r.pipeline.mon, r.receipts.txs, r.receipts.mon, r.blocks_differing
         );
-        for ((num, b), r) in nums.iter().zip(bs).zip(rs) {
-            let b = b.map_err(|e| format!("block {num}: {e}"))?;
-            let r = r.map_err(|e| format!("receipts {num}: {e}"))?;
-            // The pipeline's view: the block with its watched logs, as RPC
-            // repair builds it (the logs taken from the receipts here).
-            let all_logs: Vec<Value> = r
-                .as_array()
-                .ok_or("receipts")?
-                .iter()
-                .flat_map(|rc| rc["logs"].as_array().cloned().unwrap_or_default())
-                .collect();
-            let block = mpamm_core::FinalBlock::from_rpc(&b, &Value::Array(all_logs), &watch, "node")
-                .map_err(|e| e.to_string())?;
-            let cx = DecodeCx { registry, pricer: &mpamm_core::NoPrices, state: &state };
-            let _ = venues[0].decode(&cx, &block);
-            state.take_pending();
-            let rules = mpamm_pipeline::gas::GasRules::of(&venues).map_err(|e| e.to_string())?;
-            let acc = rules.accrue(&block);
-            let (am, at) = acc.first().map_or((0.0, 0), |g| (g.mon, g.txs));
-            let (mut bm, mut bt) = (0.0, 0u64);
-            let txs = b["transactions"].as_array().ok_or("transactions")?;
-            for (i, rc) in r.as_array().ok_or("receipts")?.iter().enumerate() {
-                let to = rc["to"].as_str().unwrap_or("").to_ascii_lowercase();
-                let logged = rc["logs"].as_array().is_some_and(|ls| {
-                    ls.iter().any(|l| {
-                        let addr = l["address"].as_str().unwrap_or("").to_ascii_lowercase();
-                        let t0 = l["topics"][0].as_str().unwrap_or("").to_ascii_lowercase();
-                        gas_logs.contains(&(addr, t0))
-                    })
-                });
-                if dests.contains(&to) || logged || txs.get(i).is_some_and(&relayed) {
-                    let used = mpamm_chain::parse_quantity_u128(&rc["gasUsed"]).unwrap_or(0);
-                    let price = mpamm_chain::parse_quantity_u128(&rc["effectiveGasPrice"]).unwrap_or(0);
-                    bm += (used * price) as f64 / 1e18;
-                    bt += 1;
-                }
-            }
-            if at != bt || (am - bm).abs() > 1e-15 * am.abs().max(1.0) {
-                differ += 1;
-                if differ <= 5 {
-                    eprintln!("block {num}: headers {at} txs {am} MON; receipts {bt} txs {bm} MON");
-                }
-            }
-            a_mon += am;
-            a_txs += at;
-            b_mon += bm;
-            b_txs += bt;
-        }
-        n = end + 1;
+        differ += r.blocks_differing;
     }
-    println!("{venue_id} {from}..={to}: pipeline {a_txs} txs {a_mon:.12} MON; receipts {b_txs} txs {b_mon:.12} MON; blocks differing {differ}");
     if differ > 0 {
         return Err("gas differs".into());
     }
@@ -702,6 +612,9 @@ async fn main() {
             decode_range(&venue, from, to, &rpc, chunk, live_prices_secs, skip_gas_only).await
         }
         Cmd::GasCheck { venue, from, to, rpc } => gas_check(&venue, from, to, &rpc).await,
+        Cmd::GasDay { day, rpc, db, venues, inflight } => {
+            gas_day::run(&day, &rpc, db.as_deref(), &venues, inflight).await
+        }
         Cmd::Migrate { from, to } => migrate::migrate(&from, &to),
         Cmd::Relabel { db, from, to, rpc, dry_run } => relabel::relabel(&db, &rpc, from, to, dry_run).await,
         Cmd::StreamLoad { url, clients, secs, ramp_ms, market, size } => {
