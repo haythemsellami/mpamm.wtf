@@ -22,7 +22,7 @@ workspace.
 | `crates/types` (`mpamm-types`) | Data types in today's JSON shapes, REST and stream payloads included. |
 | `crates/api` (`mpamm-api`) | Today's HTTP API and `/stream` protocol (`mpamm.v2.gzip` / `mpamm.v2.json`) on axum, behind the `ApiSource` trait, so the web app runs unchanged against the service. `cargo run -p mpamm-api --example fake` serves synthetic live data on 127.0.0.1:8787 for `npm -w web run dev`. |
 | `crates/chain` (`mpamm-chain`) | JSON-RPC over HTTP (calls, batches, block headers). Errors never carry a URL, so hosted keys can't reach a log. |
-| `tools` (`mpamm-tools`) | Verification: `decode-range` and `quote-at` (parity with today's adapters at the same blocks), `gas-check` (a block range's gas against a receipts recount), `verify-venue` (a venue module's live checklist), `parity` (the shadow run against production's API), `depth-at` (depth curves at one block, against `server/scripts/depth-at.ts` with `compare-depth.py`; `--follow-secs` measures a pass's cadence and cost), `archive-marks` (trades marked from the archives, against `server/scripts/archive-marks.ts`), `migrate` (today's database into the new schema), `repair` (a database's history repairs run as the service runs them, on a copy), `stream-load` (many viewers on the stream at once: bytes, gaps, cuts, proposal → receive), `relabel` (stored UNKNOWN trades attributed again after an attribution change). |
+| `tools` (`mpamm-tools`) | Verification: `decode-range` and `quote-at` (parity with today's adapters at the same blocks), `gas-check` (a block range's gas against a receipts recount), `gas-day` (a UTC day's gas for every venue against a receipts recount and the day's stored rows), `verify-venue` (a venue module's live checklist), `parity` (the shadow run against production's API), `depth-at` (depth curves at one block, against `server/scripts/depth-at.ts` with `compare-depth.py`; `--follow-secs` measures a pass's cadence and cost), `archive-marks` (trades marked from the archives, against `server/scripts/archive-marks.ts`), `migrate` (today's database into the new schema), `repair` (a database's history repairs run as the service runs them, on a copy), `stream-load` (many viewers on the stream at once: bytes, gaps, cuts, proposal → receive), `relabel` (stored UNKNOWN trades attributed again after an attribution change). |
 | `reader` (`mpamm-reader`) | The phase-1 tool: follows the ring, records each height's timeline, repairs lost heights over RPC, and writes daily files, a cursor and a health file. Decodes no venue data. |
 
 The execution-event SDK (`monad-event-ring`, `monad-exec-events`) is pinned to the
@@ -69,6 +69,14 @@ against production, per venue over the blocks both have finished:
 
 ```bash
 ssh <node-host> 'sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools parity --db /var/lib/mpamm/data-shadow/mpamm.db --hours 2'
+```
+
+Every route the dashboard reads, against production's (shapes path by path; the venue
+registry and the leaderboard by value):
+
+```bash
+ssh -N -L 18787:127.0.0.1:8787 <node-host> &
+service/tools/compare-rest.py --service http://localhost:18787
 ```
 
 Health statuses, alerts and what to do about each are in

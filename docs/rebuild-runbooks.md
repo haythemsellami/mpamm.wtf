@@ -168,6 +168,10 @@ sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools relabel --db /var/lib/mpamm/data/mp
 sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools stream-load --clients 1000 --secs 60
 # the history repairs a database would run (records adopted markers; run on a copy)
 sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools repair --db <copy> --plan-only
+# a closed UTC day's gas for every venue, recounted from receipts, against its stored rows (~20 min)
+sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools gas-day --day <YYYY-MM-DD> --db /var/lib/mpamm/data/mpamm.db
 # one venue's gas over a block range, recounted from receipts independently of its rules
 sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools gas-check --venue hanji --from <a> --to <b>
+# from a laptop with the service's port forwarded: every dashboard route against production's
+service/tools/compare-rest.py --service http://localhost:18787
 ```

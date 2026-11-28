@@ -232,8 +232,10 @@ registry and types round-trip into the web build.
 - [x] Archived exchange prices for closed days (`closed-day-prices.ts`, `history/cex.ts`):
       built in M7 with the archives markouts need (`archives::ClosedDayPrices`, a `Pricer`
       as of a time; wired when history replays land)
-- [ ] Reference starvation notes: with the notes model in M14 (`/api/health` already
-      reports each feed's age and how many pairs have a reference)
+- [x] Reference starvation notes (`mpamm/src/reference_notes.rs`): today's
+      `reference.starved` / `reference.parity` / `reference.recovered`, same messages, a
+      closed market neither starting nor ending one, checked every second after a minute's
+      warm-up; a note is cleared when its cause ends (`NoteBuffer::drop`, today's `dropNote`)
 
 On the node host (2026-11-27): all three feeds live and all 86 of 86 pairs priced,
 wrapped xStocks included.
@@ -298,6 +300,15 @@ fills for one full recorded day match today's database id-for-id with exact USD.
       header in the final block: the lookup that could fail today can't
 - [x] Fallback path: a block read over RPC carries every transaction, so gas stays exact
 - [ ] Three sampled days recounted per venue, once every venue is ported
+      (`mpamm-tools gas-day`: every venue in one pass over a UTC day, each receipt's
+      `gasUsed × effectiveGasPrice` against the pipeline's header costing and the stored
+      rows). 2026-11-27, all 286,032 blocks: the header costing equals the receipts
+      recount for every venue to the last digit (Hanji 1,436,012 transactions, 24,954.007
+      MON; ThogAMM 292,468, 13,298.391; POE 286,002, 1,058.387; Metric 124,400, 888.374;
+      WOOFi 7,757, 312.131; Capricorn 348, 3.544), 20 minutes on the host. Today's
+      estimate that day against the recount: WOOFi +48.7% MON, Hanji −10.6%, Metric −1.5%,
+      ThogAMM −1.2%, POE +0.5%, Capricorn exact. The stored side needs a day the shadow
+      run kept whole: 11-28, 11-29 and 11-30 run on the host after each closes
 
 **Done when:** exact gas for three sampled days equals an independent chain recount, and
 sits within today's estimate's error band per venue.
@@ -310,6 +321,10 @@ sits within today's estimate's error band per venue.
       production's: production's Bybit USDC cross is frozen at its startup snapshot
       (Bybit's spot ticker stream has no bid/ask); the rebuild reads the top of book.
 - [x] Markout curves (complete curves only, rounded as today)
+- [x] Wrapped xStocks marked like any pair: until 2026-11-28 20:37 UTC the wrapper-rate
+      history kept a read only when the rate changed, so a markout more than 5 minutes
+      after a rate's first read found no rate and stayed empty (found by
+      `compare-rest.py`; the shadow run's earlier wrapped trades keep empty markouts)
 - [x] Analytics: leaderboard and markout-curve aggregation, identical to today's on
       2,518 synthetic fills, every float bit-equal (`crates/analytics`)
 - [x] Trades carry their time source (proposal time, block second over RPC, migrated)
@@ -347,7 +362,7 @@ the precise anchor, and every analytics endpoint's numbers match today's.
       (`mpamm-tools parity`: trades per venue over a common block window against
       production's `/api/fills`, per venue-day volume on whole days against `/api/volume`,
       crypto-quoted pricing drift reported apart; runs hourly on the host)
-- [ ] Exact-gas check against a chain recount for sampled days
+- [ ] Exact-gas check against a chain recount for sampled days (M6's `gas-day` runs)
 - [ ] Gap and restart drills during the run (restart 1, 2026-11-27: stopped at block
       125,826,805, resumed at 125,826,806 from the ring, 0 gaps, 0 holds)
 
@@ -434,6 +449,13 @@ most 60 ms. *(DevOps: CPU set for the service.)*
       volume, the store's fills, gas and analytics; 26 unit, 22 REST and 16 stream tests,
       plus the source end to end behind the real router
 - [ ] REST: every endpoint the UI uses today, with the rebuild's semantics
+      (`service/tools/compare-rest.py`, every route against production's: shapes path by
+      path, the venue registry and the leaderboard by value). 2026-11-28: every route the
+      same shape, the registry identical field for field; its first run found the top
+      bar's RPC chip missing (`state.rpc`, now the node, fallback mode's hosted node, or
+      down after 5 s without a block) and wrapped-xStock trades without markouts (a
+      wrapper rate unchanged for 5 minutes fell out of its history; fixed 2026-11-28 20:37
+      UTC, so the 1-day leaderboard converges from 11-29 and the 7-day one from 12-05)
       (`/api/bootstrap`, `/api/markets`, `/api/quotes`, `/api/quotes/history`,
       `/api/quotes/stats`, `/api/fills`, `/api/volume`, `/api/gas`, `/api/venues`,
       `/api/leaderboard`, `/api/leaderboard/publication`, `/api/markout-curves`,
