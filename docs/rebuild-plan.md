@@ -40,7 +40,7 @@ path for M8.
 | M2 | CI, release artifacts, deploy script | 1 | — | registry credentials (publishing only); the unit edit (deploy rehearsal) | In progress |
 | M3 | Service skeleton: crates, config, store, commit pipeline, registry | 2 | M1 | — | Done (types' TS export moves to M11) |
 | M4 | Pricing: exchange feeds, references, late-decode pricing | 2 | M3 | — | Done (archives → M7; USD parity checked in M8) |
-| M5 | Venue discovery and decode ports (11 venues) | 2 | M3, M4 | archive RPC URLs (backfill) | All 11 ported; verify-venue and adapters.md left |
+| M5 | Venue discovery and decode ports (11 venues) | 2 | M3, M4 | archive RPC URLs (backfill) | Done: all 11 ported, each passing `verify-venue` live |
 | M6 | Exact gas and attribution | 2 | M5 | — | Built; 3-day recount pending |
 | M7 | Markouts and analytics | 2 | M4, M5 | — | Built, archives included |
 | M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | env file | Shadow run with all 11 venues under way; parity hourly |
@@ -280,7 +280,10 @@ test ported:
       the block and asks for a rediscovery
 - [x] Lunarbase (paused; decode only until it resumes): 42 trades over 20,000 blocks of
       2026-08 identical
-- [x] `mpamm-tools verify-venue` (port of `verify-adapter`): POE passes every check live
+- [x] `mpamm-tools verify-venue` (port of `verify-adapter`): all 11 venues pass every
+      check live on the host (2026-11-28); the warnings are expected ones (no Kraken book
+      for EWYx, SMHx or MUx, so their pairs have no reference on either system; Clober's
+      vault books priced away from mid; Lunarbase paused)
 - [x] The Rust venue guide: [rebuild-venues.md](rebuild-venues.md) (`adapters.md` stays
       for today's TypeScript adapters until the switch-over) venue modules
 
