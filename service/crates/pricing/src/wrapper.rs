@@ -81,7 +81,7 @@ impl WrapperRates {
         self.history
             .write()
             .entry(key.to_string())
-            .or_insert_with(|| MidHistory::new(crate::feeds::HISTORY_MS * 8.0, 100_000))
+            .or_insert_with(|| MidHistory::reads(crate::feeds::HISTORY_MS * 8.0, 100_000))
             .push(at as f64, per_share);
     }
 
@@ -175,5 +175,28 @@ mod tests {
         assert_eq!(r.rate_at("WSPYX", 900_000.0), 0.0, "before the first read");
         assert_eq!(r.rate_at("WBTC", 1.0), 1.0);
         assert_eq!(r.tokens().len(), 10);
+    }
+
+    /// A rate that never changes is still read every minute: an hour later
+    /// it is the rate in effect, not "too old". (Kept only when it changed,
+    /// every wrapped-xStock markout past a rate's first 5 minutes came out
+    /// null on the shadow run, 2026-11-27/28.)
+    #[test]
+    fn an_unchanged_rate_read_every_minute_stays_in_effect() {
+        let r = WrapperRates::with_clock(Registry::get(), clock);
+        let t0 = 10_000_000u64;
+        for i in 0..=60u64 {
+            r.record("WSPYX", 1.0047, t0 + i * REFRESH_MS, i + 1);
+        }
+        let hour = (t0 + 60 * REFRESH_MS) as f64;
+        assert_eq!(r.rate_at("WSPYX", hour + 30_000.0), 1.0047);
+        assert_eq!(r.rate_at("WSPYX", (t0 + 30 * REFRESH_MS) as f64 + 1.0), 1.0047);
+        // Reads that stop are good for MAX_AGE_MS after the last one, as live.
+        assert_eq!(r.rate_at("WSPYX", hour + MAX_AGE_MS as f64), 1.0047);
+        assert_eq!(r.rate_at("WSPYX", hour + MAX_AGE_MS as f64 + 1.0), 0.0);
+        // A gap in the reads is a gap in the history: no rate carried over it.
+        r.record("WSPYX", 1.0047, t0 + 70 * REFRESH_MS, 100);
+        assert_eq!(r.rate_at("WSPYX", hour + 8.0 * REFRESH_MS as f64), 0.0);
+        assert_eq!(r.rate_at("WSPYX", (t0 + 70 * REFRESH_MS) as f64 + 1.0), 1.0047);
     }
 }

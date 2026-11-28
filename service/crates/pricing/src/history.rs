@@ -9,11 +9,24 @@ pub struct MidHistory {
     points: VecDeque<(f64, f64)>,
     keep_ms: f64,
     max_points: usize,
+    /// Keep a value equal to the one before it: a lookup's staleness cap
+    /// then measures from the last time the value was seen, not the last
+    /// time it changed.
+    keep_repeats: bool,
 }
 
 impl MidHistory {
+    /// A book's mids, kept only when they change: a quiet book holds its
+    /// price however long (outages and closures are recorded as such).
     pub fn new(keep_ms: f64, max_points: usize) -> Self {
-        Self { points: VecDeque::new(), keep_ms, max_points }
+        Self { points: VecDeque::new(), keep_ms, max_points, keep_repeats: false }
+    }
+
+    /// Periodic reads, every one kept, for a value that is only good for a
+    /// while after it was read (a wrapper's rate): a rate unchanged for an
+    /// hour was still read a minute ago, and `at` must be able to tell.
+    pub fn reads(keep_ms: f64, max_points: usize) -> Self {
+        Self { keep_repeats: true, ..Self::new(keep_ms, max_points) }
     }
 
     /// Records that from `t_ms` there is no price (the feed went silent or
@@ -34,7 +47,7 @@ impl MidHistory {
             return;
         }
         if let Some(&(lt, lm)) = self.points.back() {
-            if t_ms < lt || lm == mid {
+            if t_ms < lt || (lm == mid && !self.keep_repeats) {
                 return;
             }
         }
