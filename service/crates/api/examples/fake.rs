@@ -22,8 +22,8 @@ use mpamm_api::testing::{sample_state, venue, FakeSource};
 use mpamm_api::ApiSource;
 use mpamm_types::{
     utc_day, DailyVolume, DataSourceMode, DepthCurve, DepthPoint, DepthSnapshot, Fill, FillCategory, GasDay,
-    GasResponse, QuoteRow, QuoteSnapshot, Side, StreamMessage, StreamState, ThemeColor, VenueDaily, VenueGasDaily,
-    VenueKind, VenueMeta, VenueRole,
+    GasResponse, QuoteRow, QuoteSnapshot, RpcStatus, Side, StreamMessage, StreamState, ThemeColor, VenueDaily,
+    VenueGasDaily, VenueKind, VenueMeta, VenueRole,
 };
 
 const TICK_MS: u64 = 300;
@@ -329,6 +329,8 @@ async fn main() -> std::io::Result<()> {
     state.venues = venues();
     state.quote_markets =
         Some(MODELS.iter().map(|m| (m.id.to_string(), m.markets.iter().map(|s| s.to_string()).collect())).collect());
+    // The service's chain-source chip: its own node, healthy.
+    state.rpc = Some(RpcStatus { active: "node".into(), degraded: false, down: false, degraded_since_ts: None });
     let sizes = state.sizes_usd.clone();
     let source = FakeSource::new(state);
 

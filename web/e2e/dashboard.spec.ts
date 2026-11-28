@@ -243,3 +243,14 @@ test('a venue that misses a block stays greyed with its age, and the timing over
   if (rust) await expect(overlay.locator('[data-hop="proposal → paint"]')).not.toContainText('—');
 });
 
+
+test('the top bar names the chain source when the backend reports one', async ({ page, request }) => {
+  // The Rust service reports its own node (or fallback mode's hosted node);
+  // today's sim has no RPC, and the chip stays hidden.
+  const rpc = (await (await request.get('/api/markets')).json()).state?.rpc;
+  await page.goto('/');
+  await expect(page.locator('[data-quote-block], [data-tab]').first()).toBeVisible();
+  const chip = page.getByRole('status', { name: /RPC healthy|No RPC endpoint|Primary RPC unhealthy/ });
+  if (rpc) await expect(chip).toContainText('RPC OK');
+  else await expect(chip).toHaveCount(0);
+});

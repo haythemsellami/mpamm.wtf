@@ -208,6 +208,8 @@ async fn the_dashboard_reads_the_service_through_every_route() {
         markets["state"]["venues"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
     assert_eq!(venues, ["poe", "bybit", "binance", "kraken"]);
     assert_eq!(markets["state"]["source"], "live");
+    assert_eq!(markets["state"]["rpc"]["active"], "node", "the top bar's RPC chip");
+    assert_eq!(markets["state"]["rpc"]["degraded"], false);
     assert_eq!(markets["state"]["notes"][0]["code"], "feeds.warn", "notes are served on REST");
     assert_eq!(markets["quotes"]["block"], 20);
     assert_eq!(markets["fills"].as_array().unwrap().len(), 2);
@@ -260,6 +262,31 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     assert!(resync.is_resync());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_rpc_chip_names_the_node_the_hosted_fallback_or_down() {
+    let on = |since| crate::fallback::FallbackView {
+        active: true,
+        since_ms: Some(since),
+        reason: Some("local node quiet".into()),
+        hot_head: 0,
+        heads: 0,
+        fed: 0,
+        entered: 1,
+    };
+    let off = crate::fallback::FallbackView { active: false, since_ms: None, reason: None, ..on(0) };
+    let ok = rpc_status(None, 400);
+    assert_eq!((ok.active.as_str(), ok.degraded, ok.down, ok.degraded_since_ts), ("node", false, false, None));
+    assert_eq!(rpc_status(Some(&off), 400), ok, "fallback configured but off is the node");
+    let hosted = rpc_status(Some(&on(1_700_000_000_000)), 400);
+    assert_eq!(
+        (hosted.active.as_str(), hosted.degraded, hosted.down, hosted.degraded_since_ts),
+        ("hosted", true, false, Some(1_700_000_000_000.0))
+    );
+    assert!(rpc_status(None, 5_001).down, "no block for over 5 s");
+    assert!(rpc_status(Some(&on(1)), 5_001).down, "the hosted node stalled too");
+    assert!(!rpc_status(None, 5_000).down);
 }
 
 #[test]

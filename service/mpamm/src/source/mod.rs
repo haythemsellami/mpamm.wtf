@@ -44,7 +44,7 @@ use mpamm_ring::live::now_ms;
 use mpamm_store::Store;
 use mpamm_types::{
     utc_day, DailyVolume, DataSourceMode, Fill, GasResponse, LeaderboardResponse, MarketState, MarkoutCurvesResponse,
-    QuoteSnapshot, QuoteStatsResponse, StreamMessage, StreamState, TailStatus, VenueMeta,
+    QuoteSnapshot, QuoteStatsResponse, RpcStatus, StreamMessage, StreamState, TailStatus, VenueMeta,
 };
 use parking_lot::Mutex;
 use tokio::sync::{broadcast, watch};
@@ -67,6 +67,8 @@ const TAIL_HELD_MS: u64 = 120_000;
 /// Monad's block time: one quote frame per block.
 const QUOTE_CADENCE_MS: f64 = 400.0;
 /// How long an aggregation is reused (today's publication cache).
+/// No new block from any source for this long: the RPC chip says DOWN.
+const SOURCE_DOWN_MS: u64 = 5_000;
 const LEADERBOARD_TTL: Duration = Duration::from_secs(5);
 const CURVES_TTL: Duration = Duration::from_secs(30);
 
@@ -80,6 +82,8 @@ struct Live {
     /// Newest last.
     tape: VecDeque<Fill>,
     volume: Vec<DailyVolume>,
+    /// The newest block seen and when it last moved (the RPC chip's "down").
+    block_seen: (u64, u64),
 }
 
 type Cached<T> = Mutex<HashMap<u32, (Instant, Arc<T>)>>;
@@ -149,6 +153,7 @@ impl ServiceSource {
                 history: ExecutionHistory::new(registry),
                 tape: VecDeque::new(),
                 volume: vec![],
+                block_seen: (0, now_ms()),
             }),
             tx,
             depth,
@@ -183,8 +188,15 @@ impl ServiceSource {
         let tail = (pipeline.cursor > 0)
             .then(|| tail_status(pipeline.cursor, newest, pipeline.last_commit_unix_ms, now_ms()))
             .filter(|t| t.lag_ms > TAIL_LAG_SHOWN_MS);
+        let now = now_ms();
         let mut live = self.live.lock();
+        if newest != live.block_seen.0 {
+            live.block_seen = (newest, now);
+        }
+        let block_age_ms = now.saturating_sub(live.block_seen.1);
+        let fallback = self.health.fallback.as_ref().map(|f| f.view());
         let st = &mut live.state;
+        st.rpc = Some(rpc_status(fallback.as_ref(), block_age_ms));
         st.block = newest;
         st.mon_usd = r.asset_usd("MON");
         st.mon_change_pct = r.change_pct("MON");
@@ -371,6 +383,20 @@ impl ServiceSource {
 
     fn cached<T>(cache: &Cached<T>, days: u32, ttl: Duration) -> Option<Arc<T>> {
         cache.lock().get(&days).filter(|(at, _)| at.elapsed() < ttl).map(|(_, v)| v.clone())
+    }
+}
+
+/// The top bar's chain-source chip (today's `rpc` failover status) in the
+/// rebuild's terms: the node beside the service is the primary, fallback
+/// mode's hosted node the backup, and down is no new block from either for
+/// `SOURCE_DOWN_MS`. Labels only, as today: a URL embeds a key.
+fn rpc_status(fallback: Option<&crate::fallback::FallbackView>, block_age_ms: u64) -> RpcStatus {
+    let on_hosted = fallback.is_some_and(|f| f.active);
+    RpcStatus {
+        active: if on_hosted { "hosted" } else { "node" }.into(),
+        degraded: on_hosted,
+        down: block_age_ms > SOURCE_DOWN_MS,
+        degraded_since_ts: fallback.and_then(|f| f.since_ms).filter(|_| on_hosted).map(|ms| ms as f64),
     }
 }
 
