@@ -537,8 +537,9 @@ async fn gas_check(venue_id: &str, from: u64, to: u64, rpc_url: &str) -> Result<
     let mut differ = 0;
     for (id, r) in &got {
         println!(
-            "{id} {from}..={to}: pipeline {} txs {:.12} MON; receipts {} txs {:.12} MON; blocks differing {}",
-            r.pipeline.txs, r.pipeline.mon, r.receipts.txs, r.receipts.mon, r.blocks_differing
+            "{id} {from}..={to}: pipeline {} txs {:.12} MON; receipts {} txs {:.12} MON; blocks differing {}; \
+             blocks failing to decode {}",
+            r.pipeline.txs, r.pipeline.mon, r.receipts.txs, r.receipts.mon, r.blocks_differing, r.decode_errors
         );
         differ += r.blocks_differing;
     }

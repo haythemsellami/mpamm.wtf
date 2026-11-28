@@ -31,6 +31,23 @@ use mpamm_registry::Registry;
 use mpamm_ring::hex;
 use serde_json::{json, Value};
 
+/// Every token at $1 and every pair at 1: decode runs only for the state it
+/// keeps (sources a venue gains as it decodes), and a venue that values its
+/// trades refuses a block it can't price; the USD it computes is dropped.
+struct FlatPrices;
+
+impl mpamm_core::Pricer for FlatPrices {
+    fn usd_per_token(&self, _: &str) -> f64 {
+        1.0
+    }
+    fn usd_for_token(&self, _: &str, amount: f64) -> f64 {
+        amount
+    }
+    fn pair_mid(&self, _: &str) -> f64 {
+        1.0
+    }
+}
+
 /// Blocks per batch request (blocks and receipts are one batch each).
 const BATCH: u64 = 25;
 /// Read attempts per batch before the run stops.
@@ -202,7 +219,7 @@ pub async fn recount(
             let watch = mpamm_pipeline::watch_of(venues).map_err(|e| format!("block {num}: watch set: {e}"))?;
             let block = FinalBlock::from_rpc(&b, &Value::Array(all_logs), &watch, "node")
                 .map_err(|e| format!("block {num}: {e}"))?;
-            let cx = DecodeCx { registry, pricer: &mpamm_core::NoPrices, state: &state };
+            let cx = DecodeCx { registry, pricer: &FlatPrices, state: &state };
             for v in venues {
                 if v.decode(&cx, &block).is_err() {
                     out.entry(v.id().to_string()).or_default().decode_errors += 1;
@@ -263,7 +280,7 @@ fn warm_up(venues: &[Arc<dyn Venue>], state: &mut VenueState, at: u64) {
         logs: vec![],
         origin: Origin::Rpc("warm-up".into()),
     };
-    let cx = DecodeCx { registry: Registry::get(), pricer: &mpamm_core::NoPrices, state };
+    let cx = DecodeCx { registry: Registry::get(), pricer: &FlatPrices, state };
     for v in venues {
         let _ = v.decode(&cx, &empty);
     }
