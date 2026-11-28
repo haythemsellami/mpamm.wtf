@@ -207,6 +207,18 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
             Duration::from_millis(s.depth_min_interval_ms),
         );
         let notes_buffer = notes.clone();
+        // A reference going dark (or coming back) on the record, every second
+        // after the feeds' cold start (reference_notes.rs).
+        let (ref_prices, ref_notes) = (prices.clone(), notes.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(crate::reference_notes::GRACE_MS)).await;
+            let mut check = crate::reference_notes::ReferenceNotes::new(registry);
+            let mut every = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                every.tick().await;
+                check.check(&ref_prices.reference(), &ref_notes, mpamm_ring::live::now_ms());
+            }
+        });
         // Replication: Litestream copies the database off the host, as this
         // service's child (fail-open; see replication.rs).
         let replication = s.litestream.as_ref().map(|_| crate::replication::ReplicationStats::new());

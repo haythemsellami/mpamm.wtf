@@ -13,6 +13,7 @@ mod health;
 mod history;
 mod marks;
 mod notes;
+mod reference_notes;
 mod replication;
 #[cfg(target_os = "linux")]
 mod run;

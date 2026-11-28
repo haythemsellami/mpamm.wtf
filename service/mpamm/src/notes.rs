@@ -76,6 +76,19 @@ impl NoteBuffer {
         }
     }
 
+    /// Whether this exact note is in the window.
+    pub fn has(&self, code: &str, msg: &str) -> bool {
+        let msg = scrub(msg);
+        self.items.lock().iter().any(|n| n.code == code && n.msg == msg)
+    }
+
+    /// Clears a note that no longer holds (today's `dropNote`): it must be
+    /// handed the exact text it was raised with.
+    pub fn drop(&self, code: &str, msg: &str) {
+        let msg = scrub(msg);
+        self.items.lock().retain(|n| !(n.code == code && n.msg == msg));
+    }
+
     /// The tracing layer that turns every warning into a note.
     pub fn layer(self: &Arc<Self>) -> NotesLayer {
         NotesLayer(self.clone())
