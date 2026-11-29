@@ -17,7 +17,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use mpamm_core::{ChainCx, DecodeCx, EntryPoint, FinalBlock, GasSources, HistoryRevision, QuoteCx, Venue, VenueError};
+use mpamm_core::{
+    ChainCx, DecodeCx, EntryPoint, FinalBlock, GasRevision, GasSources, HistoryRevision, QuoteCx, Venue, VenueError,
+};
 use mpamm_ring::WatchSet;
 use mpamm_types::{Fill, QuoteRow, VenueMeta};
 
@@ -83,6 +85,7 @@ pub trait Generation: Send + Sync {
 pub struct VenueHistory {
     pub from_utc: Option<&'static str>,
     pub revisions: Vec<HistoryRevision>,
+    pub gas_revisions: Vec<GasRevision>,
 }
 
 /// One venue over its generations, in declaration order (oldest first).
@@ -193,6 +196,10 @@ impl Venue for Generations {
 
     fn history_revisions(&self) -> Vec<HistoryRevision> {
         self.history.revisions.clone()
+    }
+
+    fn gas_revisions(&self) -> Vec<GasRevision> {
+        self.history.gas_revisions.clone()
     }
 
     fn history_from_utc(&self) -> Option<&'static str> {
@@ -465,6 +472,7 @@ mod tests {
             VenueHistory {
                 from_utc: Some("2026-01-01"),
                 revisions: vec![HistoryRevision { id: "x", from: Some("2026-02-01"), source: RevisionSource::Replay }],
+                gas_revisions: vec![GasRevision { id: "g", from: None }],
             },
             vec![("old", old as Arc<dyn Generation>), ("new", new as Arc<dyn Generation>)],
         );
@@ -472,6 +480,7 @@ mod tests {
         assert_eq!(v.entry_points().iter().map(|e| e.address[0]).collect::<Vec<_>>(), [1, 2]);
         assert_eq!(v.history_from_utc(), Some("2026-01-01"));
         assert_eq!(v.history_revisions()[0].id, "x");
+        assert_eq!(v.gas_revisions()[0].id, "g");
         assert_eq!(v.meta(), vec![meta()]);
         assert_eq!(v.id(), "v");
         assert_eq!(v.generation_names(), ["old", "new"]);

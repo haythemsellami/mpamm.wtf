@@ -31,7 +31,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use alloy_primitives::{address, b256, Address, U256};
 use alloy_sol_types::sol;
 use async_trait::async_trait;
-use mpamm_core::{ChainCx, DecodeCx, EntryPoint, FinalBlock, GasSources, QuoteCx, Venue, VenueError, VenueState};
+use mpamm_core::{
+    ChainCx, DecodeCx, EntryPoint, FinalBlock, GasRevision, GasSources, QuoteCx, Venue, VenueError, VenueState,
+};
 use mpamm_registry::Registry;
 use mpamm_ring::{Addr, TopicFilter, WatchSet, B32};
 use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, VenueMeta, VenueRole};
@@ -632,6 +634,13 @@ impl Venue for Capricorn {
     /// The keeper's pushes to the feed, by their event (~300 a day).
     fn gas_sources(&self) -> Result<Option<GasSources>, VenueError> {
         Ok(Some(GasSources { logs: vec![(to_addr(PUSH_FEED), PUSH_FEED_UPDATE_TOPIC)], ..GasSources::default() }))
+    }
+
+    /// Today's: the first lifetime scan skipped every April–August chunk,
+    /// before old pushes could be priced from their blocks (a migrated
+    /// database has it applied).
+    fn gas_revisions(&self) -> Vec<GasRevision> {
+        vec![GasRevision { id: "receipts-by-block", from: None }]
     }
 
     /// The factory's first PoolCreated: block 65,199,911.

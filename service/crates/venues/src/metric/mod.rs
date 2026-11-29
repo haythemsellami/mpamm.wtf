@@ -44,7 +44,7 @@ pub fn venue() -> Generations {
 pub fn compose(v0: v0::MetricV0, v1: Arc<v1::MetricV1>) -> Generations {
     Generations::new(
         meta(),
-        VenueHistory { from_utc: Some(HISTORY_FROM_UTC), revisions: history_revisions() },
+        VenueHistory { from_utc: Some(HISTORY_FROM_UTC), revisions: history_revisions(), gas_revisions: vec![] },
         vec![("v0", Arc::new(v0) as Arc<dyn Generation>), ("v1", v1 as Arc<dyn Generation>)],
     )
 }

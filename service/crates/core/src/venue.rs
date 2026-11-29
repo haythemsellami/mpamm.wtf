@@ -197,6 +197,19 @@ pub struct HistoryRevision {
     pub source: RevisionSource,
 }
 
+/// A one-shot, dated re-costing of a venue's quote-update gas, shipped with
+/// the change to its gas rules that needs it (today's `gasRevisions`): the
+/// venue's days from `from` are re-costed from blocks with this build's
+/// rules and replaced as exact. History revisions never touch gas, and this
+/// never touches trades or volume. Applied once per database, keyed by `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GasRevision {
+    pub id: &'static str,
+    /// First UTC day whose stored gas is wrong; `None` = the lifetime
+    /// (from `history_from_utc`).
+    pub from: Option<&'static str>,
+}
+
 /// How a history revision repairs the stored days (today's `source`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevisionSource {
@@ -254,6 +267,11 @@ pub trait Venue: Send + Sync {
     }
 
     fn history_revisions(&self) -> Vec<HistoryRevision> {
+        Vec::new()
+    }
+
+    /// Re-costings of stored gas after a change to `gas_sources`.
+    fn gas_revisions(&self) -> Vec<GasRevision> {
         Vec::new()
     }
 

@@ -38,8 +38,8 @@ use alloy_primitives::{address, Address, B256, U256};
 use alloy_sol_types::sol;
 use async_trait::async_trait;
 use mpamm_core::{
-    ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, HistoryRevision, QuoteCx, RevisionSource, Venue,
-    VenueError,
+    ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasRevision, GasSources, HistoryRevision, QuoteCx,
+    RevisionSource, Venue, VenueError,
 };
 use mpamm_registry::{Pair, Registry};
 use mpamm_ring::{Addr, TopicFilter, WatchSet};
@@ -686,6 +686,13 @@ impl Venue for Thogamm {
                 source: RevisionSource::Markets(markets_of(&["ANTX"], &ANTHROPIC)),
             },
         ]
+    }
+
+    /// Today's: from the 2026-10-22 upgrade the keeper's pushes emit new
+    /// events, which the old rule didn't match, so its days went uncounted
+    /// (a migrated database has it applied; this build's rules match both).
+    fn gas_revisions(&self) -> Vec<GasRevision> {
+        vec![GasRevision { id: "params-pushed-topic", from: Some("2026-10-22") }]
     }
 
     fn history_from_utc(&self) -> Option<&'static str> {
