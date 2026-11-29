@@ -42,7 +42,7 @@ describe('BTR sources', () => {
     const entries = createBtrAdapter().entryPoints!();
     expect(entries).toEqual([{ address: BTR_POOL }, { address: BTR_RETIRED_POOL }]);
     expect(KNOWN_ROUTERS.get('0xbbbbbbb17647a22d61e49d62a95445b1284b1296')).toBe('BTR');
-    expect(KNOWN_MEV.get('0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf')).toBe('COOP');
+    expect(KNOWN_MEV.get('0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf')).toBe('BTR Coop');
   });
 
   it('counts every known implementation by destination, and the proxy only for publishMarks', () => {

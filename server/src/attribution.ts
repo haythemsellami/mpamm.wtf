@@ -34,6 +34,8 @@ export const KNOWN_ROUTERS: ReadonlyMap<string, string> = new Map([
   // addresses across chains); their solver fills user intents through these.
   ['0xb92fe925dc43a0ecde6c8b1a2709c170ec4fff4f', 'Relay'],
   ['0xccc88a9d1b4ed6b0eaba998850414b24f1c315be', 'Relay'],
+  // Mayan Bridge — monadscan/monadvision deployer label.
+  ['0x9af8dc8846af27146475db6f8d77f70b5eea120b', 'Mayan Bridge'],
   // KyberSwap MetaAggregationRouterV2 — canonical cross-chain address.
   ['0x6131b5fae19ea4f9d964eac0408e4408b66337b5', 'KyberSwap'],
   // 0x (ZeroEx) Settler AllowanceHolder — canonical cross-chain address.
@@ -300,19 +302,19 @@ export const KNOWN_MEV: ReadonlyMap<string, string> = new Map([
   ['0xdf06acde6339651625a15746b4ebd0f3083d180f', 'Searcher 0xdf06'],
   ['0xe01496b1741e97c14f1eccb2c62593b51fb7b740', 'Searcher 0xe014'],
   ['0xfff2debbf1f650d2204999d6652156a3af3f47fd', 'Searcher 0xfff2'],
-  // BTR's coop-arb executors ("COOP"): created by BTR's pool deployer through
+  // BTR's coop-arb executors ("BTR Coop"): created by BTR's pool deployer through
   // its vanity factory, each both tx.to and the pool's Swap sender, driven by
   // one operator EOA (0xd1b33b54…) — atomic arbitrage against other venues,
   // no user entry. Searcher flow, not BTR's routed flow. Adding labels does not
   // relabel history: the volume replay and onboarding fill scan keep UNKNOWN.
-  ['0xbbbbbbb0d5cfe5bc7939ae0fce2cf21b95e806a7', 'COOP'],
-  ['0xbbbbbbb0f219f537a64d41a907192ba41b5225be', 'COOP'],
-  ['0xbbbbbbb1e1dabc155c79f4688cdb462a462f4040', 'COOP'],
-  ['0xbbbbbbb0f8c5d06406a6ff39abe1d514e25ade2e', 'COOP'],
-  ['0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf', 'COOP'], // CoopArb v1, pool v2
-  ['0xbbbbbbb1b6e6e1b035e0f9815c67e2968df8e827', 'COOP'],
-  ['0xbbbbbbb38bb56e3c5ee4a6742ef54d658a46a08f', 'COOP'],
-  ['0xbbbbbbbb4a77ced2902712a5d153da7bcd5942c6', 'COOP'],
+  ['0xbbbbbbb0d5cfe5bc7939ae0fce2cf21b95e806a7', 'BTR Coop'],
+  ['0xbbbbbbb0f219f537a64d41a907192ba41b5225be', 'BTR Coop'],
+  ['0xbbbbbbb1e1dabc155c79f4688cdb462a462f4040', 'BTR Coop'],
+  ['0xbbbbbbb0f8c5d06406a6ff39abe1d514e25ade2e', 'BTR Coop'],
+  ['0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf', 'BTR Coop'], // CoopArb v1, pool v2
+  ['0xbbbbbbb1b6e6e1b035e0f9815c67e2968df8e827', 'BTR Coop'],
+  ['0xbbbbbbb38bb56e3c5ee4a6742ef54d658a46a08f', 'BTR Coop'],
+  ['0xbbbbbbbb4a77ced2902712a5d153da7bcd5942c6', 'BTR Coop'],
 ]);
 
 /** Searcher OPERATOR wallets → brand, matched against tx.FROM as the LAST
