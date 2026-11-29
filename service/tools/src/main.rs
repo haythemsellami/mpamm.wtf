@@ -84,6 +84,22 @@ enum Cmd {
         #[arg(long)]
         gas: Vec<String>,
     },
+    /// One Execution tab's stream for a while, saved for the byte-budget test.
+    RecordStream {
+        #[arg(long, default_value = "ws://127.0.0.1:8787/stream")]
+        url: String,
+        /// The same service's REST base (its market state).
+        #[arg(long, default_value = "http://127.0.0.1:8787")]
+        rest: String,
+        #[arg(long, default_value_t = 60)]
+        secs: u64,
+        #[arg(long, default_value = "MON/USDC")]
+        market: String,
+        #[arg(long, default_value_t = 1000.0)]
+        size: f64,
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
     /// Many viewers on the stream at once (state and one quote topic each, as
     /// an Execution tab): bytes and messages per viewer, sequence gaps, cuts,
     /// and proposal → receive. Run it beside the service for the latency.
@@ -623,6 +639,9 @@ async fn main() {
         }
         Cmd::Migrate { from, to } => migrate::migrate(&from, &to),
         Cmd::Relabel { db, from, to, rpc, dry_run } => relabel::relabel(&db, &rpc, from, to, dry_run).await,
+        Cmd::RecordStream { url, rest, secs, market, size, out } => {
+            load::record(&url, &rest, secs, &market, size, &out).await
+        }
         Cmd::StreamLoad { url, clients, secs, ramp_ms, market, size } => {
             load::run(&url, clients, secs, ramp_ms, &market, size).await
         }

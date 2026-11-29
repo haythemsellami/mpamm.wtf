@@ -380,7 +380,9 @@ the precise anchor, and every analytics endpoint's numbers match today's.
 - [ ] Exact-gas check against a chain recount for sampled days (M6's `gas-day` runs):
       11-28 exact for every venue; 11-29 and 11-30 pending
 - [ ] Gap and restart drills during the run (restart 1, 2026-11-27: stopped at block
-      125,826,805, resumed at 125,826,806 from the ring, 0 gaps, 0 holds)
+      125,826,805, resumed at 125,826,806 from the ring, 0 gaps, 0 holds; restarts for new
+      builds on 2026-11-28 20:26 and 20:37 UTC and 2026-11-29 06:05 UTC, each resumed at
+      the cursor + 1)
 
 **Done when:** 7 consecutive days with identical trade ids, USD and per-venue volume, and
 exact gas matching the recount. *(DevOps: env file with archive URLs.)*
@@ -416,7 +418,7 @@ pace with every block for 24 h without a missed job.
 
 ### M10 · Venue quote ports and same-block parity (phase-3 gate)
 
-- [ ] Port each venue's quote path (same order as M5); split Hanji's helper call and
+- [x] Port each venue's quote path (same order as M5); split Hanji's helper call and
       Uniswap v4's 22M / 150M calls under 8.1M gas. Done: POE, Metric, WOOFi, BTR, Crystal,
       Uniswap v4 (one leg per call; it also quotes WBTC/cbBTC, which today's 12-leg
       multicalls lose to out-of-gas walkers), Hanji (one book per call, 0.22–0.90M gas
@@ -482,7 +484,11 @@ most 60 ms. *(DevOps: CPU set for the service.)*
       MON/USDC $1k quotes, gzip): the Rust service 2.84 KB/s (3.9 frames/s), today's
       production 3.58 KB/s (4.2 frames/s); the compact protocol is now an optimization,
       not a requirement. Again 2026-11-28 with all 11 venues and `proposalTs`, the same
-      minute on both: the service 3.79 KB/s, production 3.89 KB/s
+      minute on both: the service 3.79 KB/s, production 3.89 KB/s. Locked in by a test
+      since 2026-11-29: one Execution tab's minute recorded from the shadow run
+      (`mpamm-tools record-stream`: 236 frames, 3.69 KB/s) replays through the gateway
+      frame for frame, to within 1% of the recorded bytes, under a 3.9 KB/s ceiling
+      (today's production); ~3.5 KB/s needs the compact protocol
 
 **Done when:** a recorded session replays through the stream within budget, and every
 REST endpoint returns the same data as today's for the same window.

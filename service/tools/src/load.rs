@@ -154,3 +154,70 @@ pub async fn run(url: &str, clients: usize, secs: u64, ramp_ms: u64, market: &st
     }
     Ok(())
 }
+
+/// `mpamm-tools record-stream`: one Execution tab's minute of the stream
+/// (state and one quote topic, gzip as browsers take it), for the byte-budget
+/// test (crates/api/tests/budget.rs) to replay through the gateway. Saves
+/// the market state the hello frame is made from (maintainer telemetry
+/// removed: it never rides the stream, and the file is committed), then
+/// every frame with its receive time and its size on the wire.
+pub async fn record(
+    url: &str,
+    rest: &str,
+    secs: u64,
+    market: &str,
+    size: f64,
+    out: &std::path::Path,
+) -> Result<(), String> {
+    let markets: Value = reqwest::get(format!("{rest}/api/markets"))
+        .await
+        .map_err(|e| format!("/api/markets: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("/api/markets: {e}"))?;
+    let mut state = markets["state"].clone();
+    for k in ["notes", "realtime", "rpcArchive"] {
+        state.as_object_mut().ok_or("/api/markets: no state")?.remove(k);
+    }
+    let mut req = url.into_client_request().map_err(|e| e.to_string())?;
+    req.headers_mut().insert("Sec-WebSocket-Protocol", "mpamm.v2.gzip".parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| format!("{url}: {e}"))?;
+    let topics =
+        json!([{ "channel": "state" }, { "channel": "quotes", "market": market, "sizeUsd": size, "baseline": false }]);
+    ws.send(Message::text(json!({ "type": "subscribe", "topics": topics }).to_string()))
+        .await
+        .map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    let end = start + Duration::from_secs(secs);
+    let mut frames = Vec::new();
+    let mut wire = 0usize;
+    loop {
+        let msg = match tokio::time::timeout_at(end.into(), ws.next()).await {
+            Err(_) => break,
+            Ok(None) | Ok(Some(Err(_))) => return Err("the server closed the stream".into()),
+            Ok(Some(Ok(m))) => m,
+        };
+        let (len, text) = match &msg {
+            Message::Text(t) => (t.len(), t.to_string()),
+            Message::Binary(b) => (b.len(), gunzip(b).ok_or("a binary frame that isn't gzip")?),
+            Message::Close(_) => return Err("the server closed the stream".into()),
+            _ => continue,
+        };
+        wire += len;
+        let frame: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        frames.push(json!({ "t": start.elapsed().as_millis() as u64, "wire": len, "frame": frame }));
+    }
+    let _ = ws.close(None).await;
+    let doc = json!({ "market": market, "sizeUsd": size, "secs": secs, "markets": state, "frames": frames });
+    let file = std::fs::File::create(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::best());
+    std::io::Write::write_all(&mut gz, doc.to_string().as_bytes()).map_err(|e| e.to_string())?;
+    gz.finish().map_err(|e| e.to_string())?;
+    println!(
+        "{} frames, {wire} bytes on the wire in {secs} s: {:.2} KB/s; saved to {}",
+        frames.len(),
+        wire as f64 / secs as f64 / 1000.0,
+        out.display()
+    );
+    Ok(())
+}

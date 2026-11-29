@@ -564,3 +564,78 @@ async fn a_peer_that_stops_reading_is_cut_not_buffered() {
     assert_eq!((h["connections"].clone(), h["topics"].clone()), (json!(0), json!(0)));
     drop(stalled);
 }
+
+// ── byte budget ─────────────────────────────────────────────────────────────
+
+/// Bytes per second one Execution tab may cost: no more than today's
+/// production for the same minute (3.89 KB/s, measured 2026-11-28 beside the
+/// shadow run's 3.79). The spec's ~3.5 KB/s needs the compact protocol.
+const EXECUTION_TAB_BUDGET: f64 = 3_900.0;
+
+/// One Execution tab's minute, recorded from the shadow run with all 11
+/// venues (`mpamm-tools record-stream`, MON/USDC at $1,000, gzip), replayed
+/// through the gateway frame for frame on the recorded clock: what reaches
+/// the wire must be what the recording saw, and within the budget. A field
+/// added to a state or quote frame shows up here as bytes per second.
+#[tokio::test]
+async fn a_recorded_execution_tab_stays_within_its_byte_budget() {
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(&include_bytes!("fixtures/execution-tab.json.gz")[..])
+        .read_to_string(&mut text)
+        .unwrap();
+    let rec: Value = serde_json::from_str(&text).unwrap();
+    let frames = rec["frames"].as_array().unwrap();
+    let secs = rec["secs"].as_f64().unwrap();
+    let recorded: usize = frames.iter().map(|f| f["wire"].as_u64().unwrap() as usize).sum();
+
+    let source = FakeSource::new(serde_json::from_value(rec["markets"].clone()).unwrap());
+    let snapshot = frames.iter().find(|f| f["frame"]["message"]["ch"] == "quotes").unwrap();
+    assert_eq!(snapshot["frame"]["snapshot"], json!(true), "the recording starts at the subscription");
+    source.with(|d| d.quotes = serde_json::from_value(snapshot["frame"]["message"]["data"].clone()).unwrap());
+    let s = server(source);
+    let addr = listen(&s).await;
+    let mut c = Client::connect(addr, &[GZIP]).await;
+    c.subscribe(json!([
+        { "channel": "state" },
+        { "channel": "quotes", "market": rec["market"], "sizeUsd": rec["sizeUsd"], "baseline": false }
+    ]))
+    .await;
+    let opening = frames.iter().take_while(|f| f["frame"]["snapshot"] == json!(true)).count();
+    assert_eq!(opening, 2, "the state hello and the quote snapshot");
+    wait_for(|| c.count() == opening).await;
+
+    // The recorded times are receive times: two state frames the server
+    // sent a second apart can arrive 999 ms apart, which the gateway's state
+    // throttle would hold. The replay clock keeps them a second apart.
+    let (mut at, mut last_state) = (0, 0);
+    for (i, f) in frames.iter().enumerate().skip(opening) {
+        let state = f["frame"]["message"]["ch"] == "state";
+        let mut t = f["t"].as_u64().unwrap().max(at);
+        if state {
+            t = t.max(last_state + 1_000);
+            last_state = t;
+        }
+        s.clock.advance(t - at);
+        at = t;
+        let data = f["frame"]["message"]["data"].clone();
+        s.source.push(match f["frame"]["message"]["ch"].as_str().unwrap() {
+            "state" => StreamMessage::State(Box::new(serde_json::from_value(data).unwrap())),
+            "quotes" => StreamMessage::Quotes(Box::new(serde_json::from_value(data).unwrap())),
+            ch => panic!("an Execution tab never gets {ch}"),
+        });
+        for _ in 0..400 {
+            if c.count() == i + 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(c.count(), i + 1, "frame {i} at {t} ms ({}) never reached the client", f["frame"]["message"]["ch"]);
+    }
+
+    let replayed: usize = c.raw.lock().iter().map(|(_, len, _)| *len).sum();
+    assert_eq!(c.binaries(), frames.len(), "every frame gzip");
+    let drift = (replayed as f64 - recorded as f64).abs() / recorded as f64;
+    assert!(drift < 0.01, "replayed {replayed} bytes, recorded {recorded}");
+    let rate = replayed as f64 / secs;
+    assert!(rate <= EXECUTION_TAB_BUDGET, "{rate:.0} B/s over the {EXECUTION_TAB_BUDGET} B/s budget");
+}
