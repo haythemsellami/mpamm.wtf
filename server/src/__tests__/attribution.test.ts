@@ -299,9 +299,9 @@ describe('FillAttributor', () => {
   });
 
   it('registers the full vetted Monad flow set', () => {
-    // 11 seed routers + 86 vetted routers/solvers; 5 seed MEV + 31 searcher executors
-    expect(KNOWN_ROUTERS.size).toBe(97);
-    expect(KNOWN_MEV.size).toBe(36);
+    // 11 seed + 86 vetted routers/solvers + 3 BTR; 5 seed MEV + 31 census executors + 8 COOP + 49 FastLane searchers
+    expect(KNOWN_ROUTERS.size).toBe(100);
+    expect(KNOWN_MEV.size).toBe(44);
     // every representative is on one of the two maps (disjointness is locked above)
     for (const [, entry] of [...FLOW_ROUTERS, ...FLOW_SEARCHERS]) {
       expect(KNOWN_ROUTERS.has(entry) || KNOWN_MEV.has(entry)).toBe(true);

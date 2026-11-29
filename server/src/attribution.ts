@@ -188,6 +188,11 @@ export const KNOWN_ROUTERS: ReadonlyMap<string, string> = new Map([
   ['0x58cc3e0aa6cd7bf795832a225179ec2d848ce3e7', 'Relay'],
   ['0xf17902d51fdff7bf50aacc78d6bb399baf88b479', 'Relay'],
   ['0x07749429d3d9047a966b28a489500325bac9f1b6', 'de1'],
+  // BTR — Router (docs "Contract Addresses"; executes a keeper-chosen path
+  // across pools, BTR's and others') and its Tycho router.
+  ['0xbbbbbbb17647a22d61e49d62a95445b1284b1296', 'BTR'],
+  ['0xbbbbbbbbb9687ae7e49ae486e2e5c6408d2aa7fe', 'BTR'],
+  ['0xbbbbbbb0d9624972f8aee649a55c8a6535edb8d3', 'BTR'],
 ]);
 
 /** MEV auction/bundle infrastructure → brand. These are NOT routers: the
@@ -295,6 +300,19 @@ export const KNOWN_MEV: ReadonlyMap<string, string> = new Map([
   ['0xdf06acde6339651625a15746b4ebd0f3083d180f', 'Searcher 0xdf06'],
   ['0xe01496b1741e97c14f1eccb2c62593b51fb7b740', 'Searcher 0xe014'],
   ['0xfff2debbf1f650d2204999d6652156a3af3f47fd', 'Searcher 0xfff2'],
+  // BTR's coop-arb executors ("COOP"): created by BTR's pool deployer through
+  // its vanity factory, each both tx.to and the pool's Swap sender, driven by
+  // one operator EOA (0xd1b33b54…) — atomic arbitrage against other venues,
+  // no user entry. Searcher flow, not BTR's routed flow. Adding labels does not
+  // relabel history: the volume replay and onboarding fill scan keep UNKNOWN.
+  ['0xbbbbbbb0d5cfe5bc7939ae0fce2cf21b95e806a7', 'COOP'],
+  ['0xbbbbbbb0f219f537a64d41a907192ba41b5225be', 'COOP'],
+  ['0xbbbbbbb1e1dabc155c79f4688cdb462a462f4040', 'COOP'],
+  ['0xbbbbbbb0f8c5d06406a6ff39abe1d514e25ade2e', 'COOP'],
+  ['0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf', 'COOP'], // CoopArb v1, pool v2
+  ['0xbbbbbbb1b6e6e1b035e0f9815c67e2968df8e827', 'COOP'],
+  ['0xbbbbbbb38bb56e3c5ee4a6742ef54d658a46a08f', 'COOP'],
+  ['0xbbbbbbbb4a77ced2902712a5d153da7bcd5942c6', 'COOP'],
 ]);
 
 /** Searcher OPERATOR wallets → brand, matched against tx.FROM as the LAST
