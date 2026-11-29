@@ -104,9 +104,11 @@ export const KNOWN_ROUTERS: ReadonlyMap<string, string> = new Map([
   ['0xb2376d1183829f444e0ffe9ef1ffaf1b483b84f3', '0x'],
   ['0xb40e9939bb598c38665a5c99c68020eeb8cf49fb', '0x'],
   ['0xfb36b62145a4b272bc804e5e1b41ddbf4bff4cf4', '0x'],
+  ['0xfb78fcae443eb423b59b8c186518c5df94416344', '0x'],
   // KyberSwap — executor + DSL operator (router already listed above).
   ['0x8f10b468b06c6fd214b65f87778827f7d113f996', 'KyberSwap'],
   ['0xcab2fa2eeab7065b45cbcf6e3936dde2506b4f6c', 'KyberSwap'],
+  ['0x3bdb21ea8793acbf0ce18954865b7572694d037f', 'KyberSwap'], // ZapRouter v3
   ['0x6352a56caadc4f1e25cd6c75970fa768a3304e64', 'OpenOcean'],
   // SushiSwap — RouteProcessor + RedSnwapper.
   ['0xac4c6e212a361c968f1725b4d055b47e63f80b75', 'SushiSwap'],
@@ -128,6 +130,16 @@ export const KNOWN_ROUTERS: ReadonlyMap<string, string> = new Map([
   ['0xa873aab6a98cb764ad6d52820d129d0e3667d9f9', 'Bungee'],
   ['0xab568b1b49f8be7488ca1c0d5dda6ff94691e4c8', 'Bungee'],
   ['0xd0389e84178f809903cbfe7d1efae3efa9c1769c', 'Bungee'],
+  // Bungee — swap executors, switchboard routers/plugs, swap-request callback
+  // (shared Bungee deployer; 0x05b1…/0xc8e6… matched by bytecode).
+  ['0x05b108fd88d042ef0145dccd564dcd6471852fc2', 'Bungee'],
+  ['0x0cb0552405846a4fcd83fbd791ef4a1f43ab3d94', 'Bungee'],
+  ['0x4682e8315b80cf757e2077280e0471729c992ed3', 'Bungee'],
+  ['0x614595189d16995fe22a5c267b220c803e50966f', 'Bungee'],
+  ['0x88a8596e2b51512aab3867cc895d7047e1d9ef7b', 'Bungee'],
+  ['0xc8e67b4d14a84d3408932a7ed01789d20864b624', 'Bungee'],
+  ['0xefb37bd3a9ed2f768bf6f79d0379fe7f9be50f49', 'Bungee'],
+  ['0xf20b3cb7508c519296556c1caa9db6f210e0232a', 'Bungee'],
   // Squid — Router + Multicall.
   ['0x073e81d92bd8b39562106819d12346240606f04a', 'Squid'],
   ['0x2b4d4cf15dad79d3426d19674bd237c1dc9144aa', 'Squid'],
@@ -190,6 +202,12 @@ export const KNOWN_ROUTERS: ReadonlyMap<string, string> = new Map([
   ['0x58cc3e0aa6cd7bf795832a225179ec2d848ce3e7', 'Relay'],
   ['0xf17902d51fdff7bf50aacc78d6bb399baf88b479', 'Relay'],
   ['0x07749429d3d9047a966b28a489500325bac9f1b6', 'de1'],
+  // PancakeSwap — SmartRouter + SwapRouter.
+  ['0x13f4ea83d0bd40e75c8222255bc855a974568dd4', 'PancakeSwap'],
+  ['0x1b81d678ffb9c0263b24a97847620c99d213eb14', 'PancakeSwap'],
+  ['0x21114915ac6d5a2e156931e20b20b038ded0be7c', 'PancakeSwap'],
+  // IgnisForge — aggregator router.
+  ['0x2274c38dbbcfe85883cb28deb8c9ee47905dd2bb', 'IgnisForge'],
   // BTR — Router (docs "Contract Addresses"; executes a keeper-chosen path
   // across pools, BTR's and others') and its Tycho router.
   ['0xbbbbbbb17647a22d61e49d62a95445b1284b1296', 'BTR'],
