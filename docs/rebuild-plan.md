@@ -204,10 +204,20 @@ done with the script.
       mode (M14)
 - [x] Revisions: dated, one-shot history repairs as data (`historyRevisions` /
       `markets`): built with M13's history repairs, today's markers adopted
-- [ ] Gas revisions (today's `gasRevisions`: ThogAMM's `params-pushed-topic`, Capricorn's
-      `receipts-by-block`): a venue whose gas rules change needs its past days re-costed
-      from blocks; history repairs never touch gas, so this is a job kind of its own
-      (blocks from the archive pool, the venue's rules, its venue-days replaced as exact)
+- [x] Gas revisions (today's `gasRevisions`: ThogAMM's `params-pushed-topic`, Capricorn's
+      `receipts-by-block`): a venue whose gas rules change ships a `GasRevision`, and a job
+      of its own (`mpamm-history`, `Kind::Gas`) re-costs its days with the build's rules
+      (the live pipeline's `GasRules`), a whole UTC day per transaction from the archive
+      pool, replacing each row as exact. It runs through the last day an earlier build
+      committed blocks of, which waits until the cursor has passed it (the pipeline adds
+      each block's gas to its day as it commits). Today's two are declared and adopted from
+      their `v1:gas_rev_*` markers: the shadow run did so on 2026-11-29. Rehearsed on a copy
+      of the shadow run's database (`mpamm-tools repair --gas`), re-costing 2026-11-28 from
+      the node: ThogAMM (297,342 transactions, 6,176.108 MON), Capricorn (260, 2.646), WOOFi
+      (4,812, 218.342) and Hanji (823,855, 17,283.879) came out equal to the stored exact
+      rows, which the receipts recount had matched. 78 minutes for the four (17–40 minutes
+      per venue-day that reads most blocks); 2,461 of 37,030 reads answered null under
+      concurrent batches and were retried, nothing skipped
 
 On the host (2026-11-27), with no venues: every final block committed from the ring at a
 lag of 1–2 blocks, no holds; stopped by SIGTERM and restarted 30 s later, it resumed at

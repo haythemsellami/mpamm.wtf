@@ -104,6 +104,13 @@ job, its day and cursor, each archive node); notes `history.start`, `history.don
   not yet published for a closed day); no restart is needed.
 - Today's blocks in a repair are priced with the service's prices at their time; a closed
   day waits for the exchanges' archives (published the next day).
+- **Gas revisions** (a venue's gas rules changed) run after the history repairs. They
+  re-cost the venue's days, one whole UTC day per transaction, and the last day waits until
+  the service has committed it through (`history.waiting`, info: not a fault).
+  The log prints each day's row before and after. A new database, or a venue with no
+  stored gas, has nothing to re-cost; that revision is marked applied without running.
+  To rehearse on a copy: `mpamm-tools repair --db <copy> --gas <venue>:<day>`, which stops
+  at the copy's last whole day.
 
 ## Replication and restore
 

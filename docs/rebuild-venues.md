@@ -21,7 +21,7 @@ One file (or directory) under `service/crates/venues/src/`, implementing
 | `markets` | Markets it quotes | Merge-only like discovery |
 | `entry_points` | Contracts takers enter through (attribution) | `router: None` = the venue itself |
 | `gas_sources` | Which transactions are its quote updates | See *Gas* |
-| `history_revisions`, `history_from_utc` | Dated history repairs shipped with a decode change, and the first day of history | See *History* |
+| `history_revisions`, `gas_revisions`, `history_from_utc` | Dated history and gas repairs shipped with a decode or gas-rule change, and the first day of history | See *Redeploys and history* |
 
 ## Errors are load-bearing
 
@@ -84,6 +84,16 @@ hold only those, which is what keeps a replay of a busy keeper venue fast.
   the revision on both sides until the switch-over and run `npm -w server run
   history:specs` (the parity test `crates/history/tests/ts_specs.rs` fails otherwise).
   Rehearse it with `mpamm-tools repair --db <copy>` before it ships.
+- A change to `gas_sources` ships a `GasRevision` (`id`, `from`; `None` = from
+  `history_from_utc`): history repairs never touch gas. The service re-costs the venue's
+  days from `from` with this build's rules, a whole UTC day at a time from the archive
+  pool, through the last day the previous build committed blocks of, and replaces each
+  row as exact. That last day waits until it's committed through, since the pipeline
+  adds each block's gas to its day as it commits. Rules on `to` read every block of a day;
+  log rules read only the blocks holding their logs. Until the switch-over, add it on both
+  sides: today's marker (`gas_rev_<venue>_<id>`) is adopted by id. Rehearse with
+  `mpamm-tools repair --db <copy> --gas <venue>:<day>`; re-costing a day that's already
+  exact must change nothing.
 
 ## Verifying (required before a venue is done)
 
