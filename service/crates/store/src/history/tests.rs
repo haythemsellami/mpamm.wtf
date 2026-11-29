@@ -210,3 +210,65 @@ fn a_fills_revision_resums_from_stored_trades() {
     assert!(s.history_applied("hanji", "hanji#f:fills:a..b").unwrap());
     assert!(s.has_volume("hanji").unwrap() && !s.has_volume("btr").unwrap());
 }
+
+#[test]
+fn a_gas_day_is_replaced_as_exact_only_once_committed_through() {
+    let mut s = seeded();
+    // An older build's estimate for the day before, and the committed block
+    // 300's exact gas on Nov 20.
+    s.set_gas("2026-11-19", "hanji", VenueGasDaily { mon: 9.0, txs: 30 }, GasMethod::Estimate).unwrap();
+    s.start_history_job("hanji", "hanji#g:gas:2026-11-19", "gas", 300, 1).unwrap();
+    let day = |day: &str, to: u64, gas: VenueGasDaily| GasDayRepair {
+        venue_id: "hanji".into(),
+        spec: "hanji#g:gas:2026-11-19".into(),
+        day: day.into(),
+        from: to.saturating_sub(10),
+        to,
+        gas,
+    };
+
+    let out = s.replace_gas_day(&day("2026-11-19", 250, VenueGasDaily { mon: 12.5, txs: 31 })).unwrap();
+    assert_eq!(out.before, Some((VenueGasDaily { mon: 9.0, txs: 30 }, GasMethod::Estimate)));
+    assert_eq!(
+        s.gas_of("2026-11-19", "hanji").unwrap(),
+        Some((VenueGasDaily { mon: 12.5, txs: 31 }, GasMethod::Exact))
+    );
+    assert_eq!(s.history_job("hanji", "hanji#g:gas:2026-11-19").unwrap().unwrap().cursor, Some(250));
+
+    // Nov 20 runs past the cursor (300): refused, nothing written.
+    let e = s.replace_gas_day(&day("2026-11-20", 400, VenueGasDaily { mon: 1.0, txs: 1 })).unwrap_err();
+    assert!(matches!(e, StoreError::Uncommitted { cursor: Some(300), need: 400 }), "{e}");
+    assert_eq!(s.gas_of("2026-11-20", "hanji").unwrap(), Some((VenueGasDaily { mon: 2.0, txs: 4 }, GasMethod::Exact)));
+    assert_eq!(s.history_job("hanji", "hanji#g:gas:2026-11-19").unwrap().unwrap().cursor, Some(250));
+
+    // A day with no quote updates under the new rules loses its row.
+    s.replace_gas_day(&day("2026-11-20", 300, VenueGasDaily::default())).unwrap();
+    assert_eq!(s.gas_of("2026-11-20", "hanji").unwrap(), None);
+    // Other venues' rows are untouched.
+    s.set_gas("2026-11-19", "poe", VenueGasDaily { mon: 1.0, txs: 2 }, GasMethod::Estimate).unwrap();
+    let mut first = s.gas_first_days().unwrap();
+    first.sort();
+    assert_eq!(first, [("hanji".to_string(), "2026-11-19".to_string()), ("poe".to_string(), "2026-11-19".to_string())]);
+
+    s.finish_job("hanji", "hanji#g:gas:2026-11-19", "gas", &["hanji#h:gas:lifetime".into()], 2).unwrap();
+    let mut marks = s.revision_marks("gas").unwrap();
+    marks.sort();
+    assert_eq!(marks.len(), 2);
+    assert!(s.history_marks().unwrap().is_empty(), "gas marks are their own kind");
+    assert!(s.history_job("hanji", "hanji#g:gas:2026-11-19").unwrap().is_none());
+}
+
+#[test]
+fn a_gas_day_on_a_database_with_no_cursor_is_refused() {
+    let mut s = Store::memory().unwrap();
+    s.start_history_job("poe", "poe#g:gas:lifetime", "gas", 0, 1).unwrap();
+    let r = GasDayRepair {
+        venue_id: "poe".into(),
+        spec: "poe#g:gas:lifetime".into(),
+        day: "2026-11-20".into(),
+        from: 1,
+        to: 9,
+        gas: VenueGasDaily { mon: 1.0, txs: 1 },
+    };
+    assert!(matches!(s.replace_gas_day(&r), Err(StoreError::Uncommitted { cursor: None, need: 9 })));
+}

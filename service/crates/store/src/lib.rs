@@ -34,6 +34,11 @@ pub enum StoreError {
     },
     /// The database was written by an incompatible schema.
     Schema(String),
+    /// A gas repair's day isn't committed through its last block yet.
+    Uncommitted {
+        cursor: Option<u64>,
+        need: u64,
+    },
 }
 
 impl std::fmt::Display for StoreError {
@@ -42,6 +47,10 @@ impl std::fmt::Display for StoreError {
             StoreError::Sqlite(e) => write!(f, "sqlite: {e}"),
             StoreError::OutOfOrder { cursor, got } => write!(f, "block {got} committed after cursor {cursor}"),
             StoreError::Schema(m) => write!(f, "schema: {m}"),
+            StoreError::Uncommitted { cursor, need } => match cursor {
+                Some(c) => write!(f, "block {need} is not committed yet (cursor {c})"),
+                None => write!(f, "block {need} is not committed yet (no cursor)"),
+            },
         }
     }
 }

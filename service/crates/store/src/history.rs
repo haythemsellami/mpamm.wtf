@@ -8,14 +8,20 @@
 //! kept). A day from then on is repaired through its trades, and its volume
 //! re-summed from them, so trades and volume can't disagree. An older day has
 //! only its volume row, which a repair sets from what it decoded. Gas is
-//! never touched.
+//! never touched by these.
+//!
+//! A gas repair (a venue's gas revision) replaces a venue-day's gas row with
+//! a re-costing of every block of the day, as exact. The live pipeline adds
+//! each block's gas to its day as it commits, so a day is replaced only once
+//! the commit cursor has passed its last block: from then on nothing else
+//! writes it.
 
 use std::collections::{BTreeMap, HashMap};
 
-use mpamm_types::{utc_day, Fill, VenueDaily};
+use mpamm_types::{utc_day, Fill, VenueDaily, VenueGasDaily};
 use rusqlite::{params, OptionalExtension, Transaction};
 
-use crate::{side_str, time_source_str, Result, Store};
+use crate::{side_str, time_source_str, GasMethod, Result, Store, StoreError, FINAL_CURSOR};
 
 /// The meta key holding the trades table's first complete day.
 pub const TRADES_FROM: &str = "history_trades_from";
@@ -58,6 +64,26 @@ pub struct DayOutcome {
     pub removed: usize,
     /// Whether the day's trades were repaired (else only its volume row).
     pub through_trades: bool,
+}
+
+/// One day's gas re-costed: the venue's quote updates over `from..=to`,
+/// every block of `day`.
+#[derive(Debug, Clone)]
+pub struct GasDayRepair {
+    pub venue_id: String,
+    pub spec: String,
+    pub day: String,
+    pub from: u64,
+    pub to: u64,
+    pub gas: VenueGasDaily,
+}
+
+/// A venue-day's gas before and after its repair.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GasDayOutcome {
+    /// The row as it was (`None`: no row).
+    pub before: Option<(VenueGasDaily, GasMethod)>,
+    pub after: VenueGasDaily,
 }
 
 const JOBS: &str = r#"
@@ -111,6 +137,21 @@ fn resum(tx: &Transaction<'_>, day: &str, venue: &str) -> Result<VenueDaily> {
     let v = VenueDaily { usd, swaps: swaps as u64 };
     set_volume(tx, day, venue, v)?;
     Ok(v)
+}
+
+fn gas_row(conn: &rusqlite::Connection, day: &str, venue: &str) -> Result<Option<(VenueGasDaily, GasMethod)>> {
+    Ok(conn
+        .query_row(
+            "SELECT mon, txs, method FROM daily_gas WHERE utc_day = ?1 AND venue_id = ?2",
+            params![day, venue],
+            |r| {
+                Ok((
+                    VenueGasDaily { mon: r.get(0)?, txs: r.get::<_, i64>(1)? as u64 },
+                    GasMethod::parse(&r.get::<_, String>(2)?),
+                ))
+            },
+        )
+        .optional()?)
 }
 
 fn totals(trades: &[Fill]) -> VenueDaily {
@@ -200,12 +241,18 @@ impl Store {
     /// Ends a job: its definition (and any it stands for) marked applied, the
     /// job gone, in one transaction.
     pub fn finish_history_job(&mut self, venue: &str, spec: &str, applied: &[String], now_ms: i64) -> Result<()> {
+        self.finish_job(venue, spec, "history", applied, now_ms)
+    }
+
+    /// `finish_history_job` for a job of any kind of revision (`history`,
+    /// `gas`).
+    pub fn finish_job(&mut self, venue: &str, spec: &str, kind: &str, applied: &[String], now_ms: i64) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM history_jobs WHERE venue_id = ?1 AND spec = ?2", params![venue, spec])?;
         for s in std::iter::once(spec).chain(applied.iter().map(String::as_str)) {
             tx.execute(
-                "INSERT OR IGNORE INTO revisions (venue_id, kind, id, applied_ms) VALUES (?1, 'history', ?2, ?3)",
-                params![venue, s, now_ms],
+                "INSERT OR IGNORE INTO revisions (venue_id, kind, id, applied_ms) VALUES (?1, ?2, ?3, ?4)",
+                params![venue, kind, s, now_ms],
             )?;
         }
         tx.commit()?;
@@ -214,9 +261,53 @@ impl Store {
 
     /// Every applied history definition: (venue, spec).
     pub fn history_marks(&self) -> Result<Vec<(String, String)>> {
-        let mut stmt = self.conn.prepare("SELECT venue_id, id FROM revisions WHERE kind = 'history'")?;
+        self.revision_marks("history")
+    }
+
+    /// Every applied definition of one kind: (venue, spec).
+    pub fn revision_marks(&self, kind: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare("SELECT venue_id, id FROM revisions WHERE kind = ?1")?;
+        let rows = stmt.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Each venue's first day of stored gas.
+    pub fn gas_first_days(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare("SELECT venue_id, MIN(utc_day) FROM daily_gas GROUP BY venue_id")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// A venue-day's gas row.
+    pub fn gas_of(&self, day: &str, venue: &str) -> Result<Option<(VenueGasDaily, GasMethod)>> {
+        gas_row(&self.conn, day, venue)
+    }
+
+    /// Replaces a venue's gas for `day` with a re-costing of all its blocks
+    /// (`from..=to`), as exact, and advances the job, in one transaction. A
+    /// day with no quote updates loses its row. Refused while the commit
+    /// cursor is short of `to`: the live pipeline still adds to that day.
+    pub fn replace_gas_day(&mut self, r: &GasDayRepair) -> Result<GasDayOutcome> {
+        let tx = self.conn.transaction()?;
+        let cursor: Option<i64> =
+            tx.query_row("SELECT block FROM cursors WHERE name = ?1", [FINAL_CURSOR], |row| row.get(0)).optional()?;
+        if cursor.is_none_or(|c| (c as u64) < r.to) {
+            return Err(StoreError::Uncommitted { cursor: cursor.map(|c| c as u64), need: r.to });
+        }
+        let before = gas_row(&tx, &r.day, &r.venue_id)?;
+        if r.gas.txs == 0 {
+            tx.execute("DELETE FROM daily_gas WHERE utc_day = ?1 AND venue_id = ?2", params![r.day, r.venue_id])?;
+        } else {
+            tx.execute(
+                "INSERT INTO daily_gas (utc_day, venue_id, mon, txs, method) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(utc_day, venue_id) DO UPDATE SET mon = excluded.mon, txs = excluded.txs,
+                   method = excluded.method",
+                params![r.day, r.venue_id, r.gas.mon, r.gas.txs as i64, GasMethod::Exact.as_str()],
+            )?;
+        }
+        advance(&tx, &r.venue_id, &r.spec, r.to)?;
+        tx.commit()?;
+        Ok(GasDayOutcome { before, after: r.gas })
     }
 
     /// Meta keys under a prefix (the migration's `v1:`), the prefix removed.
