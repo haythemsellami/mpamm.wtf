@@ -45,7 +45,10 @@ HEALTH=service service/scripts/deploy.sh <node-host> --rollback  # the previous 
 
 A restart resumes at the cursor + 1: blocks still in the ring are replayed from it,
 older ones are read over RPC. Run 2026-11-27 on the shadow run: a 1 s and a 20 s
-outage, both resumed at the next block from the ring with 0 gaps. The service takes up
+outage, both resumed at the next block from the ring with 0 gaps. Run 2026-11-29: a
+20-minute outage (the ring holds ~11 minutes) resumed at the next block, read 2,302 blocks
+over RPC and 1,787 from the ring, and was at the tip within 25 s, its trades identical to
+production's. The service takes up
 to 10 s to stop (it finishes the block in flight; a held block is abandoned, nothing of
 it written).
 

@@ -389,10 +389,14 @@ the precise anchor, and every analytics endpoint's numbers match today's.
       crypto-quoted pricing drift reported apart; runs hourly on the host)
 - [ ] Exact-gas check against a chain recount for sampled days (M6's `gas-day` runs):
       11-28 exact for every venue; 11-29 and 11-30 pending
-- [ ] Gap and restart drills during the run (restart 1, 2026-11-27: stopped at block
+- [x] Gap and restart drills during the run (restart 1, 2026-11-27: stopped at block
       125,826,805, resumed at 125,826,806 from the ring, 0 gaps, 0 holds; restarts for new
       builds on 2026-11-28 20:26 and 20:37 UTC and 2026-11-29 06:05 UTC, each resumed at
-      the cursor + 1)
+      the cursor + 1). Gap drill 2026-11-29: stopped 20 minutes (the ring holds ~11), it
+      resumed at the cursor + 1 with 4,024 blocks to catch up, read the 2,302 the ring no
+      longer held over RPC from the node and the other 1,787 from the ring, and was at the
+      tip within 25 s with 0 holds; `parity` over the two hours around it: identical to
+      production, trade for trade
 
 **Done when:** 7 consecutive days with identical trade ids, USD and per-venue volume, and
 exact gas matching the recount. *(DevOps: env file with archive URLs.)*
