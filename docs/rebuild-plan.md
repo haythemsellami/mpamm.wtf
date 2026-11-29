@@ -41,13 +41,13 @@ path for M8.
 | M3 | Service skeleton: crates, config, store, commit pipeline, registry | 2 | M1 | — | Done (types' TS export moves to M11) |
 | M4 | Pricing: exchange feeds, references, late-decode pricing | 2 | M3 | — | Done (archives → M7; USD parity checked in M8) |
 | M5 | Venue discovery and decode ports (11 venues) | 2 | M3, M4 | archive RPC URLs (backfill) | Done: all 11 ported, each passing `verify-venue` live |
-| M6 | Exact gas and attribution | 2 | M5 | — | Built; 3-day recount pending |
+| M6 | Exact gas and attribution | 2 | M5 | — | Built; 11-28 exact against the chain, 11-29 and 11-30 pending |
 | M7 | Markouts and analytics | 2 | M4, M5 | — | Built, archives included |
 | M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | env file | Shadow run with all 11 venues under way; parity hourly |
 | M9 | Quote engine | 3 | M3, M4 | — | Built, with depth curves |
 | M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | CPU set | All 11 ported and identical; p90 gate blocked on RPC cores |
 | M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported; compact protocol left |
-| M12 | Frontend on the new stream | 4 | M11 | CPU set (latency target) | Dashboard unchanged on the Rust API; render rules and timing done; per-venue stream left |
+| M12 | Frontend on the new stream | 4 | M11 | CPU set (latency target) | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream for all venues (decided 11-29) |
 | M13 | Data migration and replication | 4 | M8 | object storage bucket, archive URLs | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; the bucket left |
 | M14 | Operations readiness | 4 | M11, M13 | hot node URL, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven; the unit and TLS left |
 | M15 | Switch-over and merge (phase-4 gate) | 4 | M12–M14 | DNS change | Not started |
@@ -313,8 +313,13 @@ fills for one full recorded day match today's database id-for-id with exact USD.
       MON; ThogAMM 292,468, 13,298.391; POE 286,002, 1,058.387; Metric 124,400, 888.374;
       WOOFi 7,757, 312.131; Capricorn 348, 3.544), 20 minutes on the host. Today's
       estimate that day against the recount: WOOFi +48.7% MON, Hanji −10.6%, Metric −1.5%,
-      ThogAMM −1.2%, POE +0.5%, Capricorn exact. The stored side needs a day the shadow
-      run kept whole: 11-28, 11-29 and 11-30 run on the host after each closes
+      ThogAMM −1.2%, POE +0.5%, Capricorn exact. 2026-11-28, the first day the shadow run
+      kept whole (286,374 blocks, 18 minutes): stored rows, header costing and receipts
+      equal for every venue (Hanji 823,855 transactions, 17,283.879 MON; ThogAMM 297,342,
+      6,176.108; POE 286,318, 1,058.870; Metric 111,823, 798.494; Crystal 10,187, 876.258;
+      WOOFi 4,812, 218.342; Capricorn 260, 2.646; Clober 6, 1.040). Today's estimate that
+      day: WOOFi −45.8% MON, Crystal −26.7%, ThogAMM −3.2%, Metric −3.1%, Hanji −2.2%,
+      POE −0.2%, Capricorn and Clober exact. 11-29 and 11-30 run after each closes
 
 **Done when:** exact gas for three sampled days equals an independent chain recount, and
 sits within today's estimate's error band per venue.
@@ -372,7 +377,8 @@ the precise anchor, and every analytics endpoint's numbers match today's.
       (`mpamm-tools parity`: trades per venue over a common block window against
       production's `/api/fills`, per venue-day volume on whole days against `/api/volume`,
       crypto-quoted pricing drift reported apart; runs hourly on the host)
-- [ ] Exact-gas check against a chain recount for sampled days (M6's `gas-day` runs)
+- [ ] Exact-gas check against a chain recount for sampled days (M6's `gas-day` runs):
+      11-28 exact for every venue; 11-29 and 11-30 pending
 - [ ] Gap and restart drills during the run (restart 1, 2026-11-27: stopped at block
       125,826,805, resumed at 125,826,806 from the ring, 0 gaps, 0 holds)
 
@@ -391,7 +397,8 @@ exact gas matching the recount. *(DevOps: env file with archive URLs.)*
 - [x] Explicit 8M gas on every call; JSON-RPC batches for independent calls
 - [x] Per-venue deadline (150 ms default); each venue published as it finishes
 - [x] Reference frame captured per job; CEX comparison columns per venue
-- [ ] Venues whose watched contracts changed go first
+- [x] ~~Venues whose watched contracts changed go first~~: not needed. Every venue starts at
+      once, and with one frame per block (M12) the frame waits for its slowest venue either way
 - [x] Depth curves at today's cadence (`quotes/src/depth.rs`): demand-driven (a market is
       computed while someone watches it), a pass per executed block with blocks coalescing
       while one runs (`depth_min_interval_ms` caps it, as production's 1 s does today),
@@ -451,8 +458,8 @@ most 60 ms. *(DevOps: CPU set for the service.)*
 ### M11 · Stream and REST
 
 - [ ] Stream: compact schema, preset-dictionary deflate once per topic, topics `head` /
-      `quotes` / `trades` / `depth` / `volume` / `state`, per-venue quote messages batched
-      over 20 ms, merged snapshots, sequence numbers and resync, per-viewer backpressure
+      `quotes` / `trades` / `depth` / `volume` / `state`, one quote frame per block for all
+      venues (as today), merged snapshots, sequence numbers and resync, per-viewer backpressure
 - [ ] Dictionary build, hashing and serving; JS inflate on the client side
 - [x] Today's v2 stream and REST on axum (`crates/api`), with the service as its source
       (`mpamm/src/source`): per-block quote frames, the execution history, the tape,
@@ -497,8 +504,9 @@ REST endpoint returns the same data as today's for the same window.
       p50 / p90 of proposal → paint, receive → paint and receive → draw. First reading from
       the shadow run through an ssh tunnel to a laptop: proposal → receive p50 299 ms, p90
       365 ms, of which ~190 ms is server side: a frame waits for its slowest venue (quote
-      p90 95–135 ms, bound by the node's 4 RPC cores). The 200 ms target needs per-venue
-      messages (below) and the CPU set
+      p90 95–135 ms, bound by the node's 4 RPC cores). The stream stays one shared frame
+      per block for all venues (decided 2026-11-29: every venue at the same block, one
+      redraw), so the 200 ms target rests on the venues' quote time: M10's CPU set
 
 **Done when:** today's four tabs work unchanged on the new backend, verified in the
 browser, with proposal → paint p50 at most 200 ms near the host.

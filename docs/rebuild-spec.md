@@ -220,7 +220,7 @@ The quote engine quotes every venue at every block, pinned to that block, readin
 
 - The reader's "block executed" output starts a quote job for that block id, with the block hash already known.
 - Every venue is quoted at every block, so every row describes one explicit block.
-- Venues whose watched contracts changed in the block go first, so a busy block shows what moved soonest.
+- Every venue's job starts at once. The order would only matter with a message per venue; with one frame per block (*Publishing*) the frame waits for its slowest venue either way.
 - Each venue has at most one job in flight. A venue still quoting block B skips B+1, and its row is late for that block. Other venues never wait.
 
 ### Reads
@@ -239,8 +239,8 @@ The quote engine quotes every venue at every block, pinned to that block, readin
 
 ### Publishing
 
-- When a venue finishes, its rows go straight to the stream, tagged with block number and block id. The CEX comparison columns are computed for that venue at that moment, against the job's reference.
-- The stream batches each topic over 20 ms, so a block produces a few messages per topic, not one per venue.
+- One shared frame per block for all venues, as today (decided 2026-11-29): it goes out when every venue has answered, or at the deadline with the silent ones marked late. It carries the block number and block id, and the CEX comparison columns computed for each venue against the job's reference.
+- Why one frame and not a message per venue: a frame shows every venue at the same block, so the best price, the spread chart, the rankings and the CEX columns are settled once, and the page redraws once per block. The cost is that a frame waits for its slowest venue, which puts the latency target on the venues' quote time (the CPU set, M10).
 - If the proposal is abandoned, the next block's rows replace its rows.
 - REST returns each venue's latest rows with their block and age. One missing venue never blanks a snapshot.
 
@@ -451,7 +451,7 @@ Recorded 2026-11-26: 180 s of what one Execution tab receives (two quote markets
 | Topic | Messages | When |
 | --- | --- | --- |
 | head | Block number, block id, state, proposal time | At Proposed and at Finalized |
-| quotes (market, size, baseline) | One venue's rows, with block and block id | As each venue finishes, batched per topic over 20 ms |
+| quotes (market, size, baseline) | Every venue's rows for one block, with block and block id | When every venue has answered, or at the deadline |
 | trades | A final trade; later, its markout updates (id, horizon, bps) | At Finalized; as horizons age |
 | depth | A market's depth curves | As today |
 | volume, state | Day totals; connection state | On change; at most once a second |
@@ -460,7 +460,7 @@ Recorded 2026-11-26: 180 s of what one Execution tab receives (two quote markets
 
 - Subscriptions work as today: a full replacement set, validated against the registry, at most 128 topics. Each topic carries a sequence number, and an epoch change or a gap in trades triggers a REST resync.
 - Each quote topic keeps a merged snapshot (every venue's latest rows), sent on subscribe.
-- If a viewer is slow, a newer quote message replaces a queued one for the same venue, trades keep their order, and a viewer too far behind is cut and reconnects.
+- If a viewer is slow, a newer quote frame replaces a queued one for the same topic, trades keep their order, and a viewer too far behind is cut and reconnects.
 - The stream has a new WebSocket subprotocol identifier. Old protocols are served only by today's system until cutover.
 - No maintainer telemetry goes on the stream; it stays on the health endpoint. An automated test locks the per-viewer byte rate for a recorded session.
 
