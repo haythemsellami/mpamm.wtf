@@ -37,6 +37,8 @@ use crate::{notes::NoteBuffer, source::ServiceSource};
 /// First pause after a failed attempt, and the longest.
 const RETRY_MIN: Duration = Duration::from_secs(30);
 const RETRY_MAX: Duration = Duration::from_secs(600);
+/// How often a gas revision looks whether its last day is committed through.
+const GAS_DAY_WAIT: Duration = Duration::from_secs(60);
 
 /// What `/api/health` shows of the repairs.
 #[derive(Clone)]
@@ -151,6 +153,14 @@ impl Sink for ServiceSink {
         c.1 |= o.through_trades;
     }
 
+    fn gas_written(&self, venue: &str, day: &str, o: &mpamm_store::history::GasDayOutcome) {
+        let before = match &o.before {
+            Some((g, m)) => format!("{} txs {:.6} MON ({})", g.txs, g.mon, m.as_str()),
+            None => "no row".into(),
+        };
+        tracing::info!(target: "history", "{venue} {day} gas: {before} → {} txs {:.6} MON (exact)", o.after.txs, o.after.mon);
+    }
+
     fn done(&self, _venue: &str) {
         let (closed_days, trades) = std::mem::take(&mut *self.changed.lock());
         if closed_days || trades {
@@ -189,7 +199,9 @@ pub async fn run(mut i: Inputs) {
     };
     let today = utc_day(now_ms());
     let venues = mpamm_venues::all();
-    let prepared = match prepare(&i.writer, &i.pool, &venues, &i.resets, &today, now_ms() as i64, &*i.sink).await {
+    let fresh = i.boot_cursor.is_none();
+    let prepared = match prepare(&i.writer, &i.pool, &venues, &i.resets, &today, fresh, now_ms() as i64, &*i.sink).await
+    {
         Ok(p) => p,
         Err(e) => {
             i.sink.note(true, "history.held", "service", &format!("repairs not planned: {e}"));
@@ -232,6 +244,7 @@ pub async fn run(mut i: Inputs) {
         sink: i.sink.clone(),
         stats: i.stats.clone(),
         now_ms: || mpamm_ring::live::now_ms() as i64,
+        day_wait: GAS_DAY_WAIT,
     };
     let _ = run_jobs(&exec, &p.jobs, b0, Some((RETRY_MIN, RETRY_MAX))).await;
 }

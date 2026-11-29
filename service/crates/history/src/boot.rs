@@ -1,6 +1,7 @@
 //! A boot's repairs, as the service and `mpamm-tools repair` run them: read
 //! the store, resolve operator replays, plan, mark what is adopted or
-//! refused, then run the jobs in order.
+//! refused, then run the jobs in order: history first, then gas (a gas job
+//! may wait for its last day to be committed through).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -14,7 +15,7 @@ use mpamm_types::utc_day;
 
 use crate::{
     exec::{Executor, Sink},
-    plan::{parse_resets, plan, Plan, Planned, Reset, Start, VenueHistory},
+    plan::{parse_resets, plan, plan_gas, Plan, Planned, Reset, Start, VenueGas, VenueHistory},
     pool::ArchivePool,
 };
 
@@ -28,21 +29,36 @@ pub struct Prepared {
 
 /// Plans the repairs of a database whose last earlier-build block is known,
 /// and marks what today's service already applied (or what can never run).
+/// `fresh`: the database had no blocks before this boot (every block it
+/// holds is this build's).
+#[allow(clippy::too_many_arguments)]
 pub async fn prepare(
     writer: &Writer,
     pool: &ArchivePool,
     venues: &[Arc<dyn Venue>],
     resets: &str,
     today: &str,
+    fresh: bool,
     now_ms: i64,
     sink: &dyn Sink,
 ) -> Result<Prepared, String> {
     let t = today.to_string();
-    let (trades_from, marks, v1, committed) = writer
-        .run(move |s| Ok((s.trades_from(&t)?, s.history_marks()?, s.meta_under("v1:")?, s.all_venue_state()?)))
+    let (trades_from, marks, gas_marks, v1, committed, gas_first) = writer
+        .run(move |s| {
+            Ok((
+                s.trades_from(&t)?,
+                s.history_marks()?,
+                s.revision_marks("gas")?,
+                s.meta_under("v1:")?,
+                s.all_venue_state()?,
+                s.gas_first_days()?,
+            ))
+        })
         .await
         .map_err(|e| format!("store: {e}"))?;
     let applied: HashSet<(String, String)> = marks.into_iter().collect();
+    let gas_applied: HashSet<(String, String)> = gas_marks.into_iter().collect();
+    let gas_first: HashMap<String, String> = gas_first.into_iter().collect();
     let v1: HashMap<String, String> = v1.into_iter().collect();
 
     // Operator replays: a block start replays its whole day.
@@ -79,7 +95,7 @@ pub async fn prepare(
             from_utc: v.history_from_utc().map(str::to_string),
         })
         .collect();
-    let p = plan(
+    let mut p = plan(
         &histories,
         &parsed,
         today,
@@ -87,19 +103,45 @@ pub async fn prepare(
         |v, s| applied.contains(&(v.to_string(), s.to_string())),
         |k| v1.get(k).cloned(),
     );
-    let marks: Vec<(String, String)> =
-        p.adopt.iter().cloned().chain(p.refused.iter().map(|(v, s, _)| (v.clone(), s.clone()))).collect();
-    if !marks.is_empty() {
+    let gas: Vec<VenueGas> = venues
+        .iter()
+        .map(|v| VenueGas {
+            id: v.id().to_string(),
+            revisions: v.gas_revisions(),
+            from_utc: v.history_from_utc().map(str::to_string),
+        })
+        .collect();
+    let g = plan_gas(
+        &gas,
+        fresh,
+        today,
+        |v, s| gas_applied.contains(&(v.to_string(), s.to_string())),
+        |k| v1.get(k).cloned(),
+        |v| gas_first.get(v).cloned(),
+    );
+    let settled = |q: &Plan| -> Vec<(String, String)> {
+        q.adopt.iter().cloned().chain(q.refused.iter().map(|(v, s, _)| (v.clone(), s.clone()))).collect()
+    };
+    let (marks, gas_marks) = (settled(&p), settled(&g));
+    if !marks.is_empty() || !gas_marks.is_empty() {
         writer
             .run(move |s| {
                 for (v, spec) in &marks {
                     s.mark_history(v, spec, now_ms)?;
+                }
+                for (v, spec) in &gas_marks {
+                    s.mark_revision(v, "gas", spec, now_ms)?;
                 }
                 Ok(())
             })
             .await
             .map_err(|e| format!("marking adopted repairs: {e}"))?;
     }
+    p.jobs.extend(g.jobs);
+    p.adopt.extend(g.adopt);
+    p.refused.extend(g.refused);
+    p.waiting.extend(g.waiting);
+    p.invalid.extend(g.invalid);
     for (v, _, why) in &p.refused {
         sink.note(false, "history.refused", v, why);
     }

@@ -6,6 +6,7 @@
 
 pub mod boot;
 pub mod exec;
+mod gas;
 pub mod plan;
 pub mod pool;
 

@@ -1,7 +1,7 @@
 //! A repair end to end, against a fake archive and a fake venue: day
 //! boundaries, the trades table's first day, a read failure mid-job and the
-//! resume, blocks holding only gas-event logs, listed markets, and the live
-//! decode state left alone.
+//! resume, blocks holding only gas-event logs, listed markets, the live
+//! decode state left alone, and gas re-costed day by day.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -30,9 +30,10 @@ use mpamm_pricing::{
 };
 use mpamm_registry::Registry;
 use mpamm_ring::{hex, TopicFilter, WatchSet};
-use mpamm_store::{history::DayOutcome, writer::Writer, Store};
+use mpamm_store::{history::DayOutcome, writer::Writer, GasMethod, Store, FINAL_CURSOR};
 use mpamm_types::{
-    utc_day, Fill, FillCategory, Side, ThemeColor, TimeSource, VenueDaily, VenueKind, VenueMeta, VenueRole,
+    utc_day, Fill, FillCategory, Side, ThemeColor, TimeSource, VenueDaily, VenueGasDaily, VenueKind, VenueMeta,
+    VenueRole,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -69,6 +70,7 @@ fn chain_logs() -> Vec<ChainLog> {
         (151, TRADE, SWAP, 2, 5),   // day 1, BTC
         (160, ORACLE, PUSH, 0, 0),  // gas only
         (300, TRADE, SWAP, 1, 7),   // day 2
+        (350, ORACLE, PUSH, 0, 0),  // gas only, day 2
         (420, TRADE, SWAP, 1, 100), // day 2, after b0: the live pipeline's
     ]
 }
@@ -162,8 +164,12 @@ async fn archive() -> Archive {
 
 /// A venue whose swaps carry their market code in topic 1 and their USD in
 /// the data, whose oracle pushes are gas-only, and which counts what it has
-/// seen in its durable state.
-struct Fake;
+/// seen in its durable state. Its quote updates are its oracle's push logs,
+/// or with `dest` every transaction sent to its pool.
+#[derive(Default)]
+struct Fake {
+    dest: bool,
+}
 
 #[async_trait]
 impl Venue for Fake {
@@ -196,7 +202,11 @@ impl Venue for Fake {
         vec![EntryPoint { address: TRADE, router: None }]
     }
     fn gas_sources(&self) -> Result<Option<GasSources>, VenueError> {
-        Ok(Some(GasSources { logs: vec![(ORACLE, PUSH)], ..GasSources::default() }))
+        Ok(Some(if self.dest {
+            GasSources { destinations: vec![TRADE], ..GasSources::default() }
+        } else {
+            GasSources { logs: vec![(ORACLE, PUSH)], ..GasSources::default() }
+        }))
     }
     fn decode(&self, cx: &DecodeCx<'_>, block: &FinalBlock) -> Result<Vec<Fill>, VenueError> {
         let mut out = Vec::new();
@@ -330,12 +340,13 @@ async fn world() -> World {
         closed: Arc::new(ClosedDayPrices::new(registry, Arc::new(NoArchive))),
         prices: Prices::new(registry, Fees::default()),
         local: Rpc::new("local", &archive.url, Duration::from_secs(5)),
-        venues: vec![Arc::new(Fake)],
+        venues: vec![Arc::new(Fake::default())],
         committed: HashMap::new(),
         trades_from: "2026-11-21".into(),
         sink: sink.clone(),
         stats: Arc::new(Stats::default()),
         now_ms: || 1,
+        day_wait: Duration::from_millis(5),
     };
     World { exec, writer, archive, sink }
 }
@@ -487,6 +498,124 @@ async fn todays_blocks_never_wait_for_an_exchange_archive() {
     j.from = "2026-11-21".into();
     let e = w.exec.run(&j, 400).await.unwrap_err();
     assert!(e.contains("not published yet"), "{e}");
+}
+
+/// Each block's one transaction: 21,000 gas at 2 wei.
+const TX_MON: f64 = 21_000.0 * 2.0 / 1e18;
+
+fn gas_job(from: &str) -> Planned {
+    Planned {
+        venue: "fake".into(),
+        spec: format!("fake#g:gas:{from}"),
+        kind: Kind::Gas,
+        from: from.into(),
+        until: None,
+        covers: vec!["fake#h:gas:lifetime".into()],
+        what: "gas revision g".into(),
+    }
+}
+
+async fn gas_of(w: &Writer, day: &'static str) -> Option<(VenueGasDaily, GasMethod)> {
+    w.run(move |s| s.gas_of(day, "fake")).await.unwrap()
+}
+
+/// An older build's estimates on days 0 and 2, the cursor past day 2.
+async fn seed_gas(w: &Writer, cursor: u64) {
+    w.run(move |s| {
+        s.set_gas(DAY0, "fake", VenueGasDaily { mon: 1.0, txs: 5 }, GasMethod::Estimate)?;
+        s.set_gas("2026-11-22", "fake", VenueGasDaily { mon: 2.0, txs: 9 }, GasMethod::Mixed)?;
+        s.set_cursor(FINAL_CURSOR, cursor, None)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn gas_is_re_costed_day_by_day_from_its_logs_and_resumes_after_a_failure() {
+    let w = world().await;
+    seed_gas(&w.writer, 450).await;
+    // b0 is in day 2 (blocks 289–432); its logs can't be read at first.
+    w.archive.fail.store(true, Ordering::SeqCst);
+    let e = w.exec.run(&gas_job(DAY0), 300).await.unwrap_err();
+    assert!(e.contains("rate limit"), "{e}");
+    let j = w.writer.run(|s| s.history_job("fake", "fake#g:gas:2026-11-20")).await.unwrap().unwrap();
+    assert_eq!((j.kind.as_str(), j.b0, j.cursor), ("gas", 300, Some(288)));
+    let one = VenueGasDaily { mon: TX_MON, txs: 1 };
+    assert_eq!(gas_of(&w.writer, DAY0).await, Some((one, GasMethod::Exact)), "block 20's push, replacing the estimate");
+    assert_eq!(gas_of(&w.writer, "2026-11-21").await, Some((one, GasMethod::Exact)), "block 160's, where none was");
+    assert_eq!(gas_of(&w.writer, "2026-11-22").await.unwrap().1, GasMethod::Mixed, "day 2 not written yet");
+
+    w.archive.fail.store(false, Ordering::SeqCst);
+    w.exec.run(&gas_job(DAY0), 999).await.unwrap();
+    assert_eq!(
+        gas_of(&w.writer, "2026-11-22").await,
+        Some((one, GasMethod::Exact)),
+        "b0's day whole: block 350, after b0, too"
+    );
+    assert!(w.writer.run(|s| s.history_job("fake", "fake#g:gas:2026-11-20")).await.unwrap().is_none());
+    let mut marks = w.writer.run(|s| s.revision_marks("gas")).await.unwrap();
+    marks.sort();
+    assert_eq!(
+        marks,
+        [
+            ("fake".to_string(), "fake#g:gas:2026-11-20".to_string()),
+            ("fake".to_string(), "fake#h:gas:lifetime".to_string())
+        ]
+    );
+    // Log rules alone: only the blocks holding a push were read in full.
+    let mut full = w.archive.full.lock().clone();
+    full.sort();
+    full.dedup();
+    assert_eq!(full, [20, 160, 350]);
+    // Volume and trades untouched.
+    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 7.0, swaps: 2 });
+    assert_eq!(volume(&w.writer, DAY0).await, VenueDaily { usd: 999.0, swaps: 9 });
+    let notes = w.sink.notes.lock().clone();
+    assert_eq!(notes.iter().filter(|(_, c, _)| c == "history.start").count(), 1, "{notes:?}");
+    assert!(notes.iter().any(|(_, c, m)| c == "history.done" && m.contains("through 2026-11-22")), "{notes:?}");
+    assert_eq!(w.sink.done.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn destination_rules_read_every_block_of_the_day() {
+    let mut w = world().await;
+    w.exec.venues = vec![Arc::new(Fake { dest: true })];
+    seed_gas(&w.writer, 450).await;
+    let mut j = gas_job("2026-11-21");
+    j.covers.clear();
+    w.exec.run(&j, 300).await.unwrap();
+    let day = VenueGasDaily { mon: 144.0 * TX_MON, txs: 144 };
+    for d in ["2026-11-21", "2026-11-22"] {
+        let (g, m) = gas_of(&w.writer, d).await.unwrap();
+        assert_eq!((g.txs, m), (144, GasMethod::Exact), "{d}");
+        assert!((g.mon - day.mon).abs() < 1e-24, "{d}: {}", g.mon);
+    }
+    assert_eq!(gas_of(&w.writer, DAY0).await.unwrap().1, GasMethod::Estimate, "before the job's first day");
+    let mut full = w.archive.full.lock().clone();
+    full.sort();
+    full.dedup();
+    assert_eq!(full, (145..=432).collect::<Vec<u64>>());
+}
+
+#[tokio::test]
+async fn b0s_day_waits_until_it_is_committed_through() {
+    let w = world().await;
+    // Day 2 ends at block 432; the cursor is at 430.
+    seed_gas(&w.writer, 430).await;
+    let mut j = gas_job("2026-11-22");
+    j.covers.clear();
+    let writer = w.writer.clone();
+    let commit = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        writer.run(|s| s.set_cursor(FINAL_CURSOR, 450, None)).await.unwrap();
+    });
+    w.exec.run(&j, 300).await.unwrap();
+    commit.await.unwrap();
+    assert_eq!(gas_of(&w.writer, "2026-11-22").await, Some((VenueGasDaily { mon: TX_MON, txs: 1 }, GasMethod::Exact)));
+    let notes = w.sink.notes.lock().clone();
+    let waits: Vec<&String> = notes.iter().filter(|(_, c, _)| c == "history.waiting").map(|(_, _, m)| m).collect();
+    assert_eq!(waits, ["gas revision g: 2026-11-22 is re-costed once its last block is committed"], "{notes:?}");
+    assert!(notes.iter().all(|(warn, ..)| !warn), "waiting is not a fault: {notes:?}");
 }
 
 #[test]

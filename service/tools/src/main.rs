@@ -78,6 +78,11 @@ enum Cmd {
         /// Print the plan and stop (adopted markers are still recorded).
         #[arg(long)]
         plan_only: bool,
+        /// Re-cost a venue's gas from a day, as a gas revision would:
+        /// `venue:YYYY-MM-DD`, repeatable (rehearsals; never marked applied
+        /// under a revision's name).
+        #[arg(long)]
+        gas: Vec<String>,
     },
     /// Many viewers on the stream at once (state and one quote topic each, as
     /// an Execution tab): bytes and messages per viewer, sequence gaps, cuts,
@@ -632,6 +637,7 @@ async fn main() {
             cache,
             live_prices_secs,
             plan_only,
+            gas,
         } => {
             let archive_urls = archive_url
                 .into_iter()
@@ -647,6 +653,7 @@ async fn main() {
                 cache,
                 live_prices_secs,
                 plan_only,
+                gas,
             })
             .await
         }

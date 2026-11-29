@@ -3,6 +3,12 @@
 //! the database: rehearsing a revision or an operator replay before it ships,
 //! or proving one against production. `b0` is the database's cursor.
 //!
+//! A copy's cursor never moves, so a gas job (which waits for its last day to
+//! be committed through) stops at the copy's last whole day instead: its `b0`
+//! is the last block of the day before the cursor's. `--gas venue:day` adds
+//! one (a rehearsal: re-costing a day that is already exact must change
+//! nothing).
+//!
 //! Archive URLs come from the environment by name (they carry keys), or as
 //! `--archive-url` for one that carries none (the local node, for days it
 //! still holds).
@@ -12,8 +18,9 @@ use std::{sync::Arc, time::Duration};
 use mpamm_chain::Rpc;
 use mpamm_history::{
     boot::{prepare, run_jobs},
-    exec::{Executor, Sink, Stats},
-    ArchivePool, PoolConfig,
+    exec::{day_start_s, first_block_at, Executor, Sink, Stats},
+    plan::is_day,
+    ArchivePool, Kind, PoolConfig,
 };
 use mpamm_pricing::{
     archives::{closed_day::ClosedDayPrices, ArchiveConfig, Archives},
@@ -39,6 +46,17 @@ impl Sink for Print {
             if o.through_trades { format!(" ({} new, {} gone)", o.inserted.len(), o.removed) } else { String::new() }
         );
     }
+    fn gas_written(&self, venue: &str, day: &str, o: &mpamm_store::history::GasDayOutcome) {
+        eprintln!("{}", crate::repair::gas_line(venue, day, o));
+    }
+}
+
+pub(crate) fn gas_line(venue: &str, day: &str, o: &mpamm_store::history::GasDayOutcome) -> String {
+    let before = match &o.before {
+        Some((g, m)) => format!("{} txs {:.6} MON ({})", g.txs, g.mon, m.as_str()),
+        None => "no row".into(),
+    };
+    format!("{venue} {day} gas: {before} → {} txs {:.6} MON (exact)", o.after.txs, o.after.mon)
 }
 
 pub struct Args {
@@ -51,6 +69,8 @@ pub struct Args {
     pub cache: std::path::PathBuf,
     pub live_prices_secs: u64,
     pub plan_only: bool,
+    /// `venue:YYYY-MM-DD` gas re-costings to add.
+    pub gas: Vec<String>,
 }
 
 pub async fn repair(a: Args) -> Result<(), String> {
@@ -80,7 +100,22 @@ pub async fn repair(a: Args) -> Result<(), String> {
     let now = || mpamm_ring::live::now_ms() as i64;
     let today = utc_day(now() as f64);
     let sink: Arc<dyn Sink> = Arc::new(Print);
-    let prepared = prepare(&writer, &pool, &venues, &a.resets, &today, now(), &*sink).await?;
+    let mut prepared = prepare(&writer, &pool, &venues, &a.resets, &today, false, now(), &*sink).await?;
+    for g in &a.gas {
+        let (venue, from) = g.split_once(':').ok_or_else(|| format!("--gas {g:?}: venue:YYYY-MM-DD"))?;
+        if !is_day(from) || !venues.iter().any(|v| v.id() == venue) {
+            return Err(format!("--gas {g:?}: venue:YYYY-MM-DD, with a venue of this build"));
+        }
+        prepared.plan.jobs.push(mpamm_history::Planned {
+            venue: venue.into(),
+            spec: format!("{venue}#rehearsal:gas:{from}"),
+            kind: Kind::Gas,
+            from: from.into(),
+            until: None,
+            covers: vec![],
+            what: format!("gas re-costing from {from}"),
+        });
+    }
     let p = &prepared.plan;
     eprintln!(
         "b0 {b0}; trades stored from {}; {} adopted, {} refused; {} repair(s) to run",
@@ -128,9 +163,24 @@ pub async fn repair(a: Args) -> Result<(), String> {
         sink,
         stats: Arc::new(Stats::default()),
         now_ms: || mpamm_ring::live::now_ms() as i64,
+        day_wait: Duration::from_secs(60),
     };
     let started = std::time::Instant::now();
-    run_jobs(&exec, &p.jobs, b0, None).await?;
+    let (gas, history): (Vec<_>, Vec<_>) = p.jobs.iter().cloned().partition(|j| j.kind == Kind::Gas);
+    run_jobs(&exec, &history, b0, None).await?;
+    if !gas.is_empty() {
+        let at = |n: u64| {
+            let pool = pool.clone();
+            async move { Ok(pool.timestamps(&[n]).await.map_err(|e| e.to_string())?[0]) }
+        };
+        let day = utc_day(at(b0).await? as f64 * 1000.0);
+        let gas_b0 = first_block_at(at, day_start_s(&day).expect("a day"), 1, b0).await? - 1;
+        eprintln!(
+            "gas jobs through {} (block {gas_b0}): the copy's cursor is in {day}",
+            utc_day(at(gas_b0).await? as f64 * 1000.0)
+        );
+        run_jobs(&exec, &gas, gas_b0, None).await?;
+    }
     for n in pool.stats() {
         eprintln!("{}: {} ok, {} failed", n.label, n.ok, n.failed);
     }

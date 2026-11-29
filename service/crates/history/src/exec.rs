@@ -33,7 +33,7 @@ use mpamm_pricing::{archives::closed_day::ClosedDayPrices, Prices};
 use mpamm_registry::{parse_address, Registry};
 use mpamm_ring::{hex, Addr, WatchSet, B32};
 use mpamm_store::{
-    history::{DayOutcome, DayRepair},
+    history::{DayOutcome, DayRepair, GasDayOutcome},
     writer::Writer,
 };
 use mpamm_types::{utc_day, Fill, TimeSource};
@@ -50,6 +50,9 @@ use crate::{
 pub trait Sink: Send + Sync {
     fn note(&self, warn: bool, code: &str, venue: &str, msg: &str);
     fn written(&self, venue: &str, day: &str, outcome: &DayOutcome);
+    /// A gas revision wrote a day (gas is read from the store per request:
+    /// nothing to reload).
+    fn gas_written(&self, _venue: &str, _day: &str, _outcome: &GasDayOutcome) {}
     /// A job finished (after its last day and its marker): what clients hold
     /// can be reloaded now, once.
     fn done(&self, _venue: &str) {}
@@ -167,10 +170,13 @@ pub struct Executor {
     pub sink: Arc<dyn Sink>,
     pub stats: Arc<Stats>,
     pub now_ms: fn() -> i64,
+    /// How long a gas revision waits between looks at whether its last day
+    /// is committed through.
+    pub day_wait: Duration,
 }
 
 /// A block's watched logs, as the archive answered them.
-type BlockLogs = BTreeMap<u64, Vec<Value>>;
+pub(crate) type BlockLogs = BTreeMap<u64, Vec<Value>>;
 
 fn log_key(l: &Value) -> Option<(u64, Addr, Option<B32>)> {
     let n = parse_quantity(&l["blockNumber"])?;
@@ -180,15 +186,15 @@ fn log_key(l: &Value) -> Option<(u64, Addr, Option<B32>)> {
 }
 
 impl Executor {
-    fn venue(&self, id: &str) -> Result<Arc<dyn Venue>, String> {
+    pub(crate) fn venue(&self, id: &str) -> Result<Arc<dyn Venue>, String> {
         self.venues.iter().find(|v| v.id() == id).cloned().ok_or_else(|| format!("no venue {id} in this build"))
     }
 
-    async fn discover(&self, v: &Arc<dyn Venue>) -> Result<(), String> {
+    pub(crate) async fn discover(&self, v: &Arc<dyn Venue>) -> Result<(), String> {
         v.discover(&ChainCx { rpc: &self.local, registry: self.registry }).await.map_err(|e| e.to_string())
     }
 
-    async fn first_block_at(&self, ts: u64, floor: u64, hi: u64) -> Result<u64, String> {
+    pub(crate) async fn first_block_at(&self, ts: u64, floor: u64, hi: u64) -> Result<u64, String> {
         let at = |n: u64| async move { Ok(self.pool.timestamps(&[n]).await.map_err(|e| e.to_string())?[0]) };
         first_block_at(at, ts, floor, hi).await
     }
@@ -205,6 +211,9 @@ impl Executor {
         let now = (self.now_ms)();
         if let Kind::Fills { until } = &job.kind {
             return self.resum(job, until, now).await;
+        }
+        if job.kind == Kind::Gas {
+            return self.recost(job, b0).await;
         }
         let venue = self.venue(&job.venue)?;
         self.discover(&venue).await?;
@@ -382,7 +391,13 @@ impl Executor {
     }
 
     /// Watched logs of `from..=to`, by block, read range by range.
-    async fn logs(&self, watch: &WatchSet, addresses: &[String], from: u64, to: u64) -> Result<BlockLogs, String> {
+    pub(crate) async fn logs(
+        &self,
+        watch: &WatchSet,
+        addresses: &[String],
+        from: u64,
+        to: u64,
+    ) -> Result<BlockLogs, String> {
         let chunk = self.pool.config().chunk.max(1);
         let ranges: Vec<(u64, u64)> =
             (from..=to).step_by(chunk as usize).map(|s| (s, (s + chunk - 1).min(to))).collect();

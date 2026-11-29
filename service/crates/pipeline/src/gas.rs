@@ -68,6 +68,17 @@ impl GasRules {
         Ok(r)
     }
 
+    /// Whether any rule matches on `to` (a destination or a relay), so
+    /// every transaction must be seen; else only those emitting a rule's log.
+    pub fn needs_every_transaction(&self) -> bool {
+        !self.by_dest.is_empty() || !self.relays.is_empty()
+    }
+
+    /// The (address, topic0) logs that claim their transaction.
+    pub fn log_rules(&self) -> Vec<(Addr, B32)> {
+        self.by_log.keys().copied().collect()
+    }
+
     /// Whose quote update this transaction is through a relay: `to` is the
     /// relay, calldata opens with its selector, and head word `word` is a
     /// clean address (upper 12 bytes zero) among the relay's targets.
