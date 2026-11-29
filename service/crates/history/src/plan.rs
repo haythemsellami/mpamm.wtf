@@ -12,6 +12,9 @@
 //! - re-summed stored trades: `<venue>#<id>:fills:<from>..<until>`
 //! - listed markets: `<venue>#<id>:markets:<from>:<markets, sorted, unique>`
 //!
+//! - a gas re-costing: `<venue>#<id>:gas:<from|lifetime>` (today's marker is
+//!   `v1:gas_rev_<venue>_<id>`, a time, so any value adopts it)
+//!
 //! Two repairs of one venue must never count a trade twice. Replays replace
 //! what they cover, so their order doesn't matter. Listed markets add, so a
 //! markets repair stops where a replay pending beside it starts (that
@@ -22,7 +25,7 @@
 //! brings a new one while it runs starts it over rather than leave the days
 //! it wrote with the older build unrepaired.
 
-use mpamm_core::{HistoryRevision, RevisionSource};
+use mpamm_core::{GasRevision, HistoryRevision, RevisionSource};
 
 /// A venue's history repairs, as its module declares them.
 #[derive(Debug, Clone)]
@@ -52,6 +55,9 @@ pub enum Kind {
     Markets(Vec<String>),
     /// Re-sum stored trades over `from..until`.
     Fills { until: String },
+    /// Re-cost the venue's quote-update gas, a whole day at a time, through
+    /// the last day an earlier build committed blocks of.
+    Gas,
 }
 
 impl Kind {
@@ -60,6 +66,7 @@ impl Kind {
             Kind::Replay => "replay",
             Kind::Markets(_) => "markets",
             Kind::Fills { .. } => "fills",
+            Kind::Gas => "gas",
         }
     }
 }
@@ -169,6 +176,102 @@ pub fn revision_spec(venue: &str, r: &HistoryRevision) -> Result<String, String>
         }
         (_, None) => return Err(format!("{venue} revision {}: a fills or markets revision needs a from day", r.id)),
     })
+}
+
+/// A gas revision's spec.
+pub fn gas_spec(venue: &str, r: &GasRevision) -> String {
+    format!("{venue}#{}:gas:{}", r.id, r.from.unwrap_or("lifetime"))
+}
+
+/// A venue's gas revisions, as its module declares them.
+#[derive(Debug, Clone)]
+pub struct VenueGas {
+    pub id: String,
+    pub revisions: Vec<GasRevision>,
+    /// The first day of on-chain history (a lifetime revision's start).
+    pub from_utc: Option<String>,
+}
+
+/// Plans the gas re-costings. Gas has its own markers (`applied(venue,
+/// spec)` reads kind `gas`). Nothing to re-cost: a new database (`fresh`:
+/// every block it holds was costed by the build that runs) or a venue with
+/// no stored gas (`first_day`). A job starts no earlier than the venue's
+/// first stored day; one venue's revisions run as one job from the earliest
+/// day, which stands for the rest (they all re-cost with this build's rules).
+pub fn plan_gas(
+    venues: &[VenueGas],
+    fresh: bool,
+    today: &str,
+    applied: impl Fn(&str, &str) -> bool,
+    v1: impl Fn(&str) -> Option<String>,
+    first_day: impl Fn(&str) -> Option<String>,
+) -> Plan {
+    let mut p = Plan::default();
+    for v in venues {
+        let vid = v.id.as_str();
+        let mut pending: Vec<(String, String, String)> = Vec::new(); // (from, spec, id)
+        for r in &v.revisions {
+            if !id_ok(r.id) {
+                p.invalid.push(format!("{vid} gas revision {:?}: an id is letters, digits, _ . -", r.id));
+                continue;
+            }
+            if v.revisions.iter().filter(|o| o.id == r.id).count() > 1 {
+                p.invalid.push(format!("{vid} gas revision {}: the id is used more than once", r.id));
+                continue;
+            }
+            let spec = gas_spec(vid, r);
+            if applied(vid, &spec) {
+                continue;
+            }
+            if v1(&format!("gas_rev_{vid}_{}", r.id)).is_some() {
+                p.adopt.push((vid.to_string(), spec));
+                continue;
+            }
+            let what = format!("gas revision {}", r.id);
+            if fresh {
+                p.refused.push((
+                    vid.to_string(),
+                    spec,
+                    format!("{what}: a new database holds no gas an earlier build costed"),
+                ));
+                continue;
+            }
+            let Some(first) = first_day(vid) else {
+                p.refused.push((vid.to_string(), spec, format!("{what}: no stored gas to re-cost")));
+                continue;
+            };
+            let Some(from) = r.from.map(str::to_string).or_else(|| v.from_utc.clone()) else {
+                p.invalid.push(format!("{vid} {what}: a lifetime re-costing needs the venue's first day"));
+                continue;
+            };
+            let from = from.max(first);
+            if from.as_str() > today {
+                p.refused.push((vid.to_string(), spec, format!("{what} starts after today")));
+                continue;
+            }
+            pending.push((from, spec, r.id.to_string()));
+        }
+        pending.sort();
+        let mut it = pending.into_iter();
+        if let Some((from, spec, id)) = it.next() {
+            let rest: Vec<(String, String, String)> = it.collect();
+            let what = if rest.is_empty() {
+                format!("gas revision {id}")
+            } else {
+                format!("gas revisions {id}, {}", rest.iter().map(|r| r.2.as_str()).collect::<Vec<_>>().join(", "))
+            };
+            p.jobs.push(Planned {
+                venue: vid.to_string(),
+                spec,
+                kind: Kind::Gas,
+                from,
+                until: None,
+                covers: rest.into_iter().map(|r| r.1).collect(),
+                what,
+            });
+        }
+    }
+    p
 }
 
 /// A venue's finished lifetime replay.

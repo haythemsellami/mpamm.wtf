@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use mpamm_core::{HistoryRevision, RevisionSource};
+use mpamm_core::{GasRevision, HistoryRevision, RevisionSource};
 
 use super::*;
 
@@ -229,4 +229,124 @@ fn operator_replays_parse_adopt_and_run() {
 fn days_are_recognised() {
     assert!(is_day("2026-11-28"));
     assert!(!is_day("2026-11-2") && !is_day("20261128xx") && !is_day("2026/11/28"));
+}
+
+fn gas(id: &str, revisions: Vec<GasRevision>) -> VenueGas {
+    VenueGas { id: id.into(), revisions, from_utc: Some("2026-04-01".into()) }
+}
+
+fn plan_gas_of(venues: &[VenueGas], fresh: bool, w: &World, first: &[(&str, &str)]) -> Plan {
+    let first: HashMap<String, String> = first.iter().map(|(v, d)| (v.to_string(), d.to_string())).collect();
+    plan_gas(
+        venues,
+        fresh,
+        TODAY,
+        |v, s| w.applied.contains(&(v.to_string(), s.to_string())),
+        |k| w.v1.get(k).cloned(),
+        |v| first.get(v).cloned(),
+    )
+}
+
+#[test]
+fn todays_gas_revisions_are_adopted_from_their_markers() {
+    let mut w = World::new();
+    w.v1.insert("gas_rev_thogamm_params-pushed-topic".into(), "2026-11-16T08:01:02.000Z".into());
+    w.v1.insert("gas_rev_capricorn_receipts-by-block".into(), "2026-10-16T00:00:00.000Z".into());
+    let venues = [
+        gas("thogamm", vec![GasRevision { id: "params-pushed-topic", from: Some("2026-10-22") }]),
+        gas("capricorn", vec![GasRevision { id: "receipts-by-block", from: None }]),
+    ];
+    let p = plan_gas_of(&venues, false, &w, &[("thogamm", "2026-07-26"), ("capricorn", "2026-04-01")]);
+    assert!(p.jobs.is_empty(), "{:?}", p.jobs);
+    assert_eq!(
+        p.adopt,
+        [
+            ("thogamm".to_string(), "thogamm#params-pushed-topic:gas:2026-10-22".to_string()),
+            ("capricorn".to_string(), "capricorn#receipts-by-block:gas:lifetime".to_string())
+        ]
+    );
+    // Marked applied: nothing on the next boot.
+    let mut w = World::new();
+    for (v, s) in &p.adopt {
+        w.applied.insert((v.clone(), s.clone()));
+    }
+    let again = plan_gas_of(&venues, false, &w, &[("thogamm", "2026-07-26"), ("capricorn", "2026-04-01")]);
+    assert_eq!(again, Plan::default());
+}
+
+#[test]
+fn a_gas_revision_re_costs_from_its_day_or_the_first_stored_one() {
+    let w = World::new();
+    let venues = [
+        gas("thogamm", vec![GasRevision { id: "topic", from: Some("2026-10-22") }]),
+        gas("capricorn", vec![GasRevision { id: "all", from: None }]),
+        gas("poe", vec![GasRevision { id: "early", from: Some("2026-01-01") }]),
+    ];
+    let p = plan_gas_of(
+        &venues,
+        false,
+        &w,
+        &[("thogamm", "2026-07-26"), ("capricorn", "2026-05-02"), ("poe", "2026-08-01")],
+    );
+    let got: Vec<(&str, &str, &str, &Kind)> =
+        p.jobs.iter().map(|j| (j.venue.as_str(), j.spec.as_str(), j.from.as_str(), &j.kind)).collect();
+    assert_eq!(
+        got,
+        [
+            ("thogamm", "thogamm#topic:gas:2026-10-22", "2026-10-22", &Kind::Gas),
+            ("capricorn", "capricorn#all:gas:lifetime", "2026-05-02", &Kind::Gas),
+            ("poe", "poe#early:gas:2026-01-01", "2026-08-01", &Kind::Gas),
+        ]
+    );
+    assert_eq!(p.jobs[0].what, "gas revision topic");
+    assert!(p.adopt.is_empty() && p.refused.is_empty() && p.invalid.is_empty());
+}
+
+#[test]
+fn nothing_to_re_cost_is_marked_applied_without_running() {
+    let w = World::new();
+    let venues = [
+        gas("thogamm", vec![GasRevision { id: "topic", from: Some("2026-10-22") }]),
+        gas("woofi", vec![GasRevision { id: "later", from: Some("2026-12-01") }]),
+    ];
+    // A new database: every block it holds is this build's.
+    let p = plan_gas_of(&venues, true, &w, &[("thogamm", "2026-07-26")]);
+    assert!(p.jobs.is_empty());
+    assert_eq!(p.refused.len(), 2);
+    assert!(p.refused[0].2.contains("a new database"), "{:?}", p.refused);
+    // An older database: no stored gas, or a day not reached yet.
+    let p = plan_gas_of(&venues, false, &w, &[("woofi", "2026-09-01")]);
+    let why: Vec<&str> = p.refused.iter().map(|r| r.2.as_str()).collect();
+    assert_eq!(why, ["gas revision topic: no stored gas to re-cost", "gas revision later starts after today"]);
+}
+
+#[test]
+fn one_venues_gas_revisions_run_as_one_job_from_the_earliest_day() {
+    let w = World::new();
+    let venues = [gas(
+        "hanji",
+        vec![
+            GasRevision { id: "late", from: Some("2026-11-10") },
+            GasRevision { id: "early", from: Some("2026-11-01") },
+            GasRevision { id: "bad id", from: None },
+            GasRevision { id: "twice", from: None },
+            GasRevision { id: "twice", from: Some("2026-11-02") },
+        ],
+    )];
+    let p = plan_gas_of(&venues, false, &w, &[("hanji", "2026-04-01")]);
+    assert_eq!(p.jobs.len(), 1);
+    let j = &p.jobs[0];
+    assert_eq!((j.spec.as_str(), j.from.as_str()), ("hanji#early:gas:2026-11-01", "2026-11-01"));
+    assert_eq!(j.covers, ["hanji#late:gas:2026-11-10"]);
+    assert_eq!(j.what, "gas revisions early, late");
+    assert_eq!(p.invalid.len(), 3, "{:?}", p.invalid);
+}
+
+#[test]
+fn a_lifetime_gas_revision_needs_the_venues_first_day() {
+    let w = World::new();
+    let venues = [VenueGas { id: "x".into(), revisions: vec![GasRevision { id: "all", from: None }], from_utc: None }];
+    let p = plan_gas_of(&venues, false, &w, &[("x", "2026-11-01")]);
+    assert!(p.jobs.is_empty());
+    assert_eq!(p.invalid, ["x gas revision all: a lifetime re-costing needs the venue's first day"]);
 }

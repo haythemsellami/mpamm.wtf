@@ -10,5 +10,5 @@ pub mod plan;
 pub mod pool;
 
 pub use exec::{Executor, Progress, Sink, Stats};
-pub use plan::{plan, Kind, Plan, Planned, Reset, VenueHistory};
+pub use plan::{plan, plan_gas, Kind, Plan, Planned, Reset, VenueGas, VenueHistory};
 pub use pool::{ArchivePool, Logs, NodeStats, PoolConfig, PoolError};
