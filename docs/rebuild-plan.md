@@ -36,20 +36,20 @@ path for M8.
 
 | # | Milestone | Phase | Depends on | Waits on DevOps for | Status |
 | --- | --- | --- | --- | --- | --- |
-| M1 | Reader hardening and the 7-day gate run | 1 | — | one edit to `mpamm.service` (gate run only) | Gate run under way |
-| M2 | CI, release artifacts, deploy script | 1 | — | registry credentials (publishing only); the unit edit (deploy rehearsal) | In progress |
+| M1 | Reader hardening and the 7-day gate run | 1 | — | — | Gate run under way |
+| M2 | CI, release artifacts, deploy script | 1 | — | registry credentials (publishing only) | First deploy to the unit done (11-30); the rollback left |
 | M3 | Service skeleton: crates, config, store, commit pipeline, registry | 2 | M1 | — | Done |
 | M4 | Pricing: exchange feeds, references, late-decode pricing | 2 | M3 | — | Done (archives → M7; USD parity checked in M8) |
-| M5 | Venue discovery and decode ports (11 venues) | 2 | M3, M4 | archive RPC URLs (backfill) | Done: all 11 ported, each passing `verify-venue` live |
+| M5 | Venue discovery and decode ports (11 venues) | 2 | M3, M4 | — | Done: all 11 ported, each passing `verify-venue` live |
 | M6 | Exact gas and attribution | 2 | M5 | — | Built; 11-28 and 11-29 exact against the chain, 11-30 pending |
 | M7 | Markouts and analytics | 2 | M4, M5 | — | Built, archives included |
-| M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | env file | Shadow run with all 11 venues under way; parity hourly |
+| M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | — | Shadow run with all 11 venues under way, under `mpamm.service` since 11-30; parity hourly |
 | M9 | Quote engine | 3 | M3, M4 | — | Built, with depth curves |
 | M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | CPU set | All 11 ported and identical; p90 gate blocked on RPC cores |
 | M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported, byte budget locked; REST parity converging (leaderboards) |
 | M12 | Frontend on the service | 4 | M11 | CPU set (latency target) | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream (11-29), today's protocol kept (11-30) |
-| M13 | Data migration and replication | 4 | M8 | object storage bucket, archive URLs | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; the bucket left |
-| M14 | Operations readiness | 4 | M11, M13 | hot node URL, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven; the unit and TLS left |
+| M13 | Data migration and replication | 4 | M8 | object storage bucket | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; a run on the hosted archives and the bucket left |
+| M14 | Operations readiness | 4 | M11, M13 | CPU set, hot node URL, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven; the service on the unit since 11-30; CPU set, hot node and TLS left |
 | M15 | Switch-over and merge (phase-4 gate) | 4 | M12–M14 | DNS change | Not started |
 | M16 | Edge relays (optional) | 5 | M15 | relay hosting | Only if chosen |
 | M17 | In-process EVM (optional) | 6 | M10 | — | Only if needed |
@@ -143,9 +143,9 @@ measurements the spec needs (proposal delay, execution time, commit timings, rin
 - [x] Ring adapter proven against the SDK's recorded ring (31 blocks, 8,582 logs: block
       hashes, transaction headers and every log's block-level index match)
 - [ ] Run for 7 days: started 2026-11-27 07:17 UTC by hand (`nohup`, CPU 0, output in
-      `/var/lib/mpamm/reader/`); moves to `mpamm.service` once the unit points at
-      `/var/lib/mpamm/bin/mpamm` *(DevOps: the one unit edit in the tracker)*. A host
-      reboot before then stops it; it resumes from its cursor when restarted.
+      `/var/lib/mpamm/reader/`). It stays a hand-started process for the gate: since
+      2026-11-30 the unit runs the service, which reads the same ring with its own reader.
+      A host reboot stops it; it resumes from its cursor when restarted.
 
 **Done when:** 7 consecutive days with no unrepaired gap; ring depth, execution-time and
 arrival distributions published in the PR; restart and repair paths exercised at least
@@ -165,7 +165,12 @@ once each on the host.
 - [x] Ring-snapshot fixture tests: the SDK's own recorded ring replayed through the
       adapter and tracker (`crates/ring/tests/snapshot.rs`), no node needed
 - [x] `service/scripts/cargo-linux.sh`: any cargo command for Linux in the build container
-- [ ] Rehearse a deploy and a rollback with the script *(needs the unit edit)*
+- [ ] Rehearse a deploy and a rollback with the script. The first deploy, 2026-11-30
+      17:48 UTC, moved the shadow run onto `mpamm.service` with the build it was running:
+      the hand-started run stopped, its database moved to `/var/lib/mpamm/data/` (the
+      default path), `deploy.sh` installed the binary and settings and restarted the unit;
+      down 51 s, resumed at the next block from the ring, 0 repairs planned. The rollback
+      is next
 
 **Done when:** every push to `v2` runs the job green; a deploy and a rollback have been
 done with the script.
@@ -378,7 +383,7 @@ the precise anchor, and every analytics endpoint's numbers match today's.
 ### M8 · Shadow run and daily parity (phase-2 gate)
 
 - [ ] Run the service on the host with its own database beside today's production
-      (under way since 2026-11-27 09:04 UTC, all 11 venues since 09:36; the first hour
+      (under way since 2026-11-27 09:04 UTC, under `mpamm.service` since 2026-11-30 17:49, all 11 venues since 09:36; the first hour
       found two bugs, both fixed: gas rules read before WOOFi's decode had loaded its
       oracles held the first block, and reads pinned to a just-proposed block failed until
       its state was readable). First 5,586 blocks: 842 trades, every id and field identical
@@ -585,7 +590,10 @@ browser, with proposal → paint p50 at most 200 ms near the host.
         day, resumed at its cursor after a hold, and matched production's 1,892 trades id
         for id; closed-day USD within 1% (fill-time archive prices against production's
         live ones)
-  - [ ] A run against the devcore archives *(DevOps: archive URLs in the env file)*
+  - [ ] A run against the devcore archives: their URLs are in the unit's env file since
+        2026-11-30 (the env file names them in the reverse of the chosen order;
+        `deploy/mpamm.toml` maps them back) and their `eth_getLogs` limit is 10,000 blocks;
+        the pool still asks for 1,000
 - [x] Continuous replication built: Litestream (v0.5.18, pinned and checksummed by
       `scripts/fetch-litestream.sh`) run by the service as its child
       (`mpamm/src/replication.rs`), fail-open, restarted with a back-off, one copier per
@@ -615,7 +623,9 @@ drill completes.
 ### M14 · Operations readiness
 
 - [ ] One unit, `mpamm.service`; the service pins its threads to the CPU set agreed with
-      DevOps; environment and secrets layout
+      DevOps; environment and secrets layout. The unit runs the service since 2026-11-30
+      (settings in `/var/lib/mpamm/mpamm.toml`, log in the journal). Its env file is
+      root-only, so every variable is a DevOps change; the CPU set is left
 - [x] Fallback mode: heads, quotes and final-block reads from the hosted hot node
       (`MPAMM_HOT_RPC_URL`) when the local node goes quiet for 5 s, its ring can't be read,
       or it trails the hosted head by more than 10 blocks for 30 s; back after 10 healthy
@@ -669,16 +679,19 @@ p50 at most 200 ms near the host, and the rollback drill passed.
 
 ## DevOps tracker
 
-The host runs one unit for us, `mpamm.service`, for the reader now and the whole service
-later. It runs as `mpamm`, restarts on failure, stops with SIGTERM and reads the env file.
+The host runs one unit for us, `mpamm.service`, which runs the service (since
+2026-11-30). It runs as `mpamm`, restarts on failure, stops with SIGTERM and reads the env file.
 We may only start, stop and restart it, so what it runs is set once by DevOps; after that
 a deploy replaces the binary at its path and restarts the unit, with no DevOps step.
 
 | Ask | Needed by | Status |
 | --- | --- | --- |
 | Node host with event ring, local RPC + WS | M1 | Done |
-| One edit to `mpamm.service`: `ExecStart=/var/lib/mpamm/bin/mpamm`, `WorkingDirectory=/var/lib/mpamm`, enabled at boot | M1 gate run | Asked (narrowed 2026-11-27) |
-| Env file with archive and hot-fallback RPC URLs (not on the host yet; the unit starts without it) | M5 backfill, M8 | Asked |
+| One edit to `mpamm.service`: `ExecStart=/var/lib/mpamm/bin/mpamm`, `WorkingDirectory=/var/lib/mpamm`, enabled at boot | M2 deploy rehearsal | Done 2026-11-30 |
+| Env file with the archive RPC URLs | M13 repairs and backfill | Done 2026-11-30 (root-only; the two archives named in the reverse of the chosen order, mapped back in `mpamm.toml`) |
+| Archive `eth_getLogs` limit raised from 1,000 blocks | Backfill speed | Done 2026-11-30: 10,000 blocks on both archives |
+| Hot-fallback node URL in the env file | M14 fallback mode | Asked |
+| An env file the `mpamm` user can write (a second, optional `EnvironmentFile=-…`), so adding a secret needs no DevOps change | M13 bucket keys | To ask |
 | CPU set for the service | M10 | Asked |
 | Registry credentials for CI publishing | M2 (publishing) | Asked |
 | Bigger event ring at the next node restart | Not blocking | Asked |

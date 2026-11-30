@@ -9,7 +9,7 @@ standby after it. Steps marked *(not yet run)* have not been exercised on the ho
 | What | Where |
 | --- | --- |
 | Binaries | `/var/lib/mpamm/bin/` (`mpamm`, `mpamm-reader`, `mpamm-tools`); built off the host by `service/scripts/build-linux.sh`, never on it |
-| Settings | `/var/lib/mpamm/mpamm.toml` (`[service]`); secrets only in the environment file the unit loads, never printed or copied |
+| Settings | `/var/lib/mpamm/mpamm.toml` (`[service]`, installed by `deploy.sh` from `service/deploy/mpamm.toml`); secrets only in the environment file the unit loads (root-only: DevOps adds or changes a variable), never printed or copied |
 | Database | `/var/lib/mpamm/data/mpamm.db` (SQLite, WAL); its copy off the host in object storage (*Replication and restore*) |
 | Health | `curl -s 127.0.0.1:8787/api/health`: `status`, `alerts`, ring, pipeline, feeds, per-venue quote timings |
 | Notes | `curl -s 127.0.0.1:8787/api/markets \| jq .state.notes`: every warning the service logged, URLs removed |
@@ -35,13 +35,18 @@ for `stall_secs`: 503); `no_ring` (the ring can't be opened: 503).
 
 ## Deploy and roll back
 
-Once `mpamm.service` runs `/var/lib/mpamm/bin/mpamm`:
+`mpamm.service` runs `/var/lib/mpamm/bin/mpamm` (since 2026-11-30):
 
 ```bash
 service/scripts/build-linux.sh
-HEALTH=service service/scripts/deploy.sh <node-host>             # installs, restarts, waits for health, rolls back if it never gets healthy
-HEALTH=service service/scripts/deploy.sh <node-host> --rollback  # the previous binary
+service/scripts/deploy.sh <node-host>             # installs, restarts, waits for health, rolls back if it never gets healthy
+service/scripts/deploy.sh <node-host> --rollback  # the previous binary
 ```
+
+The health check passes only when the unit is active and `/api/health` answers, so a
+hand-started run left on the port can't pass for a unit that failed: stop any such run
+first. First deploy 2026-11-30: the shadow run moved onto the unit with the build it was
+running, down 51 s, resumed at the next block from the ring. The rollback has not been run.
 
 A restart resumes at the cursor + 1: blocks still in the ring are replayed from it,
 older ones are read over RPC. Run 2026-11-27 on the shadow run: a 1 s and a 20 s
