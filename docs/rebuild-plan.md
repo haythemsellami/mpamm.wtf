@@ -38,16 +38,16 @@ path for M8.
 | --- | --- | --- | --- | --- | --- |
 | M1 | Reader hardening and the 7-day gate run | 1 | — | one edit to `mpamm.service` (gate run only) | Gate run under way |
 | M2 | CI, release artifacts, deploy script | 1 | — | registry credentials (publishing only); the unit edit (deploy rehearsal) | In progress |
-| M3 | Service skeleton: crates, config, store, commit pipeline, registry | 2 | M1 | — | Done (types' TS export moves to M11) |
+| M3 | Service skeleton: crates, config, store, commit pipeline, registry | 2 | M1 | — | Done |
 | M4 | Pricing: exchange feeds, references, late-decode pricing | 2 | M3 | — | Done (archives → M7; USD parity checked in M8) |
 | M5 | Venue discovery and decode ports (11 venues) | 2 | M3, M4 | archive RPC URLs (backfill) | Done: all 11 ported, each passing `verify-venue` live |
-| M6 | Exact gas and attribution | 2 | M5 | — | Built; 11-28 exact against the chain, 11-29 and 11-30 pending |
+| M6 | Exact gas and attribution | 2 | M5 | — | Built; 11-28 and 11-29 exact against the chain, 11-30 pending |
 | M7 | Markouts and analytics | 2 | M4, M5 | — | Built, archives included |
 | M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | env file | Shadow run with all 11 venues under way; parity hourly |
 | M9 | Quote engine | 3 | M3, M4 | — | Built, with depth curves |
 | M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | CPU set | All 11 ported and identical; p90 gate blocked on RPC cores |
-| M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported; compact protocol left |
-| M12 | Frontend on the new stream | 4 | M11 | CPU set (latency target) | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream for all venues (decided 11-29) |
+| M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported, byte budget locked; REST parity converging (leaderboards) |
+| M12 | Frontend on the service | 4 | M11 | CPU set (latency target) | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream (11-29), today's protocol kept (11-30) |
 | M13 | Data migration and replication | 4 | M8 | object storage bucket, archive URLs | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; the bucket left |
 | M14 | Operations readiness | 4 | M11, M13 | hot node URL, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven; the unit and TLS left |
 | M15 | Switch-over and merge (phase-4 gate) | 4 | M12–M14 | DNS change | Not started |
@@ -91,7 +91,7 @@ service/
   Cargo.toml            workspace; SDK pinned to the node tag
   reader/               mpamm-reader: phase-1 tool (stays as a diagnostics binary)
   crates/
-    types/              shared types (Fill, QuoteRow, block refs), TS export via ts-rs
+    types/              shared types (Fill, QuoteRow, block refs) in today's JSON shapes
     registry/           tokens, assets, pairs, markets, sizes, references (data file loader)
     ring/               event-ring reader library: watch set, block assembly, gaps
     chain/              RPC clients: local node, hosted hot, archive; availability gate
@@ -100,7 +100,7 @@ service/
     venues/             Venue trait + one module per venue (+ generations)
     pipeline/           trades at Finalized: decode, price, attribute, gas, markouts
     quotes/             per-block quote jobs, deadlines, late rows, depth curves
-    api/                stream (compact schema + dictionary) and REST (axum)
+    api/                today's v2 stream and REST (axum)
   mpamm/                the service binary: config, wiring, threads, health
   tools/                verify-venue, parity diffs, migration, benchmarks
   deploy/mpamm.toml     settings installed on the host (no secrets)
@@ -186,8 +186,8 @@ done with the script.
       `shared/src/index.ts` and by `crates/registry`, whose lookups are tested against
       today's TypeScript answers (`tests/golden.json`, kept fresh by a server test)
 - [x] `types`: Fill, QuoteRow, VenueMeta, daily volume and gas in today's JSON shapes
-      (REST stays compatible); the new stream's message types and their TypeScript
-      generation (ts-rs) land with them in M11
+      (REST stays compatible). With today's stream kept (2026-11-30), `shared/src` stays
+      the TypeScript source; the browser suite against the service guards the mirror
 - [x] `ring`: the reader's logic as a library: watch set (logs by address+topic0,
       transaction headers, calldata by `to`), block assembly at `BLOCK_END`, block-level
       log index from `log_count` and `txn_count`, commit-state tracking, abandonment at
@@ -329,7 +329,13 @@ fills for one full recorded day match today's database id-for-id with exact USD.
       6,176.108; POE 286,318, 1,058.870; Metric 111,823, 798.494; Crystal 10,187, 876.258;
       WOOFi 4,812, 218.342; Capricorn 260, 2.646; Clober 6, 1.040). Today's estimate that
       day: WOOFi −45.8% MON, Crystal −26.7%, ThogAMM −3.2%, Metric −3.1%, Hanji −2.2%,
-      POE −0.2%, Capricorn and Clober exact. 11-29 and 11-30 run after each closes
+      POE −0.2%, Capricorn and Clober exact. 2026-11-29 (286,346 blocks, 19 minutes):
+      equal again for every venue (Hanji 972,868 transactions, 20,185.366 MON; ThogAMM
+      300,446, 11,125.277; POE 286,295, 1,059.101; Metric 118,226, 844.633; Crystal 6,491,
+      316.637; WOOFi 6,515, 265.390; Capricorn 305, 3.108; Clober had no quote updates in
+      any of the three). Today's estimate that day: WOOFi −25.2% MON, Crystal −17.8%, Hanji
+      −6.1%, Metric +1.5%, ThogAMM +0.9%, POE −0.4%, Capricorn exact; −3.7% over all
+      venues. 11-30 runs after it closes
 
 **Done when:** exact gas for three sampled days equals an independent chain recount, and
 sits within today's estimate's error band per venue.
@@ -388,7 +394,7 @@ the precise anchor, and every analytics endpoint's numbers match today's.
       production's `/api/fills`, per venue-day volume on whole days against `/api/volume`,
       crypto-quoted pricing drift reported apart; runs hourly on the host)
 - [ ] Exact-gas check against a chain recount for sampled days (M6's `gas-day` runs):
-      11-28 exact for every venue; 11-29 and 11-30 pending
+      11-28 and 11-29 exact for every venue; 11-30 pending
 - [x] Gap and restart drills during the run (restart 1, 2026-11-27: stopped at block
       125,826,805, resumed at 125,826,806 from the ring, 0 gaps, 0 holds; restarts for new
       builds on 2026-11-28 20:26 and 20:37 UTC and 2026-11-29 06:05 UTC, each resumed at
@@ -473,10 +479,11 @@ most 60 ms. *(DevOps: CPU set for the service.)*
 
 ### M11 · Stream and REST
 
-- [ ] Stream: compact schema, preset-dictionary deflate once per topic, topics `head` /
-      `quotes` / `trades` / `depth` / `volume` / `state`, one quote frame per block for all
-      venues (as today), merged snapshots, sequence numbers and resync, per-viewer backpressure
-- [ ] Dictionary build, hashing and serving; JS inflate on the client side
+- ~~Stream: compact schema, preset-dictionary deflate once per topic~~ and ~~dictionary
+  build, hashing and serving; JS inflate on the client side~~: not adopted (decided
+  2026-11-30). The service keeps today's v2 protocol, which already streams at or under
+  production's rate; the compact protocol stays an option after the switch-over
+  (docs/rebuild-spec.md → *Considered, not adopted*)
 - [x] Today's v2 stream and REST on axum (`crates/api`), with the service as its source
       (`mpamm/src/source`): per-block quote frames, the execution history, the tape,
       volume, the store's fills, gas and analytics; 26 unit, 22 REST and 16 stream tests,
@@ -493,7 +500,7 @@ most 60 ms. *(DevOps: CPU set for the service.)*
       `/api/quotes/stats`, `/api/fills`, `/api/volume`, `/api/gas`, `/api/venues`,
       `/api/leaderboard`, `/api/leaderboard/publication`, `/api/markout-curves`,
       `/api/analytics/:revision.json`, `/api/depth`, `/api/depth/stream`, `/api/health`)
-- [ ] Byte-budget test on a recorded session (target: ~3.5 KB/s per Execution tab).
+- [x] Byte-budget test on a recorded session (target: at most production's rate).
       Measured live on today's v2 protocol, 2026-11-27, 60 s, one Execution tab (state +
       MON/USDC $1k quotes, gzip): the Rust service 2.84 KB/s (3.9 frames/s), today's
       production 3.58 KB/s (4.2 frames/s); the compact protocol is now an optimization,
@@ -502,19 +509,20 @@ most 60 ms. *(DevOps: CPU set for the service.)*
       since 2026-11-29: one Execution tab's minute recorded from the shadow run
       (`mpamm-tools record-stream`: 236 frames, 3.69 KB/s) replays through the gateway
       frame for frame, to within 1% of the recorded bytes, under a 3.9 KB/s ceiling
-      (today's production); ~3.5 KB/s needs the compact protocol
+      (today's production). The spec's ~3.5 KB/s came from the compact protocol on a
+      heavier benchmark session; with today's protocol kept, the budget is production's
 
 **Done when:** a recorded session replays through the stream within budget, and every
 REST endpoint returns the same data as today's for the same window.
 
-### M12 · Frontend on the new stream
+### M12 · Frontend on the service
 
 - [x] Today's dashboard on the Rust API unchanged: the four tabs live from the host's
       shadow run (browser-checked), and today's browser suite (9 tests) against the API's
       fake example, in CI (`npm -w web run test:e2e:rust`)
-- [ ] Stream client for the new protocol (dictionary, compact schema), keeping the
-      SharedWorker connection
-- [ ] Adapter from the new messages to today's view models; per-channel stores
+- ~~Stream client for the new protocol~~ and ~~adapter from the new messages to today's
+  view models~~: not needed, the service serves today's protocol (decided 2026-11-30).
+  Per-channel stores stay a #100 item, outside the rebuild
 - [x] Render rules: late venues keep their last rows greyed and labelled `−N BLK` for up
       to 3 blocks, never ★ (`lib/late-venues`); trades at Finalized (the pipeline commits
       final blocks); the block number marks its commit state; a FEED STALLED banner after

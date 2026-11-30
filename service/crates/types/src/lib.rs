@@ -1,8 +1,8 @@
 //! The service's data types. Their JSON is the contract the web app already
 //! reads (`shared/src/index.ts`): the same field names (camelCase), the same
-//! enum spellings and the same optional fields, so REST stays compatible
-//! while the frontend moves to the new stream. `api` holds the REST and
-//! stream payloads.
+//! enum spellings and the same optional fields, so today's web app reads the
+//! service's REST and stream unchanged. `api` holds the REST and stream
+//! payloads.
 
 use serde::{Deserialize, Serialize};
 

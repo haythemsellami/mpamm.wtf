@@ -28,7 +28,7 @@ These are design targets, checked by the rollout gates. Monad's docs don't say h
 - Showing trades before their block is final. Trades appear and count at Finalized only. Monad has no global mempool anyway (`newPendingTransactions` is not supported).
 - Running a validator, or serving public RPC from our node.
 - Replaying quotes older than about 3 hours from our own node. A full node keeps only \~40,000 blocks of state, so that stays on archive providers.
-- A UI redesign. Today's UI moves to the new stream first, and a redesign follows as its own track. The backend is not shaped around today's UI.
+- A UI redesign. Today's UI moves to the rebuild's backend unchanged first, and a redesign follows as its own track. The backend is not shaped around today's UI.
 
 **Not constraints.** Today's language (TypeScript), adapter interface, SQLite schema, stream protocol, frontend data flow and Railway-only hosting are all open. Today's system stays the reference implementation: the rollout gates check the rebuild's numbers against it.
 
@@ -47,7 +47,7 @@ Thirteen choices are settled; the open ones are under Open questions. Each secti
 | Venue model | The same shape as today (discover, sources, decode, quote, gas), as a Rust trait | The venues differ too much for a declarative format. |
 | Store | SQLite, with its primary copy on the node host, a new schema, and every trade kept | One writer; about 14 MB of trades a day. |
 | History | Copy everything from today's database, verify it against the chain, archive the old file | Stored markouts cannot be recomputed. |
-| Stream encoding | A compact schema, compressed once per topic with a shared preset dictionary; one message per venue | Measured 3.5 KB/s per viewer, against 9.6 KB/s today. MessagePack did not beat today's gzip. |
+| Stream encoding | Today's v2 protocol (JSON, gzip once per topic), one shared quote frame per block for all venues | The dashboard needs no new client, and one Execution tab costs 3.7 KB/s, at or under production's rate. A compact schema with a preset dictionary cut 64% on a benchmark session; it is kept as an option for after the switch-over (decided 2026-11-30). |
 | Hosting | A bare-metal host runs the node, the service and the database primary. Railway serves the frontend and keeps a database replica and a standby. | Monad needs bare metal, and SQLite lives beside its writer. The provider, region and budget are open. |
 | Monitoring | Server-side metrics only; no real-user or synthetic probes for now | Enough for the rollout gates. |
 | Naming | No version names. This doc says "the rebuild"; the product is just mpamm.wtf. | — |
@@ -91,7 +91,7 @@ One Rust service on the node's host does everything time-critical: it reads the 
 | Quote engine | The service | Per-block quote jobs, deadlines, late venues |
 | Trade pipeline | The service | Decoding at Finalized, pricing, attribution, exact gas, markouts |
 | Store | The service, with SQLite on the host | Trades, totals, cursors and revisions; a continuous copy to Railway |
-| Stream and REST | The service (`axum`) | Compact schema, dictionary compression, subscriptions, snapshots |
+| Stream and REST | The service (`axum`) | Today's v2 stream and REST: subscriptions, snapshots, compression |
 | Exchange feeds | The service | Kraken, Bybit and Binance references |
 | Hosted RPC pools | Providers | Fallback mode, history, gap repair beyond the node |
 | Railway | Railway | Page files, the database replica, the standby |
@@ -289,7 +289,7 @@ A protocol that redeploys keeps one venue id, with one module per contract gener
 
 ### The registry
 
-Tokens, assets, pairs, markets, sizes and references live today in `shared/src` (1,058 lines of TypeScript), imported by both server and web. In the rebuild they become one data file read by the service, and bundled into the frontend. The stream's message types are generated for TypeScript from the Rust definitions (for example with `ts-rs`), so the service and the frontend cannot drift.
+Tokens, assets, pairs, markets, sizes and references live today in `shared/src` (1,058 lines of TypeScript), imported by both server and web. In the rebuild they become one data file read by the service, and bundled into the frontend. The stream and REST types stay today's TypeScript (`shared/src/index.ts`), mirrored by the service's Rust types; today's browser suite against the service and the route-by-route REST comparison keep the two from drifting.
 
 ### What gets ported
 
@@ -307,11 +307,11 @@ Today's backend is about 19,600 lines of TypeScript plus 18,300 lines of tests. 
 | Depth curves | 536 | Ported |
 | Pricing (pricer, fill-time prices, closed-day exchange archives, ERC-4626 wrapper rates) | 365 | Ported |
 | History planning | 521 | Ported |
-| HTTP, stream, notes, attribution, config | 1,581 | Rewritten on `axum`, with the new stream |
+| HTTP, stream, notes, attribution, config | 1,581 | Rewritten on `axum`, serving today's stream protocol |
 | Shared registry | 1,058 | Becomes data plus generated types |
 | Tests (90 files) and recorded fixtures (13) | 18,278 | Fixtures reused as they are (they are chain data); expectations re-derived and checked |
 
-Suggested building blocks: `tokio`, `axum`, `alloy` (ABI and RPC), `rusqlite`, `monad-event-ring` / `monad-exec-events`, `tokio-tungstenite` (exchange feeds), `flate2` (deflate with a preset dictionary), `serde`, `tracing`, and later `revm`.
+Suggested building blocks: `tokio`, `axum`, `alloy` (ABI and RPC), `rusqlite`, `monad-event-ring` / `monad-exec-events`, `tokio-tungstenite` (exchange feeds), `flate2` (gzip, once per topic), `serde`, `tracing`, and later `revm`.
 
 ### How the port is proven
 
@@ -410,11 +410,11 @@ Trades older than 31 days exist only as daily totals today. Their logs are still
 
 ## Stream and REST
 
-A viewer's stream drops from 9.6 KB/s to about 3.5 KB/s, measured on 3 minutes of live traffic. The saving comes from a compact message schema compressed with a shared preset dictionary. Each message is compressed once per topic and sent unchanged to every viewer.
+The service speaks today's v2 stream protocol (`mpamm.v2.gzip` / `mpamm.v2.json`), so the dashboard connects to it unchanged. Each topic's message is encoded and gzipped once and the same bytes go to every viewer. One Execution tab (state plus one quotes topic) costs 3.7 KB/s, recorded from the shadow run on 2026-11-29, against production's 3.9 KB/s over the same minute.
 
-### The benchmark behind it
+### Considered, not adopted: a compact protocol
 
-Recorded 2026-11-26: 180 s of what one Execution tab receives (two quote markets at $1,000, MON/USDC depth, trades, volume and state; 12 messages a second), re-encoded each way. The figures include about 28 bytes per message of WebSocket and TLS framing.
+Decided 2026-11-30: keep today's protocol. The service already streams at or under production's rate, and a compact protocol would need a new stream client and an adapter in the web app. It stays an option for after the switch-over, if egress from the host calls for it. The benchmark behind it, recorded 2026-11-26: 180 s of a heavier session (two quote markets at $1,000, MON/USDC depth, trades, volume and state; 12 messages a second), re-encoded each way. The figures include about 28 bytes per message of WebSocket and TLS framing.
 
 | Encoding | KB/s per viewer | vs today |
 | --- | --- | --- |
@@ -428,40 +428,27 @@ Recorded 2026-11-26: 180 s of what one Execution tab receives (two quote markets
 | Compact schema + deflate kept per viewer connection | 1.7 | −82% |
 
 - Browser decoding costs under 0.15 ms of CPU per second for every option, so client cost doesn't decide anything.
-- Per-viewer deflate is the smallest, but it compresses once per viewer instead of once per topic. That costs about 0.3 ms of CPU per second per viewer, plus up to \~256 KB of memory per viewer at zlib's defaults. It also breaks "encode once, send the same bytes to everyone".
-- Sending one message per venue doesn't save bytes: about 2.4 venues change per block, and compression already removes the repetition. Its value is latency.
-
-### Compact schema
-
-- The session id goes out once, at hello, instead of in every message (36 characters each time).
-- Market and size are implied by the topic, not repeated in every row. Per-row timestamps become offsets from the message time. The spread is derived on the client (ask − bid).
-- Quote rows are keyed by venue, as fixed-order arrays: bid bps, ask bps, bid price, ask price, flags (filled in full, one-sided), fee bps, CEX ask bps, CEX bid bps, time offset.
-- Depth points become `[notional, bid bps, ask bps]` arrays.
-- Precision is display precision: 0.01 bp and 7 significant digits for prices.
-
-### Dictionary compression
-
-- The dictionary is built from recent traffic: the latest message of each topic type, up to 32 KB (the deflate window). It is identified by its hash.
-- The client fetches it once, and caches it by hash. It is rebuilt with each release.
-- Messages under 256 bytes, and trades, go uncompressed: they are small, and trades must keep their order.
-- Browsers decompress with a small JavaScript inflate library, because the built-in `DecompressionStream` can't take a dictionary.
+- Per-viewer deflate is the smallest, but it compresses once per viewer instead of once per topic (about 0.3 ms of CPU per second and up to \~256 KB of memory per viewer), and it breaks "encode once, send the same bytes to everyone".
+- The compact schema: the session id once at hello; market and size implied by the topic; per-row timestamps as offsets; quote rows as fixed-order arrays keyed by venue; depth points as `[notional, bid bps, ask bps]`; display precision (0.01 bp, 7 significant digits).
+- The dictionary: the latest message of each topic type, up to 32 KB, identified by its hash, fetched once and cached by the client, rebuilt with each release; messages under 256 bytes and trades uncompressed; a JavaScript inflate library in the browser, because `DecompressionStream` can't take a dictionary.
+- One message per venue saves no bytes (about 2.4 venues change per block, and compression removes the repetition), and the stream stays one shared frame per block (decided 2026-11-29).
 
 ### Topics
 
 | Topic | Messages | When |
 | --- | --- | --- |
-| head | Block number, block id, state, proposal time | At Proposed and at Finalized |
-| quotes (market, size, baseline) | Every venue's rows for one block, with block and block id | When every venue has answered, or at the deadline |
-| trades | A final trade; later, its markout updates (id, horizon, bps) | At Finalized; as horizons age |
+| quotes (market, size, baseline) | Every venue's rows for one block, with block, block id and proposal time | When every venue has answered, or at the deadline |
+| fill | A final trade, or a resync when stored trades changed | At Finalized; once per repair |
 | depth | A market's depth curves | As today |
-| volume, state | Day totals; connection state | On change; at most once a second |
+| volume | Today's totals, or a resync when closed days changed | On change; once per repair |
+| state | Head, connection state; the venue registry on the first one only | At most once a second |
 
 ### Delivery rules
 
 - Subscriptions work as today: a full replacement set, validated against the registry, at most 128 topics. Each topic carries a sequence number, and an epoch change or a gap in trades triggers a REST resync.
 - Each quote topic keeps a merged snapshot (every venue's latest rows), sent on subscribe.
 - If a viewer is slow, a newer quote frame replaces a queued one for the same topic, trades keep their order, and a viewer too far behind is cut and reconnects.
-- The stream has a new WebSocket subprotocol identifier. Old protocols are served only by today's system until cutover.
+- The subprotocols are today's (`mpamm.v2.gzip`, `mpamm.v2.json`), so today's web app connects to either backend.
 - No maintainer telemetry goes on the stream; it stays on the health endpoint. An automated test locks the per-viewer byte rate for a recorded session.
 
 ### REST
@@ -474,26 +461,19 @@ Whether to add edge relays near viewers is still open. If they are added, they p
 
 ## Frontend
 
-Today's React UI stays, moved onto the new stream; a redesign follows as its own track. The backend's stream and REST are designed for the data, not for today's screens. A thin adapter in the web app turns the new messages into the view models today's components already use.
-
-### What changes in the web app
-
-- A stream client for the new protocol. It fetches and caches the dictionary, inflates messages, decodes the compact schema, and keeps the SharedWorker connection (one socket per origin) and today's resync rules.
-- Per-channel stores, so a quote message re-renders quote views and nothing else (a #100 item).
-- The quote matrix becomes `market → size → venue → {rows, block, block id, received at}`, updated in place by each venue message.
-- The canvas redraws at most once per animation frame, however many venue messages land in that frame. The browser already paints in about 10 ms.
+Today's React UI stays, on today's stream protocol and REST routes, which the service serves unchanged; a redesign follows as its own track. The web app gains only the render rules below and the timing overlay.
 
 ### Render rules
 
 - **Late venues:** a venue whose rows are older than the newest quoted block is greyed and labelled "−N blocks". After 3 blocks it is hidden until it quotes again.
 - **Comparisons:** best price, the spread chart, rankings and the CEX columns use only rows from the newest block.
 - **Trades** appear when their block is final, and totals (volume, gas, trade counts) move only then. A number on screen never goes down.
-- **Header:** the block number ticks with each head message, with a dot for its commit state. If no head arrives for 1 s, a banner says the feed is stalled and how long ago the last block came.
+- **Header:** the block number ticks with each quote frame, with a dot for its commit state. If no new frame arrives for 1 s, a banner says the feed is stalled and how long ago the last block came.
 - **Quote history charts:** one point per block, keyed by block id. A point from an abandoned proposal is replaced when its height finalizes with another block.
 
 ### Instrumentation
 
-The developer timing mode (`?timing=1`) is extended to the new stream: for each quote it records proposal time, receive time, draw time and the next paint, and shows p50 / p90 of proposal → paint in an overlay. Nothing is collected from visitors.
+The developer timing mode (`?timing=1`) is extended to the rebuild's frames: for each quote it records proposal time, receive time, draw time and the next paint, and shows p50 / p90 of proposal → paint in an overlay. Nothing is collected from visitors.
 
 ## Latency budget and observability
 
@@ -579,7 +559,7 @@ The port runs in phases beside today's system, and each phase ends only when its
 - **Phase 3** ports every venue's quoting and compares rows with today's at the same blocks. The heavy calls are split under 8.1M gas here.
 - **Phase 4** is the switch:
   - today's database is copied and verified,
-  - the new stream goes live and today's UI moves onto it,
+  - the service's stream and REST go live and today's UI moves onto them,
   - DNS points at the host,
   - Railway keeps the page files, the replica and today's system as the standby.
 - **Phases 5 and 6** are optional: edge relays if distance matters, and the in-process EVM for venues still too slow.
