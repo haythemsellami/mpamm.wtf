@@ -6,9 +6,9 @@
 #   service/scripts/deploy.sh <ssh-host> [binary]          # default binary: dist/mpamm
 #   service/scripts/deploy.sh <ssh-host> --rollback        # back to the previous binary
 #
-# HEALTH picks the check: `reader` (the phase-1 reader's health.json, the
-# default until the service binary exists) or `service` (GET /api/health on
-# the service's local port, PORT, default 8787). TIMEOUT is how long the new
+# HEALTH picks the check: `service` (the default: the unit active and GET
+# /api/health answering on the service's local port, PORT, default 8787) or
+# `reader` (the phase-1 reader's health.json). TIMEOUT is how long the new
 # binary has to become healthy (default 60 s).
 #
 # Needs only what the host grants the deploying user: running commands as
@@ -17,7 +17,7 @@ set -euo pipefail
 
 host=${1:?usage: deploy.sh <ssh-host> [binary|--rollback]}
 arg=${2:-}
-health=${HEALTH:-reader}
+health=${HEALTH:-service}
 port=${PORT:-8787}
 timeout=${TIMEOUT:-60}
 bin=/var/lib/mpamm/bin/mpamm
@@ -34,7 +34,9 @@ sys.exit(0 if fresh and h[\"status\"] in (\"ok\", \"repairing\") else 1)
 '" 2>/dev/null
       ;;
     service)
-      ssh "$host" "curl -fsS --max-time 2 http://127.0.0.1:$port/api/health >/dev/null" 2>/dev/null
+      # The unit must be the one answering: another process on the port
+      # (a hand-started run) would pass the check for a unit that failed.
+      ssh "$host" "systemctl is-active --quiet mpamm.service && curl -fsS --max-time 2 http://127.0.0.1:$port/api/health >/dev/null" 2>/dev/null
       ;;
     *) echo "unknown HEALTH=$health" >&2; exit 2 ;;
   esac

@@ -17,6 +17,13 @@ web_dist = "/var/lib/mpamm/web/dist"
 # RPC has 4 cores, and with every venue quoting each block they are the
 # bottleneck (realtime quotes come first).
 depth_min_interval_ms = 1000
+# The archive pool, first choice first. The environment file names the two
+# hosted archives the other way round from the order chosen on 2026-11-28: the
+# first choice is the one a few ms away that takes 8 requests in flight; the
+# other (~90 ms, refuses at about 8) covers a block range the first lacks, so
+# it is the backup. Swap these back if the file's names are swapped.
+archive_url_env = "MPAMM_ARCHIVE_RPC_BACKUP_URL"
+archive_backup_url_env = "MPAMM_ARCHIVE_RPC_URL"
 # Replication: the service runs Litestream (its pinned binary, fetched by
 # scripts/fetch-litestream.sh) with /var/lib/mpamm/litestream.yml. It copies
 # once the environment file holds MPAMM_REPLICA_URL and the bucket's keys;
