@@ -39,6 +39,9 @@ pub struct Cli {
     /// Archive requests in flight (the primary refuses about 8).
     #[arg(long)]
     pub archive_concurrency: Option<usize>,
+    /// Blocks per archive `eth_getLogs` (the archives' own limit or less).
+    #[arg(long)]
+    pub archive_chunk: Option<u64>,
     /// Operator replays, today's `BACKFILL_RESET` grammar:
     /// `venue[:from][@nonce]`, comma-separated; each runs once.
     #[arg(long, env = "MPAMM_HISTORY_RESET")]
@@ -90,6 +93,7 @@ pub struct ServiceFile {
     pub archive_backup_url_env: Option<String>,
     pub hot_url_env: Option<String>,
     pub archive_concurrency: Option<usize>,
+    pub archive_chunk: Option<u64>,
     pub history_reset: Option<String>,
     pub reader_cpu: Option<usize>,
     pub http: Option<SocketAddr>,
@@ -125,6 +129,7 @@ pub struct Settings {
     /// The hosted hot node's URL, from the environment (never printed).
     pub hot_url: Option<String>,
     pub archive_concurrency: usize,
+    pub archive_chunk: u64,
     pub history_reset: String,
     pub reader_cpu: Option<usize>,
     pub http: SocketAddr,
@@ -175,6 +180,7 @@ impl Settings {
             hot_url: env(&hot_url_env).filter(|u| !u.is_empty()),
             hot_url_env,
             archive_concurrency: cli.archive_concurrency.or(f.archive_concurrency).unwrap_or(4).max(1),
+            archive_chunk: cli.archive_chunk.or(f.archive_chunk).unwrap_or(1000).max(1),
             history_reset: cli.history_reset.or(f.history_reset).unwrap_or_default(),
             reader_cpu: cli.reader_cpu.or(f.reader_cpu),
             http: cli.http.or(f.http).unwrap_or_else(|| "127.0.0.1:8787".parse().unwrap()),
@@ -223,7 +229,7 @@ mod tests {
         assert_eq!(s.web_dist, None);
         assert_eq!(s.depth_min_interval_ms, 0, "depth follows every block by default");
         assert_eq!(s.archive_cache, PathBuf::from("/var/lib/mpamm/archives"));
-        assert_eq!((s.archive_backup_url.as_deref(), s.archive_concurrency), (None, 4));
+        assert_eq!((s.archive_backup_url.as_deref(), s.archive_concurrency, s.archive_chunk), (None, 4, 1000));
         assert_eq!(s.history_reset, "");
         assert_eq!((s.hot_url_env.as_str(), s.hot_url.as_deref()), ("MPAMM_HOT_RPC_URL", None));
         assert_eq!((s.litestream.as_ref(), s.replica_url.as_ref()), (None, None), "replication off by default");
@@ -239,6 +245,13 @@ mod tests {
             (s.archive_backup_url.as_deref(), s.history_reset.as_str()),
             (Some("https://b.example/"), "poe:2026-11-01")
         );
+        std::fs::write(&p, "[service]\narchive_chunk = 10000\n").unwrap();
+        let chunk = |args: &[&str]| {
+            let mut a = vec!["--config", p.to_str().unwrap()];
+            a.extend_from_slice(args);
+            Settings::load(cli(&a), |_| None).unwrap().archive_chunk
+        };
+        assert_eq!((chunk(&[]), chunk(&["--archive-chunk", "500"]), chunk(&["--archive-chunk", "0"])), (10000, 500, 1));
 
         std::fs::write(&p, "[service]\nreader_cpus = 3\n").unwrap();
         assert!(Settings::load(cli(&["--config", p.to_str().unwrap()]), |_| None).unwrap_err().contains("reader_cpus"));

@@ -3,7 +3,8 @@
 //! last state sync on).
 //!
 //! The limits come from probing the devcore archives (2026-11-28): one
-//! `eth_getLogs` spans at most 1,000 blocks; batched `eth_getLogs` is refused
+//! `eth_getLogs` spanned at most 1,000 blocks (raised to 10,000 on
+//! 2026-11-30, so the span is a setting); batched `eth_getLogs` is refused
 //! by the rate limiter while batched block reads are fine; the primary
 //! refuses about 8 requests in flight; an overloaded node answers "error
 //! getting block header from triedb and archive", the same text as a block it
@@ -28,7 +29,8 @@ use tokio::sync::Semaphore;
 
 #[derive(Debug, Clone)]
 pub struct PoolConfig {
-    /// Blocks per `eth_getLogs` (the archives refuse more than 1,000).
+    /// Blocks per `eth_getLogs`, at most the archives' limit (1,000 by
+    /// default, the limit before 2026-11-30).
     pub chunk: u64,
     /// Requests in flight across the pool.
     pub concurrency: usize,

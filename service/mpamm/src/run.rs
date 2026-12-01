@@ -175,7 +175,11 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                 .into_iter()
                 .filter_map(|(label, url)| url.as_ref().map(|u| Rpc::new(label, u.clone(), Duration::from_secs(60))))
                 .collect(),
-            mpamm_history::PoolConfig { concurrency: s.archive_concurrency, ..Default::default() },
+            mpamm_history::PoolConfig {
+                concurrency: s.archive_concurrency,
+                chunk: s.archive_chunk,
+                ..Default::default()
+            },
         ));
         let history_stats = Arc::new(mpamm_history::Stats::default());
         // The exchanges' archives: markouts after the fact, and the prices
