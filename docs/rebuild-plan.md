@@ -716,7 +716,7 @@ a deploy replaces the binary at its path and restarts the unit, with no DevOps s
 | Env file with the archive RPC URLs | M13 repairs and backfill | Done 2026-11-30 (root-only; the two archives named in the reverse of the chosen order, mapped back in `mpamm.toml`) |
 | Archive `eth_getLogs` limit raised from 1,000 blocks | Backfill speed | Done 2026-11-30: 10,000 blocks on both archives |
 | Hot-fallback node URL in the env file | M14 fallback mode | Asked |
-| An env file the `mpamm` user can write (a second, optional `EnvironmentFile=-…`), so adding a secret needs no DevOps change | M13 bucket keys | Done 2026-12-01: `/var/lib/mpamm/mpamm.local.env`, `mpamm:mpamm` 660, loaded after `mpamm.env` |
+| An env file the `mpamm` user can write (a second, optional `EnvironmentFile=-…`), so adding a secret needs no DevOps change | M13 bucket keys | Done 2026-12-01: `/var/lib/mpamm/mpamm.local.env`, `mpamm:mpamm`, loaded after `mpamm.env` (set to 600 by us: only `mpamm` reads it) |
 | CPU set for the service | M10 | Asked |
 | Registry credentials for CI publishing | M2 (publishing) | Asked |
 | Bigger event ring at the next node restart | Not blocking | Asked |
