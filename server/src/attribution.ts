@@ -208,11 +208,12 @@ export const KNOWN_ROUTERS: ReadonlyMap<string, string> = new Map([
   ['0x21114915ac6d5a2e156931e20b20b038ded0be7c', 'PancakeSwap'],
   // IgnisForge — aggregator router.
   ['0x2274c38dbbcfe85883cb28deb8c9ee47905dd2bb', 'IgnisForge'],
-  // BTR — Router (docs "Contract Addresses"; executes a keeper-chosen path
-  // across pools, BTR's and others') and its Tycho router.
+  // BTR — current Router (docs "Contract Addresses"; executes a keeper-chosen
+  // path across pools, BTR's and others') and the superseded core Router
+  // (history only). 0xbbbbbbb0d9… was once a Tycho router; it is now a CoopArb
+  // v2 delegatecall adapter leg, not a router, so it is not listed.
   ['0xbbbbbbb17647a22d61e49d62a95445b1284b1296', 'BTR'],
   ['0xbbbbbbbbb9687ae7e49ae486e2e5c6408d2aa7fe', 'BTR'],
-  ['0xbbbbbbb0d9624972f8aee649a55c8a6535edb8d3', 'BTR'],
 ]);
 
 /** MEV auction/bundle infrastructure → brand. These are NOT routers: the
@@ -329,9 +330,9 @@ export const KNOWN_MEV: ReadonlyMap<string, string> = new Map([
   ['0xbbbbbbb0f219f537a64d41a907192ba41b5225be', 'BTR Coop'],
   ['0xbbbbbbb1e1dabc155c79f4688cdb462a462f4040', 'BTR Coop'],
   ['0xbbbbbbb0f8c5d06406a6ff39abe1d514e25ade2e', 'BTR Coop'],
-  ['0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf', 'BTR Coop'], // CoopArb v1, pool v2
+  ['0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf', 'BTR Coop'], // CoopArb V7 (current)
   ['0xbbbbbbb1b6e6e1b035e0f9815c67e2968df8e827', 'BTR Coop'],
-  ['0xbbbbbbb38bb56e3c5ee4a6742ef54d658a46a08f', 'BTR Coop'],
+  // 0xbbbbbbb38bb5… is a CoopArb venue adapter leg, not an executor: dropped.
   ['0xbbbbbbbb4a77ced2902712a5d153da7bcd5942c6', 'BTR Coop'],
 ]);
 
