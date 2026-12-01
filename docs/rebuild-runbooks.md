@@ -46,7 +46,10 @@ service/scripts/deploy.sh <node-host> --rollback  # the previous binary
 The health check passes only when the unit is active and `/api/health` answers, so a
 hand-started run left on the port can't pass for a unit that failed: stop any such run
 first. First deploy 2026-11-30: the shadow run moved onto the unit with the build it was
-running, down 51 s, resumed at the next block from the ring. The rollback has not been run.
+running, down 51 s, resumed at the next block from the ring. Rehearsed 2026-12-01: a new
+build deployed (down ~2 s, since the files are staged before the restart), rolled back
+(9 s) and deployed again, each start resuming at the cursor + 1 from the ring. A rollback
+restores the settings files deployed with the previous binary as well.
 
 A restart resumes at the cursor + 1: blocks still in the ring are replayed from it,
 older ones are read over RPC. Run 2026-11-27 on the shadow run: a 1 s and a 20 s
@@ -105,8 +108,12 @@ job, its day and cursor, each archive node); notes `history.start`, `history.don
   `mpamm-tools repair --db <copy> [--reset venue:from@n] [--plan-only]`. Days the node
   still holds can use it as the archive (`--archive-url http://127.0.0.1:8080`).
 - **An operator replay** (a gap no code change describes): add
-  `history_reset = "venue:YYYY-MM-DD@1"` to `[service]` in `mpamm.toml` (or
-  `MPAMM_HISTORY_RESET`) and restart. Each entry runs once; bump `@n` to run it again.
+  `history_reset = "venue:YYYY-MM-DD@1"` to `[service]` in `/var/lib/mpamm/mpamm.toml`
+  (as `mpamm`; the env file is DevOps') and restart. Each entry runs once; bump `@n` to
+  run it again. The next deploy replaces the file, and the replay's marker keeps it from
+  running twice. `archive_chunk` sets the blocks per archive `eth_getLogs` (1,000 by
+  default, at most the archives' limit). Run 2026-12-01: Capricorn from 11-27, five days
+  in 52 s, every trade identical to what was stored.
 - **A held job** retries at its cursor with a growing pause (30 s to 10 min); nothing is
   written for the day it holds on. Fix the cause (usually the archive URL or an archive
   not yet published for a closed day); no restart is needed.

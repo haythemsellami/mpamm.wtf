@@ -37,18 +37,18 @@ path for M8.
 | # | Milestone | Phase | Depends on | Waits on DevOps for | Status |
 | --- | --- | --- | --- | --- | --- |
 | M1 | Reader hardening and the 7-day gate run | 1 | — | — | Gate run under way |
-| M2 | CI, release artifacts, deploy script | 1 | — | registry credentials (publishing only) | First deploy to the unit done (11-30); the rollback left |
+| M2 | CI, release artifacts, deploy script | 1 | — | registry credentials (publishing only) | Deploy and rollback rehearsed on the unit (11-30, 12-01); publishing waits for credentials |
 | M3 | Service skeleton: crates, config, store, commit pipeline, registry | 2 | M1 | — | Done |
 | M4 | Pricing: exchange feeds, references, late-decode pricing | 2 | M3 | — | Done (archives → M7; USD parity checked in M8) |
 | M5 | Venue discovery and decode ports (11 venues) | 2 | M3, M4 | — | Done: all 11 ported, each passing `verify-venue` live |
-| M6 | Exact gas and attribution | 2 | M5 | — | Built; 11-28 and 11-29 exact against the chain, 11-30 pending |
+| M6 | Exact gas and attribution | 2 | M5 | — | Done: 11-28, 11-29 and 11-30 exact against the chain |
 | M7 | Markouts and analytics | 2 | M4, M5 | — | Built, archives included |
 | M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | — | Shadow run with all 11 venues under way, under `mpamm.service` since 11-30; parity hourly |
 | M9 | Quote engine | 3 | M3, M4 | — | Built, with depth curves |
 | M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | CPU set | All 11 ported and identical; p90 gate blocked on RPC cores |
 | M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported, byte budget locked; REST parity converging (leaderboards) |
 | M12 | Frontend on the service | 4 | M11 | CPU set (latency target) | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream (11-29), today's protocol kept (11-30) |
-| M13 | Data migration and replication | 4 | M8 | object storage bucket | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; a run on the hosted archives and the bucket left |
+| M13 | Data migration and replication | 4 | M8 | object storage bucket | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; a replay through the hosted archives identical (12-01); the bucket left |
 | M14 | Operations readiness | 4 | M11, M13 | CPU set, hot node URL, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven; the service on the unit since 11-30; CPU set, hot node and TLS left |
 | M15 | Switch-over and merge (phase-4 gate) | 4 | M12–M14 | DNS change | Not started |
 | M16 | Edge relays (optional) | 5 | M15 | relay hosting | Only if chosen |
@@ -165,12 +165,15 @@ once each on the host.
 - [x] Ring-snapshot fixture tests: the SDK's own recorded ring replayed through the
       adapter and tracker (`crates/ring/tests/snapshot.rs`), no node needed
 - [x] `service/scripts/cargo-linux.sh`: any cargo command for Linux in the build container
-- [ ] Rehearse a deploy and a rollback with the script. The first deploy, 2026-11-30
+- [x] Rehearse a deploy and a rollback with the script. The first deploy, 2026-11-30
       17:48 UTC, moved the shadow run onto `mpamm.service` with the build it was running:
       the hand-started run stopped, its database moved to `/var/lib/mpamm/data/` (the
       default path), `deploy.sh` installed the binary and settings and restarted the unit;
-      down 51 s, resumed at the next block from the ring, 0 repairs planned. The rollback
-      is next
+      down 51 s, resumed at the next block from the ring, 0 repairs planned. 2026-12-01: a
+      new build deployed (down ~2 s: everything is staged before the restart), rolled back
+      with `--rollback` (9 s in all) and deployed again, each start resuming at the cursor +
+      1 from the ring with 0 gaps. A rollback puts back the settings files deployed with the
+      previous binary too (an older binary refuses a settings key it doesn't know)
 
 **Done when:** every push to `v2` runs the job green; a deploy and a rollback have been
 done with the script.
@@ -320,7 +323,7 @@ fills for one full recorded day match today's database id-for-id with exact USD.
 - [x] Attribution (aggregators, MEV infrastructure, operators) from each transaction's
       header in the final block: the lookup that could fail today can't
 - [x] Fallback path: a block read over RPC carries every transaction, so gas stays exact
-- [ ] Three sampled days recounted per venue, once every venue is ported
+- [x] Three sampled days recounted per venue, once every venue is ported
       (`mpamm-tools gas-day`: every venue in one pass over a UTC day, each receipt's
       `gasUsed × effectiveGasPrice` against the pipeline's header costing and the stored
       rows). 2026-11-27, all 286,032 blocks: the header costing equals the receipts
@@ -340,7 +343,11 @@ fills for one full recorded day match today's database id-for-id with exact USD.
       316.637; WOOFi 6,515, 265.390; Capricorn 305, 3.108; Clober had no quote updates in
       any of the three). Today's estimate that day: WOOFi −25.2% MON, Crystal −17.8%, Hanji
       −6.1%, Metric +1.5%, ThogAMM +0.9%, POE −0.4%, Capricorn exact; −3.7% over all
-      venues. 11-30 runs after it closes
+      venues. 2026-11-30 (286,250 blocks, 20 minutes; the shadow run moved onto the unit
+      that afternoon): equal for every venue (Hanji 1,420,476 transactions, 30,002.578 MON;
+      ThogAMM 321,987, 21,692.423; POE 286,241, 1,059.487; Metric 106,420, 760.600; WOOFi
+      8,911, 365.343; Crystal 3,195, 142.827; Clober 523, 90.709; Capricorn 357, 3.654).
+      Production spent that day on its public fallback RPC, so its estimate isn't compared
 
 **Done when:** exact gas for three sampled days equals an independent chain recount, and
 sits within today's estimate's error band per venue.
@@ -399,7 +406,7 @@ the precise anchor, and every analytics endpoint's numbers match today's.
       production's `/api/fills`, per venue-day volume on whole days against `/api/volume`,
       crypto-quoted pricing drift reported apart; runs hourly on the host)
 - [ ] Exact-gas check against a chain recount for sampled days (M6's `gas-day` runs):
-      11-28 and 11-29 exact for every venue; 11-30 pending
+      11-28, 11-29 and 11-30 exact for every venue
 - [x] Gap and restart drills during the run (restart 1, 2026-11-27: stopped at block
       125,826,805, resumed at 125,826,806 from the ring, 0 gaps, 0 holds; restarts for new
       builds on 2026-11-28 20:26 and 20:37 UTC and 2026-11-29 06:05 UTC, each resumed at
@@ -590,10 +597,17 @@ browser, with proposal → paint p50 at most 200 ms near the host.
         day, resumed at its cursor after a hold, and matched production's 1,892 trades id
         for id; closed-day USD within 1% (fill-time archive prices against production's
         live ones)
-  - [ ] A run against the devcore archives: their URLs are in the unit's env file since
-        2026-11-30 (the env file names them in the reverse of the chosen order;
-        `deploy/mpamm.toml` maps them back) and their `eth_getLogs` limit is 10,000 blocks;
-        the pool still asks for 1,000
+  - [x] A run against the devcore archives, 2026-12-01: their URLs are in the unit's env
+        file since 2026-11-30 (named in the reverse of the chosen order; `deploy/mpamm.toml`
+        maps them back). An operator replay of Capricorn from 2026-11-27, set by hand in the
+        host's `mpamm.toml` with `archive_chunk = 10000` (their `eth_getLogs` limit since
+        11-30), rewrote five days (763 trades) in 52 s, every trade's id, USD and block
+        identical to what was stored. Both archives sometimes answer `null` for a block in
+        a batched read (18 of 221 requests on the primary, 2 of 18 on the backup), as the
+        local node does; each was read again from the other node. The span stays 1,000 by
+        default: a replay's reads are mostly whole blocks, 25 a request, for every block
+        with a watched log, so a longer log span saves little, and the heaviest venue
+        (ThogAMM, ~1,780 logs and 1.7 MB per 1,000 blocks) would answer ~17 MB per 10,000
 - [x] Continuous replication built: Litestream (v0.5.18, pinned and checksummed by
       `scripts/fetch-litestream.sh`) run by the service as its child
       (`mpamm/src/replication.rs`), fail-open, restarted with a back-off, one copier per
@@ -643,7 +657,8 @@ drill completes.
       `/api/markets` keeps every warning, URLs removed
 - [ ] Runbooks: node upgrade (rebuild against the new SDK tag), node resets, host loss,
       rollback to the standby (written: [rebuild-runbooks.md](rebuild-runbooks.md); restart
-      run twice on the shadow run, the rest not yet run)
+      run on the shadow run, deploy and rollback on the unit 2026-12-01, the rest not yet
+      run)
 - [x] Load test with the node under load (`mpamm-tools stream-load`: viewers subscribed as
       an Execution tab, run beside the shadow run, 2026-11-28): 250 and then 1,000 viewers
       for 60 s each, all connected, none cut, no sequence gap, no slow client; 3.8 KB/s per
