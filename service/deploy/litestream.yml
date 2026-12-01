@@ -4,7 +4,7 @@
 # by service/scripts/deploy.sh, with the pinned binary from scripts/fetch-litestream.sh.
 #
 # No secrets here. The service passes MPAMM_DB (its own database) and
-# MPAMM_LITESTREAM_ADDR; the unit's environment file holds MPAMM_REPLICA_URL
+# MPAMM_LITESTREAM_ADDR; the unit's /var/lib/mpamm/mpamm.local.env holds MPAMM_REPLICA_URL
 # (s3://<bucket>/mpamm?endpoint=<endpoint>, or file:///… for a drill) and the
 # bucket's keys, LITESTREAM_ACCESS_KEY_ID and LITESTREAM_SECRET_ACCESS_KEY, which
 # Litestream reads itself.

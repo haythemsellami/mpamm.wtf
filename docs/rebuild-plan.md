@@ -404,7 +404,15 @@ the precise anchor, and every analytics endpoint's numbers match today's.
       volume and counts per venue-day; reports every difference with its cause
       (`mpamm-tools parity`: trades per venue over a common block window against
       production's `/api/fills`, per venue-day volume on whole days against `/api/volume`,
-      crypto-quoted pricing drift reported apart; runs hourly on the host)
+      crypto-quoted pricing drift reported apart; runs hourly on the host). Over
+      production's 2026-11-30 RPC outage, once it had caught up (2026-12-01, blocks
+      126,465,904–127,021,900, 11-29 15:10 → 12-01 13:50 UTC; production's 50,000-fill
+      cap sets the start): all 50,000 trades identical id for id, every field equal but USD
+      on MON-quoted markets (cbBTC/MON, BTC/MON, XAUt/MON), 29 of them past the 1% drift
+      bound, every one from production's late decode between 11-30 02:05 and 11:02 UTC,
+      priced at the chain's last stable print. Three checked against Bybit's MON/USDT
+      minute candles: the service within 0.3%, production about 1% off. Volume on all 34
+      whole days through 11-30 identical (swaps equal, USD within 0.2%)
 - [ ] Exact-gas check against a chain recount for sampled days (M6's `gas-day` runs):
       11-28, 11-29 and 11-30 exact for every venue
 - [x] Gap and restart drills during the run (restart 1, 2026-11-27: stopped at block
@@ -638,8 +646,10 @@ drill completes.
 
 - [ ] One unit, `mpamm.service`; the service pins its threads to the CPU set agreed with
       DevOps; environment and secrets layout. The unit runs the service since 2026-11-30
-      (settings in `/var/lib/mpamm/mpamm.toml`, log in the journal). Its env file is
-      root-only, so every variable is a DevOps change; the CPU set is left
+      (settings in `/var/lib/mpamm/mpamm.toml`, log in the journal). Secrets: DevOps'
+      root-only `mpamm.env` (the archive URLs) and, since 2026-12-01, `mpamm.local.env`,
+      owned by `mpamm` and loaded second, for the ones we add (bucket keys, hot node URL).
+      The CPU set is left
 - [x] Fallback mode: heads, quotes and final-block reads from the hosted hot node
       (`MPAMM_HOT_RPC_URL`) when the local node goes quiet for 5 s, its ring can't be read,
       or it trails the hosted head by more than 10 blocks for 30 s; back after 10 healthy
@@ -706,7 +716,7 @@ a deploy replaces the binary at its path and restarts the unit, with no DevOps s
 | Env file with the archive RPC URLs | M13 repairs and backfill | Done 2026-11-30 (root-only; the two archives named in the reverse of the chosen order, mapped back in `mpamm.toml`) |
 | Archive `eth_getLogs` limit raised from 1,000 blocks | Backfill speed | Done 2026-11-30: 10,000 blocks on both archives |
 | Hot-fallback node URL in the env file | M14 fallback mode | Asked |
-| An env file the `mpamm` user can write (a second, optional `EnvironmentFile=-…`), so adding a secret needs no DevOps change | M13 bucket keys | To ask |
+| An env file the `mpamm` user can write (a second, optional `EnvironmentFile=-…`), so adding a secret needs no DevOps change | M13 bucket keys | Done 2026-12-01: `/var/lib/mpamm/mpamm.local.env`, `mpamm:mpamm` 660, loaded after `mpamm.env` |
 | CPU set for the service | M10 | Asked |
 | Registry credentials for CI publishing | M2 (publishing) | Asked |
 | Bigger event ring at the next node restart | Not blocking | Asked |

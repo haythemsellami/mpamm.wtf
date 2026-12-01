@@ -1,7 +1,8 @@
 # Settings for the binaries mpamm.service runs on the node host, installed as
 # /var/lib/mpamm/mpamm.toml by service/scripts/deploy.sh. Flags on the command
-# line override these. No secrets here: hosted RPC URLs come from the unit's
-# environment file, which DevOps owns.
+# line override these. No secrets here: they come from the unit's environment
+# files, DevOps' (/var/lib/mpamm/mpamm.env: the archive URLs) and ours
+# (/var/lib/mpamm/mpamm.local.env, owned by mpamm; loaded second, so it wins).
 
 [reader]
 # The one core no node daemon is pinned to on the first node host.
@@ -26,6 +27,6 @@ archive_url_env = "MPAMM_ARCHIVE_RPC_BACKUP_URL"
 archive_backup_url_env = "MPAMM_ARCHIVE_RPC_URL"
 # Replication: the service runs Litestream (its pinned binary, fetched by
 # scripts/fetch-litestream.sh) with /var/lib/mpamm/litestream.yml. It copies
-# once the environment file holds MPAMM_REPLICA_URL and the bucket's keys;
+# once mpamm.local.env holds MPAMM_REPLICA_URL and the bucket's keys;
 # until then health reports `replication_down` ("no replica URL").
 litestream = "/var/lib/mpamm/bin/litestream"

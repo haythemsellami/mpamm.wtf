@@ -9,7 +9,7 @@ standby after it. Steps marked *(not yet run)* have not been exercised on the ho
 | What | Where |
 | --- | --- |
 | Binaries | `/var/lib/mpamm/bin/` (`mpamm`, `mpamm-reader`, `mpamm-tools`); built off the host by `service/scripts/build-linux.sh`, never on it |
-| Settings | `/var/lib/mpamm/mpamm.toml` (`[service]`, installed by `deploy.sh` from `service/deploy/mpamm.toml`); secrets only in the environment file the unit loads (root-only: DevOps adds or changes a variable), never printed or copied |
+| Settings | `/var/lib/mpamm/mpamm.toml` (`[service]`, installed by `deploy.sh` from `service/deploy/mpamm.toml`); secrets only in the unit's environment files, never printed or copied: `mpamm.env` (root-only, DevOps': the archive URLs) and `mpamm.local.env` (owned by `mpamm`, ours: edit it with `sudo -u mpamm nano /var/lib/mpamm/mpamm.local.env`, so no secret lands in a shell history or a process list, then restart). The second is loaded last, so its value wins for a name in both. One `NAME=value` a line: no `export`, no `$VAR` expansion |
 | Database | `/var/lib/mpamm/data/mpamm.db` (SQLite, WAL); its copy off the host in object storage (*Replication and restore*) |
 | Health | `curl -s 127.0.0.1:8787/api/health`: `status`, `alerts`, ring, pipeline, feeds, per-venue quote timings |
 | Notes | `curl -s 127.0.0.1:8787/api/markets \| jq .state.notes`: every warning the service logged, URLs removed |
@@ -82,7 +82,7 @@ whose history starts after the cursor needs the archive URL.
 
 ## Fallback mode
 
-With `MPAMM_HOT_RPC_URL` in the env file, the service switches to the hosted hot node by
+With `MPAMM_HOT_RPC_URL` in `mpamm.local.env`, the service switches to the hosted hot node by
 itself when the local node goes quiet for 5 s, its ring can't be read (a node upgrade this
 build doesn't know), or it trails the hosted head by more than 10 blocks for 30 s: quotes
 read the hosted node, final blocks are read over RPC (gas stays exact), discovery asks it.
@@ -109,7 +109,7 @@ job, its day and cursor, each archive node); notes `history.start`, `history.don
   still holds can use it as the archive (`--archive-url http://127.0.0.1:8080`).
 - **An operator replay** (a gap no code change describes): add
   `history_reset = "venue:YYYY-MM-DD@1"` to `[service]` in `/var/lib/mpamm/mpamm.toml`
-  (as `mpamm`; the env file is DevOps') and restart. Each entry runs once; bump `@n` to
+  (as `mpamm`, or `MPAMM_HISTORY_RESET` in `mpamm.local.env`) and restart. Each entry runs once; bump `@n` to
   run it again. The next deploy replaces the file, and the replay's marker keeps it from
   running twice. `archive_chunk` sets the blocks per archive `eth_getLogs` (1,000 by
   default, at most the archives' limit). Run 2026-12-01: Capricorn from 11-27, five days
@@ -138,10 +138,10 @@ is fail-open: it never stops quotes or trades, the service restarts it with a ba
 and health reports it (`replication`: `state`, `metrics.txid`, `txidAgeMs`, `putsAgeMs`,
 `lastError`).
 
-- **Turning it on:** the environment file gets `MPAMM_REPLICA_URL`
+- **Turning it on:** `mpamm.local.env` gets `MPAMM_REPLICA_URL`
   (`s3://<bucket>/mpamm?endpoint=<endpoint>`) and the bucket's keys,
-  `LITESTREAM_ACCESS_KEY_ID` and `LITESTREAM_SECRET_ACCESS_KEY` (whoever owns the file adds
-  them; never in the repo or a chat). `mpamm.toml` already names the binary. Restart, then
+  `LITESTREAM_ACCESS_KEY_ID` and `LITESTREAM_SECRET_ACCESS_KEY` (the operator adds them;
+  never in the repo or a chat). `mpamm.toml` already names the binary. Restart, then
   check that `replication.state` is `running` and `txidAgeMs` and `putsAgeMs` stay under a
   few seconds.
 - **One copier per replica, ever.** The copier holds `.mpamm.db-litestream.lock` beside the
@@ -154,7 +154,7 @@ and health reports it (`replication`: `state`, `metrics.txid`, `txidAgeMs`, `put
 **Restore** (a new host, or a point in time), with the service stopped:
 
 ```bash
-export LITESTREAM_ACCESS_KEY_ID=… LITESTREAM_SECRET_ACCESS_KEY=…    # from the env file's owner
+export LITESTREAM_ACCESS_KEY_ID=… LITESTREAM_SECRET_ACCESS_KEY=…    # from mpamm.local.env
 sudo -u mpamm -E /var/lib/mpamm/bin/litestream restore -integrity-check full \
   -o /var/lib/mpamm/data/mpamm.db 's3://<bucket>/mpamm?endpoint=<endpoint>'
 # a point in time instead of the latest: add -timestamp 2026-11-28T10:00:00Z
