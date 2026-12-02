@@ -87,7 +87,9 @@ itself when the local node goes quiet for 5 s, its ring can't be read (a node up
 build doesn't know), or it trails the hosted head by more than 10 blocks for 30 s: quotes
 read the hosted node, final blocks are read over RPC (gas stays exact), discovery asks it.
 It switches back after 10 healthy seconds on the ring. `/api/health` → `fallback` (and the
-`fallback_mode` alert) while it's on; notes `fallback.enter` / `fallback.exit`.
+`fallback_mode` alert) while it's on; notes `fallback.enter` / `fallback.exit`. Armed on
+the host since 2026-12-02: `fallback` on health is present (null means no URL), and
+`hotHead` follows the hosted node's head, a block or so behind the local ring's.
 
 - Nothing to do while it runs; fix the node. Viewers see quotes a few hundred ms later.
 - Node upgrades: upgrade the node, let the service run in fallback until the matching

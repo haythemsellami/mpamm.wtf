@@ -49,7 +49,7 @@ replays read the hosted archives (their URLs in the unit's env file since 2026-1
 | M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported, byte budget locked; REST parity converging (leaderboards) |
 | M12 | Frontend on the service | 4 | M11 | CPU set (latency target) | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream (11-29), today's protocol kept (11-30) |
 | M13 | Data migration and replication | 4 | M8 | object storage bucket | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; a replay through the hosted archives identical (12-01); the bucket left |
-| M14 | Operations readiness | 4 | M11, M13 | CPU set, hot node URL, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven; the service on the unit since 11-30; CPU set, hot node and TLS left |
+| M14 | Operations readiness | 4 | M11, M13 | hot node key and WebSocket, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven, armed on the host (12-02); the service on the unit since 11-30; TLS left |
 | M15 | Beta, switch-over and merge (phase-4 gate) | 4 | M12–M14 | TLS and firewall for `beta.mpamm.wtf` | Not started |
 | M16 | Edge relays (optional) | 5 | M15 | relay hosting | Only if chosen |
 | M17 | In-process EVM (optional) | 6 | M10 | — | Only if needed |
@@ -733,7 +733,7 @@ a deploy replaces the binary at its path and restarts the unit, with no DevOps s
 | One edit to `mpamm.service`: `ExecStart=/var/lib/mpamm/bin/mpamm`, `WorkingDirectory=/var/lib/mpamm`, enabled at boot | M2 deploy rehearsal | Done 2026-11-30 |
 | Env file with the archive RPC URLs | M13 repairs and backfill | Done 2026-11-30 (root-only; the two archives named in the reverse of the chosen order, mapped back in `mpamm.toml`) |
 | Archive `eth_getLogs` limit raised from 1,000 blocks | Backfill speed | Done 2026-11-30: 10,000 blocks on both archives |
-| Hot-fallback node URL in the env file | M14 fallback mode | Asked |
+| Hot-fallback node URL in the env file | M14 fallback mode | Armed 2026-12-02 with production's backup hot node key, in `mpamm.local.env`; a key of our own asked |
 | An env file the `mpamm` user can write (a second, optional `EnvironmentFile=-…`), so adding a secret needs no DevOps change | M13 bucket keys | Done 2026-12-01: `/var/lib/mpamm/mpamm.local.env`, `mpamm:mpamm`, loaded after `mpamm.env` (set to 600 by us: only `mpamm` reads it) |
 | CPU set for the service | M10 | Asked |
 | Registry credentials for CI publishing | M2 (publishing) | Asked |
