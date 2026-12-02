@@ -669,7 +669,12 @@ drill completes.
       switched back 11 s later, and across both switches 63 trades over 2,244 blocks matched
       the shadow's with no difference
 - [ ] The hosted head over `monadNewHeads` instead of a 250 ms poll *(DevOps: hot node
-      WebSocket and its URL in the env file)*
+      WebSocket and its URL in the env file)*. Probed 2026-12-02 from the host and from
+      production's container, with the keys in use: none of the hosted nodes serves one.
+      Their HTTP RPC answers at the head, but the hot nodes' WebSocket paths answer 410 and
+      502 and the archives have none (404); the public RPC's and the local node's take
+      `monadNewHeads`. Production's configured WebSocket is among the dead ones, so it
+      polls heads over HTTP too
 - [x] Alerts: node behind, ring lag, unrepaired gap, no final commit for 3 s, venue outages
       (`alerts` on `/api/health`, for whatever monitor DevOps attaches); `state.notes` on
       `/api/markets` keeps every warning, URLs removed
