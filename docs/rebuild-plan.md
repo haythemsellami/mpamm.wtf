@@ -5,16 +5,16 @@ the tasks in each, what "done" means, and what waits on DevOps. The spec says *w
 and *why*; this file says *how* and *in what order*. Tick a box when its work is on
 `v2` (PR #176); a milestone is done only when its **Done when** checks pass.
 
-Status as of 2026-11-27 (evening): M1's 7-day gate run is under way on the node host
-(started 07:17 UTC, by hand until the unit edit lands). M2–M4 and M6 are in place; M5 has
-5 of 9 decoding venues ported and identical to today's on real blocks (the other 4 are
-being ported); M7's markouts, curves, analytics and archives, M9's engine and M13's migration
-tool are built; M10 and M11 are under way.
+Status as of 2026-12-02: the service runs on the node host under `mpamm.service` with
+all 11 venues, on production's migrated database, deployed and rolled back with the
+script, with history repairs proven through the hosted archives. **Decided 2026-12-02:**
+the time-gated runs stop (M1's 7-day reader run, M8's 7 identical parity days); instead
+the service goes public at `beta.mpamm.wtf` and runs beside today's production for a
+while before `mpamm.wtf` moves to it (M15).
 
 **The node keeps about 17 hours of history** (it served blocks from 125,604,242 when the
 head was 125,811,220). Repairs beyond that, a catch-up after a long outage, and history
-replays all need the hosted archive: the env file with its URL is now on the critical
-path for M8.
+replays read the hosted archives (their URLs in the unit's env file since 2026-11-30).
 
 ## Ground rules
 
@@ -36,21 +36,21 @@ path for M8.
 
 | # | Milestone | Phase | Depends on | Waits on DevOps for | Status |
 | --- | --- | --- | --- | --- | --- |
-| M1 | Reader hardening and the 7-day gate run | 1 | — | — | Gate run under way |
+| M1 | Reader hardening and the 7-day gate run | 1 | — | — | Done: gate run stopped after 5 days 7 hours with no gap (12-02) |
 | M2 | CI, release artifacts, deploy script | 1 | — | registry credentials (publishing only) | Deploy and rollback rehearsed on the unit (11-30, 12-01); publishing waits for credentials |
 | M3 | Service skeleton: crates, config, store, commit pipeline, registry | 2 | M1 | — | Done |
 | M4 | Pricing: exchange feeds, references, late-decode pricing | 2 | M3 | — | Done (archives → M7; USD parity checked in M8) |
 | M5 | Venue discovery and decode ports (11 venues) | 2 | M3, M4 | — | Done: all 11 ported, each passing `verify-venue` live |
 | M6 | Exact gas and attribution | 2 | M5 | — | Done: 11-28, 11-29 and 11-30 exact against the chain |
 | M7 | Markouts and analytics | 2 | M4, M5 | — | Built, archives included |
-| M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | — | Shadow run with all 11 venues under way, under `mpamm.service` since 11-30; parity hourly |
+| M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | — | Shadow run under `mpamm.service` since 11-30; 7-day count and parity loop stopped 12-02 (the beta replaces them) |
 | M9 | Quote engine | 3 | M3, M4 | — | Built, with depth curves |
 | M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | CPU set | All 11 ported and identical; p90 gate blocked on RPC cores |
 | M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported, byte budget locked; REST parity converging (leaderboards) |
 | M12 | Frontend on the service | 4 | M11 | CPU set (latency target) | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream (11-29), today's protocol kept (11-30) |
 | M13 | Data migration and replication | 4 | M8 | object storage bucket | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; a replay through the hosted archives identical (12-01); the bucket left |
 | M14 | Operations readiness | 4 | M11, M13 | CPU set, hot node URL, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven; the service on the unit since 11-30; CPU set, hot node and TLS left |
-| M15 | Switch-over and merge (phase-4 gate) | 4 | M12–M14 | DNS change | Not started |
+| M15 | Beta, switch-over and merge (phase-4 gate) | 4 | M12–M14 | TLS and firewall for `beta.mpamm.wtf` | Not started |
 | M16 | Edge relays (optional) | 5 | M15 | relay hosting | Only if chosen |
 | M17 | In-process EVM (optional) | 6 | M10 | — | Only if needed |
 
@@ -142,10 +142,11 @@ measurements the spec needs (proposal delay, execution time, commit timings, rin
       under the unit, which passes no arguments)
 - [x] Ring adapter proven against the SDK's recorded ring (31 blocks, 8,582 logs: block
       hashes, transaction headers and every log's block-level index match)
-- [ ] Run for 7 days: started 2026-11-27 07:17 UTC by hand (`nohup`, CPU 0, output in
-      `/var/lib/mpamm/reader/`). It stays a hand-started process for the gate: since
-      2026-11-30 the unit runs the service, which reads the same ring with its own reader.
-      A host reboot stops it; it resumes from its cursor when restarted.
+- [x] Gate run: started 2026-11-27 07:17 UTC by hand (CPU 0, output in
+      `/var/lib/mpamm/reader/`), stopped 2026-12-02 after 5 days 7 hours (decided: the
+      beta in M15 replaces the 7 days). 1,520,349 final blocks with 0 gaps, 0 missing,
+      0 abandoned, 0 expired payloads and nothing unrepaired; 6 stalls and 2 ring reopens,
+      each recovered by itself
 
 **Done when:** 7 consecutive days with no unrepaired gap; ring depth, execution-time and
 arrival distributions published in the PR; restart and repair paths exercised at least
@@ -390,7 +391,8 @@ the precise anchor, and every analytics endpoint's numbers match today's.
 ### M8 · Shadow run and daily parity (phase-2 gate)
 
 - [ ] Run the service on the host with its own database beside today's production
-      (under way since 2026-11-27 09:04 UTC, under `mpamm.service` since 2026-11-30 17:49, all 11 venues since 09:36; the first hour
+      (under way since 2026-11-27 09:04 UTC, all 11 venues since 09:36, under
+      `mpamm.service` since 2026-11-30 17:49; the first hour
       found two bugs, both fixed: gas rules read before WOOFi's decode had loaded its
       oracles held the first block, and reads pinned to a just-proposed block failed until
       its state was readable). First 5,586 blocks: 842 trades, every id and field identical
@@ -426,6 +428,12 @@ the precise anchor, and every analytics endpoint's numbers match today's.
 
 **Done when:** 7 consecutive days with identical trade ids, USD and per-venue volume, and
 exact gas matching the recount. *(DevOps: env file with archive URLs.)*
+
+Stopped 2026-12-02 (decided: the beta in M15 replaces the 7-day count). 11-27 to 11-29
+were identical; 11-30's only differences were production's own outage pricing; the gas
+recounts of 11-27 to 11-30 were exact. The hourly parity loop stopped too: it compared
+from 11-27 on, and production's `/api/fills` returns only its newest 50,000 fills, so
+from 11-30 it reported old trades as missing on production's side.
 
 ---
 
@@ -676,15 +684,23 @@ drill completes.
       244 ms; the service at 10–30% of one core and 290 MB; venue quote times and the
       pipeline's lag unchanged (production had 1 viewer that hour)
 - [ ] Public endpoint: TLS hostname, firewall *(DevOps)*
-- [ ] Rewrite `AGENTS.md` and `docs/deploy.md` for the Rust service (AGENTS.md has a rebuild
-      section; the full rewrite and deploy.md wait for the switch-over, while today's
-      system is production)
+- [ ] Rewrite `AGENTS.md` and `docs/deploy.md` for the Rust service, in PR #176 before it
+      merges (decided 2026-12-02; AGENTS.md has a rebuild section today)
 
 **Done when:** each runbook has been executed once on the host, and fallback mode has
 served live traffic during a planned node restart.
 
-### M15 · Switch-over and merge (phase-4 gate)
+### M15 · Beta, switch-over and merge (phase-4 gate)
 
+Decided 2026-12-02: the service goes public at `beta.mpamm.wtf` and runs beside today's
+production for a while; `mpamm.wtf` moves to it after.
+
+- [ ] `beta.mpamm.wtf` served by the host: ports 80 and 443 open and a TLS proxy in front
+      of `127.0.0.1:8787` that passes the stream's WebSocket upgrade *(DevOps)*; the DNS
+      record at the registrar
+- [ ] Both in production for a while: today's system at `mpamm.wtf`, the service at
+      `beta.mpamm.wtf`
+- [ ] Docs rewritten for the Rust service in this PR, before it merges (M14)
 - [ ] Final migration and catch-up from the snapshot cursor
 - [ ] DNS to the host; Railway keeps page files, replica and today's system as standby
 - [ ] Rollback drill (DNS back to the standby and forward again)
@@ -727,6 +743,10 @@ a deploy replaces the binary at its path and restarts the unit, with no DevOps s
 | Build toolchain on the host (optional) | — | Asked |
 
 ## Open decisions that affect the plan
+
+- Decided 2026-12-02: a beta at `beta.mpamm.wtf` beside today's production replaces the
+  time gates (M1's 7-day reader run, M8's 7 identical parity days); the docs are rewritten
+  in PR #176 before it merges.
 
 - Exact recount of past days' gas before the cutover (M6) — open.
 - Re-indexing trades older than 31 days (M13) — open.
