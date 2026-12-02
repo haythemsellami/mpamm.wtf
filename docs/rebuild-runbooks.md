@@ -178,6 +178,30 @@ L0's copy is pruned after 5 minutes.
    object storage (*Replication and restore*) and deploy. The service catches up from the
    restored cursor over RPC/archive.
 
+## Parity while both run
+
+While the service runs beside today's production (the beta, plan M15),
+`service/scripts/parity-loop.sh` diffs it against production every 6 hours over the last
+30: trades id for id and field by field, and per venue-day volume. The window rolls
+because production's `/api/fills` returns only its newest 50,000 fills (~46 hours). It
+runs by hand on the host, so a reboot stops it:
+
+```bash
+scp service/scripts/parity-loop.sh <node-host>:/tmp/ && ssh <node-host> \
+  'sudo -u mpamm install -m 0755 /tmp/parity-loop.sh /var/lib/mpamm/parity-loop.sh'
+ssh <node-host> 'sudo -u mpamm setsid bash -c "/var/lib/mpamm/parity-loop.sh >> /var/lib/mpamm/parity-loop.out 2>&1" < /dev/null > /dev/null 2>&1 &'
+ssh <node-host> 'tail /var/lib/mpamm/parity-summary.log'     # one line a run
+ssh <node-host> 'sudo -u mpamm pkill -f "^bash /var/lib/mpamm/parity-loop.sh"'   # stop
+```
+
+`parity-last.txt` holds the last full report and `parity-reports/` every report with a
+difference. Expected differences: USD on crypto-quoted markets when the quote token moves
+fast, since each side prices it at its own moment (the service at the block's proposal,
+production when it decodes, seconds later). 2026-12-02 06:52 UTC, MON up 8% within the
+minute on Bybit and Kraken: 8 MON-quoted trades 2–8% apart. Anything else (a trade on one
+side only, a stable-quoted USD, a swap count) is a real difference: usually a change
+merged to `main` and not yet ported to the service.
+
 ## Checks
 
 ```bash

@@ -699,7 +699,9 @@ production for a while; `mpamm.wtf` moves to it after.
       of `127.0.0.1:8787` that passes the stream's WebSocket upgrade *(DevOps)*; the DNS
       record at the registrar
 - [ ] Both in production for a while: today's system at `mpamm.wtf`, the service at
-      `beta.mpamm.wtf`
+      `beta.mpamm.wtf`, with `service/scripts/parity-loop.sh` diffing them every 6 hours
+      over the last 30 (running since 2026-12-02; first run: 37,324 trades identical id
+      for id, volume identical, 8 MON-quoted USD values apart during an 8% MON move)
 - [ ] Docs rewritten for the Rust service in this PR, before it merges (M14)
 - [ ] Final migration and catch-up from the snapshot cursor
 - [ ] DNS to the host; Railway keeps page files, replica and today's system as standby
