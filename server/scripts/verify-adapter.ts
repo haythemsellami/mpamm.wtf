@@ -1,5 +1,5 @@
 /**
- * Live adapter verification checklist (docs/adapters.md → "Verifying your adapter"):
+ * Live adapter verification checklist (docs/legacy/adapters.md → "Verifying your adapter"):
  *
  *   npm -w server run verify-adapter -- <venueId>
  *
@@ -136,7 +136,7 @@ if (meta.role === 'baseline') {
       const rawKey = Object.keys(bundle).find((k) => bundle[k].some((l: any) => String(l.transactionHash).toLowerCase() === f.txHash.toLowerCase()));
       const raw = rawKey ? bundle[rawKey].find((l: any) => String(l.transactionHash).toLowerCase() === f.txHash.toLowerCase()) : undefined;
       if (raw) {
-        console.log('\n  ── paste-ready test fixture (docs/adapters.md → Tests) ──');
+        console.log('\n  ── paste-ready test fixture (docs/legacy/adapters.md → Tests) ──');
         console.log('  raw log:', JSON.stringify(raw, (_k, v) => (typeof v === 'bigint' ? `${v}n` : v)));
         console.log('  decoded:', JSON.stringify(f));
       }

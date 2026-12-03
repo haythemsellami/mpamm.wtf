@@ -46,7 +46,7 @@ import { createQuoteOutageReporter } from './quote-health.js';
 // venue and reference color under normal, deutan, protan and tritan
 // simulation: ΔE00 ≥ 8.3 in both themes, well above the existing palette's
 // own closest pairs; contrast 7.3:1 light, 8.0:1 dark. Proposed for reviewer
-// validation per docs/adapters.md.
+// validation per docs/legacy/adapters.md.
 const WOOFI_VENUE: VenueMeta = {
   id: 'woofi',
   name: 'WOOFi sPMM',

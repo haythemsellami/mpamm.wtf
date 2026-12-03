@@ -48,5 +48,5 @@ export const erc20Abi = parseAbi([
   'function symbol() view returns (string)',
 ]);
 
-/** Clober walk-whole-book sentinel (docs/architecture.md: quote poller). */
+/** Clober walk-whole-book sentinel (docs/legacy/architecture.md: quote poller). */
 export const CLOBER_MIN_PRICE = 1350587n;

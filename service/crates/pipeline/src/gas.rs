@@ -1,4 +1,4 @@
-//! Exact quote-update gas (docs/rebuild-spec.md → Exact gas): every
+//! Exact quote-update gas (docs/architecture.md → Exact gas): every
 //! transaction of a final block that a venue's gas rules claim is costed at
 //! gas limit × price paid (Monad charges the limit, reverted transactions
 //! included) and added to that venue's day in the block's own commit.

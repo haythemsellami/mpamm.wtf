@@ -1,6 +1,6 @@
 name: Service (Rust)
 
-# The Rust rebuild under service/ (docs/rebuild-plan.md → M2). Runs on every
+# The Rust rebuild under service/ (docs/history/rebuild-plan.md → M2). Runs on every
 # push and PR that touches it (or the dashboard it serves): format, lints,
 # tests, an x86-64-v3 release build of the node-host binaries, kept as a
 # workflow artifact named after the commit and the node tag the SDK is pinned

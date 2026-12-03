@@ -1,5 +1,5 @@
 //! `verify-venue`: the live checklist a venue module's PR carries (today's
-//! `verify-adapter`, docs/rebuild-venues.md → Verifying). Against the real
+//! `verify-adapter`, docs/venues.md → Verifying). Against the real
 //! chain, read-only: the registry entry, discovery, quotes at the newest
 //! block, the watch set, a recent window decoded as the service decodes it,
 //! and the gas rules. Prints PASS / WARN / FAIL, a paste-ready fixture (a

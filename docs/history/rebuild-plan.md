@@ -1,6 +1,6 @@
 # mpamm.wtf rebuild — implementation plan
 
-How the rebuild in [rebuild-spec.md](rebuild-spec.md) gets built: milestones in order,
+How the rebuild in [architecture.md](../architecture.md) gets built: milestones in order,
 the tasks in each, what "done" means, and what waits on DevOps. The spec says *what*
 and *why*; this file says *how* and *in what order*. Tick a box when its work is on
 `v2` (PR #176); a milestone is done only when its **Done when** checks pass.
@@ -306,7 +306,7 @@ test ported:
       check live on the host (2026-11-28); the warnings are expected ones (no Kraken book
       for EWYx, SMHx or MUx, so their pairs have no reference on either system; Clober's
       vault books priced away from mid; Lunarbase paused)
-- [x] The Rust venue guide: [rebuild-venues.md](rebuild-venues.md) (`adapters.md` stays
+- [x] The Rust venue guide: [venues.md](../venues.md) (`adapters.md` stays
       for today's TypeScript adapters until the switch-over) venue modules
 
 **Done when:** every fixture decodes to the same fills as today's adapters; each venue's
@@ -511,7 +511,7 @@ most 60 ms. *(DevOps: CPU set for the service.)*
   build, hashing and serving; JS inflate on the client side~~: not adopted (decided
   2026-11-30). The service keeps today's v2 protocol, which already streams at or under
   production's rate; the compact protocol stays an option after the switch-over
-  (docs/rebuild-spec.md → *Considered, not adopted*)
+  (docs/architecture.md → *Considered, not adopted*)
 - [x] Today's v2 stream and REST on axum (`crates/api`), with the service as its source
       (`mpamm/src/source`): per-block quote frames, the execution history, the tape,
       volume, the store's fills, gas and analytics; 26 unit, 22 REST and 16 stream tests,
@@ -679,7 +679,7 @@ drill completes.
       (`alerts` on `/api/health`, for whatever monitor DevOps attaches); `state.notes` on
       `/api/markets` keeps every warning, URLs removed
 - [ ] Runbooks: node upgrade (rebuild against the new SDK tag), node resets, host loss,
-      rollback to the standby (written: [rebuild-runbooks.md](rebuild-runbooks.md); restart
+      rollback to the standby (written: [runbooks.md](../runbooks.md); restart
       run on the shadow run, deploy and rollback on the unit 2026-12-01, the rest not yet
       run)
 - [x] Load test with the node under load (`mpamm-tools stream-load`: viewers subscribed as
@@ -690,7 +690,12 @@ drill completes.
       pipeline's lag unchanged (production had 1 viewer that hour)
 - [ ] Public endpoint: TLS hostname, firewall *(DevOps)*
 - [ ] Rewrite `AGENTS.md` and `docs/deploy.md` for the Rust service, in PR #176 before it
-      merges (decided 2026-12-02; AGENTS.md has a rebuild section today)
+      merges (decided 2026-12-02). Done 2026-12-03 but `deploy.md`: `AGENTS.md`, the
+      README, `service/README.md` and the PR template rewritten for the service; the
+      rebuild docs renamed (`architecture.md`, `venues.md`, `runbooks.md`, this plan to
+      `history/`), the TypeScript service's docs moved to `legacy/` with a banner, every
+      link in the repo updated. `deploy.md` (today Railway's) is rewritten once the beta is
+      live, to record the real host setup
 
 **Done when:** each runbook has been executed once on the host, and fallback mode has
 served live traffic during a planned node restart.

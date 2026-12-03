@@ -1,4 +1,4 @@
-//! The trade pipeline (docs/rebuild-spec.md → When a block is final): final
+//! The trade pipeline (docs/architecture.md → When a block is final): final
 //! blocks arrive from the tracker strictly in height order, as the ring's
 //! copy or as a height to read over RPC. Each is decoded by every venue
 //! module and committed with its cursor in one transaction, then the next.

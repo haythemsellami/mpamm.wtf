@@ -73,7 +73,7 @@ pub const RING_LAG_EVENTS: u64 = 500_000;
 /// No final block committed for this long (blocks finalize every ~400 ms).
 pub const NO_COMMIT_MS: u64 = 3_000;
 
-/// The active alerts (docs/rebuild-plan.md → M14): pure, for the tests.
+/// The active alerts (docs/history/rebuild-plan.md → M14): pure, for the tests.
 pub fn alerts(
     ring: &FollowView,
     pipeline: &StatsView,

@@ -1,6 +1,6 @@
 //! `mpamm-tools stream-load`: many viewers on the stream at once, each
 //! subscribed as an Execution tab is (state and one quote topic), for a
-//! load test of the fan-out (docs/rebuild-plan.md → M14). Per viewer it
+//! load test of the fan-out (docs/history/rebuild-plan.md → M14). Per viewer it
 //! counts messages and bytes, sequence gaps per topic, and whether the
 //! server cut it; for quote frames it records proposal → receive, read on
 //! the same host's clock as the server's when run beside it.

@@ -8,7 +8,7 @@
 //! - A day's logs come from the archive pool in `chunk`-block ranges; only
 //!   blocks holding a log decode can use are read in full (a block holding
 //!   only gas-event logs has no trade: no venue decodes those, see
-//!   docs/rebuild-venues.md → Gas). Blocks are decoded strictly in order.
+//!   docs/venues.md → Gas). Blocks are decoded strictly in order.
 //! - Each block is priced as of its own time: the exchanges' archives where
 //!   they answer, else the service's prices at that time (the chain's prints,
 //!   then the live price).

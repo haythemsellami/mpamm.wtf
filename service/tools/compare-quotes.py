@@ -2,7 +2,7 @@
 """Diffs two same-block quote outputs (Rust `mpamm-tools quote-at` vs
 `server/scripts/quote-at.ts`): every (venue, market, size) row, every
 price and flag. Prices must agree to the stream's display precision
-(7 significant digits; 0.01 bp for bps fields) — docs/rebuild-spec.md →
+(7 significant digits; 0.01 bp for bps fields) — docs/architecture.md →
 How the port is proven.
 
   compare-quotes.py rust.json ts.json

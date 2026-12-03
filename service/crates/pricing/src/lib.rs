@@ -1,4 +1,4 @@
-//! Prices (docs/rebuild-spec.md → Prices): the exchange feeds every
+//! Prices (docs/architecture.md → Prices): the exchange feeds every
 //! reference comes from, every mid they had for the last hours, ERC-4626
 //! wrapper rates, the pair-terms reference, and the USD pricer decode uses.
 

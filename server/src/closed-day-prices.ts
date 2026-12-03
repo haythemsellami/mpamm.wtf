@@ -22,7 +22,7 @@
 // decode of a window that needs an unloaded asset-day is thrown away, the day
 // is loaded, and the window is decoded again. decode() is re-run on the same
 // logs by every held tail window and every resumed replay, so it is safe to
-// call twice (docs/adapters.md: deterministic ids, merge-only state).
+// call twice (docs/legacy/adapters.md: deterministic ids, merge-only state).
 import { UsdPricer } from './pricer.js';
 import { assetUsdDay, type DayPrices } from './history/cex.js';
 import { utcDay } from './util.js';

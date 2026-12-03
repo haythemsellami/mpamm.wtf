@@ -1,5 +1,7 @@
 # ThogAMM tracking
 
+> **Legacy.** This describes the TypeScript service (`server/`), which serves `mpamm.wtf` until the switch-over and then stays the Railway standby until it is retired. The current design is [architecture.md](../architecture.md); venues are in [venues.md](../venues.md).
+
 The adapter follows the single ERC-7815 pool at
 `0x80c74517BCC2D67fFE02D3ED886796272F647210` on Monad (143). Public ABI,
 deployment metadata and execution rules are in the

@@ -1,6 +1,6 @@
 import type { QuoteRow, QuoteSnapshot } from '@shared';
 
-/** docs/rebuild-spec.md → Render rules: a venue that misses a block stays on
+/** docs/architecture.md → Render rules: a venue that misses a block stays on
  *  screen with its last rows, greyed and labelled with their age, for up to
  *  3 blocks (~1 s), so one miss doesn't make it flicker; after that it is
  *  hidden until it quotes again. Late rows never enter a comparison (the ★,

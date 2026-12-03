@@ -1,4 +1,4 @@
-# The Rust rebuild (docs/rebuild-spec.md). One workspace for every crate of the
+# The Rust rebuild (docs/architecture.md). One workspace for every crate of the
 # service; the execution-event SDK is pinned to the node's own release tag,
 # because the event ring's schema hash ties a reader build to a node version.
 [workspace]

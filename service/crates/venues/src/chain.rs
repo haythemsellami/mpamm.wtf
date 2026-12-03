@@ -29,7 +29,7 @@ impl At {
 
 /// Every read carries an explicit gas limit under 8.1M: the node runs such
 /// calls in its 1,000-slot pool; a call without one can end up in the
-/// 20-slot pool for heavy calls (docs/rebuild-spec.md → `eth_call` pools).
+/// 20-slot pool for heavy calls (docs/architecture.md → `eth_call` pools).
 pub const CALL_GAS: u64 = 8_000_000;
 
 fn request<C: SolCall>(to: Address, call: &C) -> serde_json::Value {

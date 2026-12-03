@@ -1,186 +1,631 @@
 # Architecture
 
-How the dashboard works end to end **as built** — which venues, which feeds, how quotes/fills/history flow, and what is persisted. The venue-agnostic design (invariants, contracts, decisions) lives in [spec.md](spec.md); for **adding a venue**, read [adapters.md](adapters.md); for hosting, [deploy.md](deploy.md).
+How the mpamm.wtf service works and why. It began as the rebuild spec (2026-11-26) and is
+kept current as decisions change; each later decision carries its date. Below, "today",
+"today's system" and "production" mean the TypeScript service it replaces (`server/`, on
+Railway), which serves `mpamm.wtf` until the switch-over and stays the standby after it;
+its own docs are in [legacy/](legacy/). Operations are in [runbooks.md](runbooks.md), venue
+modules in [venues.md](venues.md), and how it was built in
+[history/rebuild-plan.md](history/rebuild-plan.md). Drawings are in `docs/assets/rebuild-*.png`.
 
-## What counts as a propAMM
+mpamm.wtf is rebuilt as one Rust service running beside its own Monad node. It reads Monad's Execution Events, shows each venue's quote within one block of the block being proposed, and counts each trade when its block is final. Today's code and design are inputs, not constraints: what carries over is the correctness of the numbers.
 
-The dashboard is dedicated to venues where a **maker (or the oracle it anchors to) sets the price** — not passive AMMs whose price emerges from a bonding curve, and not raw CLOBs. Each tracked venue qualifies for a different structural reason:
+## Goals and non-goals
 
-- **LFJ POE** — LFJ's "Public Prop AMM": pools price off a ClapOracle that LFJ's keeper pushes **every block**; the pool exposes an executable, fee-inclusive `getQuote`. It prices like a maker desk, not a curve.
-- **Metric** — an oracle-anchored bin AMM: each pool's `PriceProvider` feeds an oracle bid/ask and the quoter simulates swaps over binned liquidity around that price. Two contract generations behind one venue: v0 (retired 2026-09-27, decode-only) and v1 (live since 2026-10-04) — see `venues/metric.ts`.
-- **Clober** — Clober V2 is a general on-chain CLOB, but the tracked venue is its **LiquidityVault** (oracle-driven maker): `SimpleOracleStrategy` prices the vault's resting orders and a keeper repositions them every ~21s. The vault's books carry ~100% of Clober's lifetime volume, so the vault *is* the venue. Attribution is by **vault book id** (collected from `LiquidityVault.Open`); independent-maker flow on other books is excluded.
-- **Hanji** — a fully on-chain LOB whose **entire passive side is the protocol's LP vault** (verified on-chain): quoting is JIT ("FastQuoter virtual liquidity") — the quote materializes, fills, and cancels inside each taker's transaction, priced off the vault's oracle.
+The rebuild should show each venue's quote within one block of the block being proposed, and count each trade within about 0.7 s, with exact gas and no history lost. Today a quote takes about 530 ms and a trade about 2 s ([mpamm.wtf latency & v2](https://claude.ai/artifact/GaN6dyJDC3Lo5Szmzf9njk)). This is the real-time core of [mpamm.wtf 2.0 (#100)](https://github.com/haythemsellami/mpamm.wtf/issues/100).
 
-**Not venues:** the CEX references (Bybit/Binance, `role: 'reference'`) and the Uniswap v4 **baseline** (`role: 'baseline'`) — a quote-only standard-DEX comparison band on the Execution page, default-off, never in volume/markouts/leaderboard. Passive curve DEXes (e.g. LFJ Liquidity Book) are out of scope by design.
+### Goals
 
-## System shape
+| Goal | Target | Today (measured 2026-11-24) |
+| --- | --- | --- |
+| Quote on screen after its block is proposed | p50 ≤ 200 ms, p90 ≤ 300 ms (one block), for viewers near the host | \~530 ms mean, from a laptop far from Virginia |
+| Trade on screen and counted | When its block is final: about 0.6 s after proposal, plus the pipeline | 1.8–2.1 s |
+| Gas burn | Exact per transaction, updated at each final block | A sampled estimate (≈), refreshed every 60 s |
+| One slow venue | Never delays or blanks the others | Delays the whole frame; can blank REST snapshots (503) |
+| Exactness | Every trade and its USD match the chain, as in the weekly audits | Exact (2026-11-22 recount: 44,950 fills) |
+| Provider outages | Live data keeps flowing with hosted RPCs down | The fills tail held for 4 days on 2026-11-12 |
+| History | Nothing lost in migration; every trade kept from cutover on | Individual trades are pruned after 31 days |
 
-The defining fact: **fills are events, quotes are not.** Landed trades arrive as logs you subscribe to; a live quote ("what would $50k get right now") exists only by simulating against current state via an `eth_call`. That split drives everything — a streamed path for volume/tape, a polled path for execution quality.
+These are design targets, checked by the rollout gates. Monad's docs don't say how long a proposal takes to reach a full node, so the first hop is unmeasured until phase 1.
 
+### Non-goals
+
+- Changing what the dashboard measures. Venues, markets, references, sizes and markout horizons are the product; how they are computed is open.
+- Showing trades before their block is final. Trades appear and count at Finalized only. Monad has no global mempool anyway (`newPendingTransactions` is not supported).
+- Running a validator, or serving public RPC from our node.
+- Replaying quotes older than about 3 hours from our own node. A full node keeps only \~40,000 blocks of state, so that stays on archive providers.
+- A UI redesign. Today's UI moves to the rebuild's backend unchanged first, and a redesign follows as its own track. The backend is not shaped around today's UI.
+
+**Not constraints.** Today's language (TypeScript), adapter interface, SQLite schema, stream protocol, frontend data flow and Railway-only hosting are all open. Today's system stays the reference implementation: the rollout gates check the rebuild's numbers against it.
+
+## Decisions
+
+Thirteen choices are settled; the open ones are under Open questions. Each section below follows from this table.
+
+| Area | Decision | Why |
+| --- | --- | --- |
+| Backend language | Rust for the whole backend: event reader, venue modules, quotes, trades, gas, markouts, store, stream and REST. The frontend stays TypeScript. | One language, no garbage-collector pauses, direct access to the event ring, and an in-process EVM when needed. |
+| Trades | Shown and counted only when their block is final | No retractions and no speculative decoding, and still about 3.5× faster than today. |
+| Late quotes | A venue that misses a block stays on screen, greyed and labelled with its age, for up to 3 blocks (\~1 s). It is never used in comparisons. | One miss doesn't make a venue flicker, and no stale price lingers. |
+| Gas | Exact per transaction, from a marked cutover date | The event feed sees every transaction; this ends a ±5–10% estimate. |
+| Time | Trades and markouts use the block's proposal time (`proposal_epoch_nanos`), not the 1-second block timestamp | Markouts anchor on when the trade happened, not up to a second earlier. |
+| Quote computation | `eth_call` to the local node first. An in-process EVM (revm) over a mirror of venue storage for any venue still too slow. Never a native re-implementation of a venue's pricing. | The venue's deployed contract stays the source of truth. |
+| Venue model | The same shape as today (discover, sources, decode, quote, gas), as a Rust trait | The venues differ too much for a declarative format. |
+| Store | SQLite, with its primary copy on the node host, a new schema, and every trade kept | One writer; about 14 MB of trades a day. |
+| History | Copy everything from today's database, verify it against the chain, archive the old file | Stored markouts cannot be recomputed. |
+| Stream encoding | Today's v2 protocol (JSON, gzip once per topic), one shared quote frame per block for all venues | The dashboard needs no new client, and one Execution tab costs 3.7 KB/s, at or under production's rate. A compact schema with a preset dictionary cut 64% on a benchmark session; it is kept as an option for after the switch-over (decided 2026-11-30). |
+| Hosting | A bare-metal host runs the node, the service and the database primary. Railway serves the frontend and keeps a database replica and a standby. | Monad needs bare metal, and SQLite lives beside its writer. The provider, region and budget are open. |
+| Monitoring | Server-side metrics only; no real-user or synthetic probes for now | Enough for the rollout gates. |
+| Naming | No version names. This doc says "the rebuild"; the product is just mpamm.wtf. | — |
+
+## Monad facts the design relies on
+
+Monad publishes every block's data at the Proposed state, a few hundred ms before it is final. The fastest feed, Execution Events, can only be read on the node's own host. Timings below are our measurements; everything else comes from the docs listed under Sources.
+
+| Fact | Detail | What the rebuild does with it |
+| --- | --- | --- |
+| Block time | 300 ms since MIP-12 (mainnet v0.15.1, 2026-07-23). We measured a 305 ms average on 2026-11-22. | Everything is budgeted against one 300 ms block. |
+| Commit states | Proposed → Voted (QC) → Finalized → Verified. On the public RPC, Voted came 292 ms after Proposed, Finalized 543 ms and Verified 1,459 ms (medians over 20 s). A block can skip Voted. | Quotes at Proposed; trades, gas and storage at Finalized. Verified is not needed. |
+| Block identity | Before finalization a block is identified by its block id, not its number. Two proposals can share a number. A losing proposal is never announced: another block is finalized at that height. | Speculative quotes are keyed by block id; abandonment is inferred at finalization. |
+| Speculative execution | Execution runs on proposed blocks before consensus decides. `latest` = Proposed, `safe` = Voted, `finalized` = Finalized. The state root trails by D = 3 blocks. | Quotes read Proposed state, pinned to the block hash. |
+| Execution Events | A shared-memory ring written by the execution daemon, readable only on the same host. SDKs in C (`libmonad_event`) and Rust (`monad-event-ring`, `monad-exec-events`). | The service reads the ring directly, in Rust. |
+| Event timing | `BLOCK_START` comes as execution begins, the first `TXN_HEADER_START` about 1 ms later, and most transaction events less than 1 µs after the transaction completes. | A block's logs and state changes are known within its execution time. |
+| Event order | Different transactions' events can interleave. Within one transaction: logs, then call frames, then state accesses, each in index order. A log's `index` counts within its transaction. | The block-level log index used in trade ids is computed from earlier transactions' `log_count`. |
+| State changes | `STORAGE_ACCESS` carries address, slot key, `start_value`, `end_value` and a `modified` flag; `ACCOUNT_ACCESS` carries balance and nonce changes. | The service knows which venue contracts changed in each block. |
+| Ring overwrite | The ring never waits for readers. A slow reader loses events, detected by a sequence-number gap or an expired payload. The default size holds "several minutes" of blocks at 10k TPS. | Gaps are repaired from the node's RPC, then from hosted archives. |
+| Schema hash | The ring header carries a hash of the event layouts; a reader built for another node version must not read it. | The service build is pinned to the node version; both upgrade together. |
+| `eth_call` pools | Calls at or under 8,100,000 gas run in a pool of 1,000; larger ones in a pool of 20. A call with no gas limit that runs out in the small pool is retried in the large one. Our own node caps `eth_call` at 30M gas by default. | Every quote call sets its gas and stays under 8.1M. |
+| Batch vs Multicall3 | A JSON-RPC batch runs its calls in parallel; Multicall3 runs them one after another. | Large multicalls are split into parallel batches. |
+| History on a full node | All historic blocks, receipts and logs (providers back older data with a separate archive), and as much state as the disk holds: "about 40,000 blocks" on a 2 TB disk, about 3.3 hours. Traces need `--trace_calls`. `rpc2.monad.xyz` and `rpc-mainnet.monadinfra.com` serve old state. | History and gap repair beyond the node keep the hosted archive pool. |
+| Hardware | Bare metal only ("Cloud-based environments are not officially supported"): 16 cores at 4.5 GHz+, 32 GB+ RAM, 2 TB NVMe for TrieDB plus 500 GB, PCIe Gen4x4, 100 Mbit/s. | The node host is a dedicated server. |
+| Block delivery | Full nodes receive proposals over secondary RaptorCast from validators, in groups of up to 150, and may join several groups. Propagation time is not documented. | Join three groups; measure the delay in phase 1. |
+| Node recovery | Soft and hard resets skip execution, leaving no local logs or receipts for skipped blocks. A full replay re-executes them: slower, but no gap. | After a reset, the service backfills the skipped range from hosted RPCs, using its cursor. |
+| WebSocket on our node | `--ws-enabled` requires the event ring; without it, RPC exits with an error. `monadNewHeads` / `monadLogs` read the same ring. | Local subscriptions fail together with the ring; the independent cross-check is the hosted pool's `monadNewHeads`. |
+| Timestamps | Block `TIMESTAMP` has 1-second granularity; about 3 blocks share each second. `BLOCK_START` carries `proposal_epoch_nanos`, and every event descriptor carries `record_epoch_nanos`. | Trades and markouts use the proposal time. |
+
+## Architecture
+
+One Rust service on the node's host does everything time-critical: it reads the event ring, quotes every venue, counts trades, and serves the stream and REST. Railway keeps the page files, a copy of the database and today's system as a standby.
+
+![The rebuild's components: node host, side inputs, Railway and viewers](assets/rebuild-architecture.png)
+
+| Part | Runs on | Owns |
+| --- | --- | --- |
+| Monad full node | Node host | Receiving and executing blocks, the event ring, local RPC |
+| Event reader | The service, on its own core | Reading the ring, the watch set, block assembly, gap detection |
+| Venue modules | The service | Each venue's discovery, sources, decoding, quoting and gas destinations |
+| Quote engine | The service | Per-block quote jobs, deadlines, late venues |
+| Trade pipeline | The service | Decoding at Finalized, pricing, attribution, exact gas, markouts |
+| Store | The service, with SQLite on the host | Trades, totals, cursors and revisions; a continuous copy to Railway |
+| Stream and REST | The service (`axum`) | Today's v2 stream and REST: subscriptions, snapshots, compression |
+| Exchange feeds | The service | Kraken, Bybit and Binance references |
+| Hosted RPC pools | Providers | Fallback mode, history, gap repair beyond the node |
+| Railway | Railway | Page files, the database replica, the standby |
+
+**One process, separated by threads.** The event reader owns a pinned core and never waits on anything. Quote jobs and the trade pipeline run on an async runtime, and SQLite writes go through one writer thread. A crash restarts the whole service, which resumes from its cursor in seconds (see Failure modes).
+
+## Hosting and the node host
+
+One bare-metal server runs the Monad node, the mpamm service and the database's primary copy. Railway keeps the frontend, a continuously updated database replica, and today's system as a standby. Viewers connect to the host directly for the stream.
+
+### Layout
+
+| Place | Runs | Why |
+| --- | --- | --- |
+| Bare-metal host | Monad full node, the mpamm service, SQLite primary | Execution Events are readable only on the node's host. SQLite lives beside its one writer, so no internet link sits inside the counting path. |
+| Railway | Frontend static files; a database replica fed continuously from the host; today's system as a standby origin | An off-host copy restorable in minutes, and a standby that already runs. |
+| Object storage | A continuous copy of the database's write-ahead log: Litestream, run by the service, to an S3-compatible bucket (such as a Railway bucket) | Point-in-time recovery if the host is lost. |
+| Viewers | Stream and REST from the host; static files from Railway or a CDN | Proxying the stream through Railway would add a hop to every message. |
+
+**Why the primary database isn't on Railway:** SQLite is a file inside the process that writes it, and the service writes at every final block. A primary on Railway would mean Postgres over the internet. Every count of trades, volume and gas would then depend on the link between two providers. If that link dropped, counting would stop until it came back: correct, but stalled. The replica on Railway gives the off-host copy without that dependency, and it can serve history queries if we ever want them off the node host.
+
+### Hardware
+
+Monad's docs set the same hardware for full nodes as for validators, except bandwidth:
+
+| Part | Requirement | Note |
+| --- | --- | --- |
+| CPU | 16 cores at 4.5 GHz+ base (e.g. Ryzen 9950X / 7950X, EPYC 4584PX) | The service needs cores of its own; see CPU layout. |
+| RAM | 32 GB+ | The event ring lives in huge pages, which come out of this budget. |
+| Storage | 2 TB NVMe for TrieDB, 500 GB for MonadBFT / OS, both PCIe Gen4x4 | The docs rank Samsung 980/990 Pro first and flag Nextorage as unreliable. SQLite goes on the 500 GB disk or a third disk. |
+| Network | 100 Mbit/s for a full node | Plus the stream's outbound traffic to viewers. |
+
+### Node configuration
+
+- Install a full node per the [full-node installation guide](https://docs.monad.xyz/node-ops/full-node-installation.md), as systemd units: `monad-bft`, `monad-execution`, `monad-rpc`.
+- Mount hugetlbfs with `hugeadm --create-user-mounts monad` in a oneshot unit, so it survives reboots.
+- Start execution with `--exec-event-ring <hugetlbfs path>/event-rings/monad-exec-events`. Set the size shifts explicitly (`<name>:<descriptor-shift>:<payload-buffer-shift>`) so the ring holds at least 10 minutes of blocks, long enough to restart the service without a gap. Size `/proc/sys/vm/nr_hugepages` to match, or execution exits with "no space left on device".
+- Start RPC with `--exec-event-path` (the same ring) and `--ws-enabled`, bound to localhost only.
+- Leave `--eth-call-provider-gas-limit` at its 30M default; every quote call stays under 8.1M anyway.
+- Disable `--trace_calls`, which the Debian package turns on by default. Nothing needs call frames: attribution and relay gas read a transaction's `to` and calldata from `TXN_HEADER_START`.
+- In `node.toml`, set `enable_client = true` and `max_num_group = 3` (the documented example), so proposals arrive from up to three validators. The docs say full nodes "can (and should) join multiple secondary RaptorCast groups for redundancy."
+
+### CPU layout
+
+The node needs its cores on time; the docs exclude VMs for exactly that reason. Node daemons and the service run in separate cgroups with separate core sets. The event reader gets a core of its own, because at 10k TPS it has "about 10 microseconds to process each event." Phase 1 measures how many cores the service needs under load.
+
+### Placement
+
+The host should sit where proposals reach it fastest, since viewers' distance is handled separately (edge relays are an open question). The docs give no propagation figures, so phase 1 measures how long `BLOCK_START` trails each block's `proposal_epoch_nanos` in two or three candidate regions. A validator can also list our node under `full_nodes_prioritized`, which needs an agreement with that validator's operator.
+
+### Upgrades and recovery
+
+- Monad ships node releases often (v0.16.0 to v0.16.7 so far). The service reads the ring's event layouts, pinned to the node version by the schema hash, so each node upgrade ships with a matching service build. During the window, the service runs in hosted fallback mode (see Failure modes).
+- If the node falls behind, the docs offer a soft reset (statesync), a hard reset (snapshot) or a full replay. The first two skip execution, leaving no local logs or receipts for the skipped blocks; the service backfills that range from the hosted archive pool. A full replay leaves no gap but takes longer.
+- Hosted RPC pools stay configured: hot for fallback mode, archive for history and gap repair. Their credentials live in the host's environment, never in code or logs.
+
+### Exposure
+
+The host exposes only the service's public port (stream and REST, over TLS) and the node's P2P ports. RPC, WebSocket and the ring stay local.
+
+## Event reader
+
+A dedicated thread in the service reads the event ring, keeps only what the venue modules watch, and assembles each block. It holds no business logic: no prices, no USD, no venue names. It does two jobs: it tells the quote engine which venues changed at Proposed, and it hands the trade pipeline each block's data at Finalized.
+
+### What it reads
+
+The reader uses `ExecEventRing` and `EventReader` from `monad-event-ring` and `monad-exec-events`. It tracks commit states itself from the consensus events, and infers that a proposal was abandoned when another block id finalizes at its number. The SDK's `CommitStateBlockBuilder` reports abandonment explicitly, but it sits on `ExecutedBlockBuilder`, which copies every block whole. So it serves as a test oracle, not as the hot path.
+
+| Event | Used for |
+| --- | --- |
+| `BLOCK_START` | Opens a block: block id, proposed number, round, epoch, parent hash, execution inputs (timestamp, base fee, transaction count), and `proposal_epoch_nanos`. |
+| `TXN_HEADER_START` | Transaction hash, sender, `to`, type, gas limit, gas price or fee caps, and calldata: for gas and attribution. |
+| `TXN_EVM_OUTPUT` | The receipt: status, `log_count` (for block-level log indexes) and gas used. |
+| `TXN_LOG` | Address, topics and data of each log from a watched address. |
+| `ACCOUNT_ACCESS` / `STORAGE_ACCESS` | Which watched contracts changed, with slot keys and start and end values. |
+| `BLOCK_END` | Closes the block: Ethereum block hash and execution outputs. |
+| `BLOCK_QC` / `BLOCK_FINALIZED` / `BLOCK_VERIFIED` | Commit-state changes. |
+| `BLOCK_REJECT`, `TXN_REJECT` | A proposal, or a transaction, that produced nothing. |
+
+Call frames, access-list entries and perf events are skipped.
+
+### The watch set
+
+The venue modules declare what to watch. The set is rebuilt after each discovery (every 10 minutes), applied from the next `BLOCK_START`, and only ever grows by merging.
+
+- **Logs:** (address, topic0) pairs from every module's sources: trades, state and attribution, plus log-based gas sources.
+- **Transactions:** every transaction whose `to` is a venue's gas destination, or a relay whose calldata names one (FastLane's handler, for example), for exact gas. Also every transaction that emitted a watched log, for attribution.
+- **State:** contracts whose storage changes should move a venue to the front of the block's quote job.
+
+A log's address and topics sit in its payload, so the reader reads the head of every `TXN_LOG` and `TXN_EVM_OUTPUT` payload and copies only matches. It uses the zero-copy `try_filter_map` API, which discards results whose payload expired mid-read. The descriptor's flow tags (block, transaction and account index) let it skip unwatched event types and accounts without touching payloads.
+
+### What it produces
+
+| Output | When | Contents |
+| --- | --- | --- |
+| Block executed | At `BLOCK_END` (Proposed) | Block id, number, hash, proposal time, base fee, and the watched contracts that changed. The quote engine starts from this. |
+| Block data | Held in memory until the block's fate is known | Watched logs (with transaction hash, transaction index and block-level log index) and watched transactions. |
+| Block final | `BLOCK_FINALIZED` | The finalized block id. The trade pipeline takes that block's data, and any other proposal at the same height is dropped. |
+| Gap | Sequence gap or expired payload | The sequence range lost and the block numbers it touched. |
+| Heartbeat | Every second | Writer and reader sequence numbers, so ring lag is visible. |
+
+A log's ring `index` counts within its transaction, while trade ids use the index within the block. The reader adds the `log_count` of every earlier transaction, using `BLOCK_START`'s transaction count to know when every receipt is in; a rejected transaction adds no logs. Trade ids therefore stay `venue-txHash-logIndex`, identical to today, so migrated history and new trades never collide or double up.
+
+### Restart and gaps
+
+- On start, the service resumes from its last committed final block + 1. The reader rewinds to the oldest event still in the ring and replays from there. If that block has already left the ring, it reports a gap straight away.
+- A sequence gap or expired payload never stops the reader. It reports the gap and carries on at the next `BLOCK_START`.
+- Commits wait for gap repair: the service fetches the missing blocks from the node's own RPC (`eth_getLogs` by block hash, plus full blocks for gas and attribution). It falls back to the hosted archive pool when the node itself lacks them, after a reset.
+
+## Block lifecycle
+
+The service acts twice per block: it quotes at Proposed, and it decodes and counts trades at Finalized. Voted and Verified change only a label.
+
+![Block commit states and what the service does at each](assets/rebuild-lifecycle.png)
+
+- **Keys:** before Finalized, quotes are keyed by block id. After it, everything is keyed by block number.
+- **Skipping:** a block can go straight from Proposed to Finalized, so Voted is optional.
+- **Lag:** if execution lags consensus, `BLOCK_START` can arrive after consensus has voted. The docs say execution "implicitly considers everything it executes to only be proposed", so the service relies on the order of events, not their timing.
+- **Order:** final blocks commit strictly in order. A missing block holds every later commit until it is repaired.
+
+## Quote engine
+
+The quote engine quotes every venue at every block, pinned to that block, reading from the node next door. It publishes each venue as soon as that venue is done. A quote is not in the event stream: it only exists by running the venue's own pricing code against the block's state, so the engine runs that code for every venue as soon as the block has executed.
+
+### Trigger and order
+
+- The reader's "block executed" output starts a quote job for that block id, with the block hash already known.
+- Every venue is quoted at every block, so every row describes one explicit block.
+- Every venue's job starts at once. The order would only matter with a message per venue; with one frame per block (*Publishing*) the frame waits for its slowest venue either way.
+- Each venue has at most one job in flight. A venue still quoting block B skips B+1, and its row is late for that block. Other venues never wait.
+
+### Reads
+
+- Venue modules read through an `alloy` provider pointed at the node's RPC on localhost. Every state read is pinned to the block hash, so all reads in a job see one proposal.
+- Every quote `eth_call` carries an explicit gas limit of at most 8,100,000. A read that needs more fails loudly instead of being retried in the 20-slot pool. The heavy reads found today are split during the port: Hanji's helper call (today's first Multicall3 aggregate of 15 books measured 11.3M on 2026-11-27; one book per call is 0.22–0.90M) and Uniswap v4's 22M and 150M calls (one leg per call is 38k–2.8M; legs that walk past 8M fail and sit out).
+- Independent calls go out as one JSON-RPC batch, which the node runs in parallel; the local node has no provider batch limits.
+- The pair-terms reference (exchange mid, wrapper rate, stablecoin cross) is captured once at the start of each job.
+
+### Deadlines and late venues
+
+- Each venue gets a deadline per block: 150 ms by default, configurable. A venue that misses it is late only for itself.
+- A late venue stays on screen with its last rows, greyed and labelled with their age, for up to 3 blocks (about 1 s). After that it is hidden until it quotes again.
+- Late rows never take part in same-block comparisons (best price, spread chart, rankings, the CEX columns).
+- With local reads, misses should be rare. Expected causes are a saturated host, a hung call, or a service restart.
+
+### Publishing
+
+- One shared frame per block for all venues, as today (decided 2026-11-29): it goes out when every venue has answered, or at the deadline with the silent ones marked late. It carries the block number and block id, and the CEX comparison columns computed for each venue against the job's reference.
+- Why one frame and not a message per venue: a frame shows every venue at the same block, so the best price, the spread chart, the rankings and the CEX columns are settled once, and the page redraws once per block. The cost is that a frame waits for its slowest venue, which puts the latency target on the venues' quote time (the CPU set, M10).
+- If the proposal is abandoned, the next block's rows replace its rows.
+- REST returns each venue's latest rows with their block and age. One missing venue never blanks a snapshot.
+
+### Depth curves
+
+Depth curves keep today's cadence: they follow each head and coalesce while a pass runs, reading from the local node.
+
+### Later: in-process EVM
+
+For any venue still too slow after local reads, the service can keep a mirror of that venue's storage, fed by `STORAGE_ACCESS` end values plus cold slots fetched from the node. It then runs the venue's own quoter bytecode in an embedded EVM (revm), without any RPC. The deployed contract stays the source of truth; nothing is re-implemented natively. This is the last rollout phase, used only where measurements call for it.
+
+## Venue modules in Rust and the port
+
+Every venue adapter becomes a Rust module implementing one trait. The registry becomes data that the service and the frontend both read. Each venue joins the rebuild only after it matches today's adapter exactly, so the port is proven one venue at a time while today's system keeps serving.
+
+### The venue trait
+
+```rust
+#[async_trait]
+pub trait Venue: Send + Sync {
+    /// Static metadata: id, name, colours per theme, role, first day.
+    fn meta(&self) -> &[VenueMeta];
+
+    /// Re-runs every 10 minutes. Must merge into existing state, never replace it.
+    async fn discover(&self, cx: &Ctx) -> Result<()>;
+
+    /// What the event reader watches: trade, state and attribution logs,
+    /// gas destinations and relay rules, and contracts whose changes reorder quoting.
+    /// An Err holds the cursor (fail-closed).
+    fn sources(&self) -> Result<Sources>;
+
+    /// Turn one final block's watched logs into trades. Runs once per block, in block order.
+    /// An Err holds the cursor; a single malformed log is skipped and noted instead.
+    fn decode(&self, cx: &DecodeCx, block: &FinalBlock) -> Result<Vec<Fill>>;
+
+    /// Quote every market and size at one block, through a client pinned to that block.
+    async fn quote(&self, cx: &QuoteCx, block: &BlockRef, sizes: &[f64]) -> Result<Vec<QuoteRow>>;
+
+    /// One-shot, dated history repairs shipped with a decode or gas change.
+    fn history_revisions(&self) -> &[HistoryRevision] { &[] }
+    fn gas_revisions(&self) -> &[GasRevision] { &[] }
+}
 ```
-                  ┌────────────────── Monad RPC (trusted node) ──────────────────┐
-                  │   eth_call · Multicall3         getLogs (tail + history)      │
-                  └──────┬──────────────────────────────┬────────────────────────┘
-             poll @ block cadence               live fills │ + lifetime replay
-                  ┌──────▼───────┐                  ┌──────▼───────┐
-                  │ Quote poller │                  │ Fill stream  │   + gas tracker
-                  │ adapter.quote│                  │ adapter.     │   (quote-update
-                  │              │                  │ decode() over│    keeper txs)
-                  │              │                  │ logSources() │
-                  └──────┬───────┘                  └──────┬───────┘
-               QuoteRow[]│                           Fill[]│
-                         ▼                                 ▼
-   ┌──── Registry-driven aggregation (venue-agnostic, keyed by venueId) ────┐
-   │ in-mem quote matrix │ UTC-day volume buckets │ markouts vs pair mid    │
-   │                     │ (SQLite)               │ (SQLite fills + curve)  │
-   └────────────┬─────────────────────────────────────────┬────────────────┘
-         REST snapshots │                            WS push │
-                  ┌─────▼────────────────────────────────── ▼─────┐
-                  │  web/  — [1] Execution [2] Volume [3] Markouts │
-                  │          [4] Leaderboard  (reads state.venues) │
-                  └───────────────────────────────────────────────┘
 
-   Bybit WS (MON + crosses) · Binance WS (BTC/ETH + crosses + WBTCBTC) ─► pair-terms references
-```
+A protocol that redeploys keeps one venue id, with one module per contract generation behind a wrapper, as today's `composeGenerations` does. Because `decode` only ever runs on final blocks, in order, it may keep state between blocks (Clober's `Open`, ThogAMM's upgrade events, Capricorn's and Metric's `PoolCreated`) without any speculative copy.
 
-One Node service owns every external connection and serves a thin frontend over its own REST + WS API (single-service decision: tip-accurate quoting needs a trusted node that isn't exposed client-side, and history needs one persistent writer). Two `DataSource` implementations share the exact same contract: **live** (Monad RPC + CEX feeds) and **sim** (a registry-driven simulator for offline dev, `DATA_SOURCE=sim`).
+### The registry
 
-## Workspaces
+Tokens, assets, pairs, markets, sizes and references live today in `shared/src` (1,058 lines of TypeScript), imported by both server and web. In the rebuild they become one data file read by the service, and bundled into the frontend. The stream and REST types stay today's TypeScript (`shared/src/index.ts`), mirrored by the service's Rust types; today's browser suite against the service and the route-by-route REST comparison keep the two from drifting.
 
-| Path      | What |
-|-----------|------|
-| `shared/` | The contract: `QuoteRow` / `Fill` / `DailyVolume` / `GasDay` / `MarketState` types (keyed by `venueId`), and the `PAIRS` / `ASSETS` / `TOKENS` registries with verified addresses. |
-| `server/` | Node + TS service: `DataSource` (live/sim), the venue-adapter registry, CEX reference feeds, aggregation, SQLite, REST/WS. |
-| `web/`    | Vite + React frontend. Four tabs rendering purely off the API — venues and pairs are never hardcoded client-side. |
+### What gets ported
 
-## Quote poller (Execution tab)
+Today's backend is about 19,600 lines of TypeScript plus 18,300 lines of tests. Some areas are ported, others are replaced by the new design.
 
-Quotes are **block-triggered** by a proposal-aware hot-head watcher (`server/src/chain/heads.ts`). The active HTTP provider selects its configured WebSocket peer, preferring `monadNewHeads` with `newHeads` fallback; a fast `eth_blockNumber` poll (`HEAD_POLL_MS`, default 75ms) always remains active as the no-WebSocket implementation and half-open-connection watchdog. Both paths dedupe into one stream. While a quote pass is in flight, later heads coalesce to the newest observed block so a slow venue cannot build an unbounded queue of stale matrices; any overload is visible as a block-number gap, never as a frame assembled from mixed state.
+| Area | Today (TS lines) | In the rebuild |
+| --- | --- | --- |
+| Venue adapters (11 venues, reference venues, generations, quote health) | 6,395 | Ported, venue by venue, with parity gates |
+| Live pipeline (quote loop, fills tail, backfill, revisions, notes) | 5,848 | Redesigned around the event reader, not ported line by line |
+| Chain and RPC (pools, failover, head watcher) | 1,173 | Pools and the availability gate ported; the head watcher is replaced by the reader |
+| Exchange feeds (Kraken WS v2 with checksums and per-book repair, Bybit, Binance) | 806 | Ported |
+| Gas tracker | 732 | Replaced by exact gas from events; an RPC path stays for gaps |
+| Store and persistence | 1,140 | New schema, `rusqlite` |
+| Analytics and markouts (leaderboards, percentiles, markout aging and curves) | 716 | Ported |
+| Depth curves | 536 | Ported |
+| Pricing (pricer, fill-time prices, closed-day exchange archives, ERC-4626 wrapper rates) | 365 | Ported |
+| History planning | 521 | Ported |
+| HTTP, stream, notes, attribution, config | 1,581 | Rewritten on `axum`, serving today's stream protocol |
+| Shared registry | 1,058 | Becomes data plus generated types |
+| Tests (90 files) and recorded fixtures (13) | 18,278 | Fixtures reused as they are (they are chain data); expectations re-derived and checked |
 
-Every adapter receives that explicit block in `quote(ctx, sizesUsd, blockNumber)`. The scoped transport pins state reads, including **Multicall3 `eth_call`s**, to one resolved block hash with EIP-1898 (POE `getQuote`, Metric `quoteLiveExactInSingle`, Clober `getExpectedOutput`, Hanji's book-assembly helper, Uniswap `quoteExactInputSingle`). The requested matrix is published under the same block after adapters finish or reach their bounded deadline (250ms by default); overdue rows are absent, never copied from an older block. Rows are normalized to `QuoteRow[]` in **bps vs the pair's reference mid**, then annotated with the CEX realized-vs-taker columns — the CEX book is walked for the **same base size** with the taker fee overlaid: realized-vs-realized at size, the only honest comparison for size-sensitive flow. `filledFull=false` marks an exhausted pool/book (`PARTIAL` tag); `oneSided=true` marks a book with only one executable side. The fills tail remains an independent self-scheduling loop (`TAIL_INTERVAL_MS`, default 500ms), so finalized log ingest cannot stretch quote freshness.
+Suggested building blocks: `tokio`, `axum`, `alloy` (ABI and RPC), `rusqlite`, `monad-event-ring` / `monad-exec-events`, `tokio-tungstenite` (exchange feeds), `flate2` (gzip, once per topic), `serde`, `tracing`, and later `revm`.
 
-The CEX mids/books used for sizing, bps anchors and benchmark rows are captured synchronously once before the frame's first RPC await, so a moving feed cannot give different adapters different reference moments. Quote computation follows the union of subscribed market/size selections, with optional baseline work. HTTP quote calls are unbatched by default (Multicall3 still combines contract reads), or batched per adapter when configured. Head polling has its own unbatched lane. All lanes share the hot pool breaker; tail and archival retries remain independent of quote deadlines. Every snapshot records head-observed / quote-started / completed / emitted timestamps, head source, per-adapter wall times, missing venues and coalesced blocks (`frame`), and `state.realtime` rolls those frames into head/quote lag, 60-second block coverage, coalescing and event-loop delay. Both are maintainer telemetry: REST serves them (`GET /api/health` returns `realtime` and the latest `quoteFrame`), the stream strips them from every state and quote frame, and the dashboard does not render them. A problem that lasts (under 95% of blocks quoted, more than 5 blocks behind, a median frame as long as a block, or no frame at all since the quote loop started, for 30 seconds) raises one `quote.realtime.degraded` note for the episode, retracted with its duration on recovery (`checkRealtimeDegraded`). The Execution chart positions samples by their real emitted timestamps and breaks paths on missing rows/sides or skipped block numbers — gaps remain visible instead of being compressed into a nominal 300ms sample index, and the wall-time window keeps advancing when the stream stalls.
+### How the port is proven
 
-### Depth curves (BID_ASK_DEPTH)
+1. **Fixtures:** every recorded log fixture decodes to the same trades in both implementations.
+2. **Shadow trades:** the service runs on the host and writes its own database while today's system serves. Every day, trade ids, USD values and per-venue volume must match exactly.
+3. **Quote parity:** for each venue, both implementations quote the same pinned block. Rows must match within the stream's display precision (0.01 bp, 7 significant digits).
+4. **Gas:** exact gas is checked against a chain recount for sampled days, and against today's estimate within its known error.
 
-The same quote path, over a **log-spaced notional grid** ($100 → $1M, `DEPTH_SAMPLES` = 25) instead of the four SIZE pills: `adapter.quote(ctx, depthGrid, blockNumber, requestedMarkets)` → `server/src/depth.ts` slices the result into one executable-spread curve per venue for the requested market. Filtering happens before adapters build their contract calls; opening MON/USDC never prices the rest of the registry. Because the grid lands exactly on every `SIZES_USD` pill, a curve point at $10k uses the same quote math as the QUOTE grid and ROLLING_STATS, not a lookalike. Venue skew survives (the two legs are that venue's two independent walks, never mirrored) and fees stay where the venue puts them (the CEX leg carries its taker fee because `reference.quote()` applies it). A leg ends where the venue stops quoting size — no row, or `filledFull=false` — and nothing is extrapolated past that.
+### Venue authors
 
-The cost is `DEPTH_SAMPLES / sizesUsd.length` ≈ 6× a four-pill market quote, so depth has a separate **process, scheduler and RPC pool**. One bounded pass groups all demanded markets at the same block hash; per-adapter HTTP batching and 8KB Multicall chunks reduce request overhead. The default interval cap is zero, so each observed head can start work. The first `GET /api/depth/stream?market=` viewer starts that market; later viewers share it, and the last disconnect stops demand. New heads coalesce to the latest block while a pass is running, so stale work cannot queue. Only an already-serialized completed snapshot crosses to the main service, where SSE fanout is a cheap string write; `GET /api/depth?market=` is cache-only and never starts RPC work. The browser labels and fades stale curves after 1.5 seconds; a completed pass explicitly lists missing venues instead of retaining their older prices. Depth state lives inside the curve component so an update does not re-render the rest of the dashboard. Set `RPC_DEPTH_URL` to a separately provisioned tip-fresh node to isolate provider quotas as well as the Node event loop; leaving it unset reuses the hot node and logs that reduced isolation. `DEPTH=off` disables the worker.
+`docs/legacy/adapters.md` is rewritten for Rust, with a template module and a ported `verify-venue` command that checks discovery, decoding and quoting against the live chain. Outside contributors, such as the Hanji engineer behind recent PRs, write Rust from then on.
 
-## Fill stream (tape, volume, markouts)
+## Trades, volume, gas and markouts
 
-Each tick the core fetches every adapter's `logSources()` over the pending block range and hands each adapter its logs to `decode()` into normalized `Fill`s. Fills are deduped by deterministic id (`venue-txHash-logIndex`), bucketed into per-venue UTC-day volume, and joined to their **pair's** CEX mid for 0/5/10/30/60s markouts. Because every tracked pair quotes in a USD stable, the stable leg *is* the USD value — exact, no price oracle.
+A trade is decoded, priced, attributed and counted when its block is final, and stored with the cursor in the same transaction. Nothing speculative is ever shown or stored, so there is nothing to retract and no un-count path to need.
 
-**Fail-closed ingest**: a failed fill/state log fetch, block-timestamp lookup, or adapter `decode()` **holds the global cursor** and retries the exact range — nothing advances or ingests partially. Changed daily volume + cursor + fills persist in one transaction, so a crash can never let a gap-fill double count. Every post-boot mutation — live snapshots, backfill checkpoints, gas cursors, resets, onboarding fills and historical remarks — runs through one worker-owned SQLite connection, so a slow volume COMMIT cannot pause `newHeads`, quote responses or WebSocket fanout. The main connection is sealed read-only after boot and uses WAL for concurrent API reads; dirty-day tracking also avoids rewriting immutable history every five seconds.
+### When a block is final
 
-### Markout curve
+1. The reader reports `BLOCK_FINALIZED` for a block id. Any other proposal at that height is dropped.
+2. Each venue module decodes that block's watched logs into trades. Blocks are processed strictly in order, and a missing block (a gap) holds every later one until it is repaired.
+3. Trades are priced, attributed and given their markout anchor.
+4. Trades, the day's volume and trade counts, the block's exact gas, and the cursor are written in one SQLite transaction.
+5. The stream publishes the trades, and volume and gas totals move.
 
-The Leaderboard's MARKOUT_CURVE is the notional-weighted markout from **5s before to 15s after** each fill (`CURVE_OFFSETS_S`), after Solmaz, Heimbach & Milionis, *Active Liquidity On Chain* (arXiv 2609.38056). It is the shape that separates the venue types: a passive pool is ahead before the fill and behind after it (picked off), while a venue that reprices as the reference moves shows the inverse. The fixed horizons start at the fill and can't show it.
+Trade ids stay `venue-txHash-logIndex`, with the block-level log index. The fail-closed rules are unchanged: an error from a module's `sources` or `decode` holds the cursor, and a single malformed log is skipped and noted.
 
-- **Timing.** Monad block timestamps are whole seconds (header and `monadNewHeads` alike, ~3 blocks/s), so curve points mark at `ts + 500ms + offset`, the middle of the block's second (unbiased, ±0.5s). The legacy horizons mark at `ts`.
-- **Capture is live-only.** A fill's curve is taken once, from the 100ms in-memory reference ring, when its last point has elapsed. It is stored (`fills.curve_bps`) only when complete, persisted in the next snapshot, and never put on the `Fill` (the WS stream carries fills). There is deliberately **no archive backfill**: the CEX archives are per-second *last trades*, measured over a day of MON/USDC fills at ~1bp off the BBO-mid reference **at the fill instant** (trade-side bounce correlated with the flow), while agreeing within ~0.05bp from +5s on. The curve's signal is exactly at the fill. A faithful backfill needs order-book (BBO) archives.
-- **Aggregation** (`/api/markout-curves`, analytics worker) classifies each fill as **quiet/moving** (reference move from −5s to +1s under 1bp: the paper's retail proxy) and by **route**: `single` / `split` / `twoSided`, from the transaction's tracked legs. A transaction's fills share a block timestamp, so grouping buffers one equal-ts run of the keyset scan (no tx_hash index). It ships TAKER-signed Σ(usd × bps) cells per (venue, flow, route, category). The client sums cells under any filter and negates for MAKER.
+### Prices
 
-## History: persist-forward indexer + venue-lifetime backfill
+- USD for a crypto-quoted leg comes only from the pricer, never from a raw reference.
+- At the tip, the pricer is live. A block decoded late (after a gap, a restart or a node reset) is priced as of its own block, using the chain's last stable-quoted prints (today's `fill-time-prices.ts`). Closed days replayed by history scans use the exchanges' archived prices (today's `closed-day-prices.ts`).
 
-SQLite is the source of truth. On boot the service loads persisted days + the `lastProcessedBlock` cursor; a same-day restart gap-fills `getLogs` from the cursor to the tip. Deep history comes from the **background on-chain backfill**: each adapter's fill logs are replayed from its `backfillFromUtc` (the venue's deploy / first-activity day), yielding real per-day USD **and swap counts** for the venue's whole life. The replay runs off the boot path, in adaptive `getLogs` chunks (auto-shrink on range errors, hole-skipping with loud notes for unreadable archive ranges), paced under RPC limits, and resumable across restarts (`backfill_cursor_*` / `backfill_done_*` metas). It scans only fully closed UTC days and waits for the live gap-fill to cross its bound before applying authoritative daily SETs. If a multi-hour run crosses midnight, it persists a resumable cursor without setting the done marker, extends the bound to the new hot head, and replays the newly closed day in full; the live tail continues to own the current day. When the replay finishes it re-reads the current day from midnight (`backfill.reread … (missing fills only)`): the tail decodes a new venue only from the deploy that added it, so a replay that finished on its deploy day otherwise left that day's earlier hours to nobody (Crystal Vault, 2026-10-27). That re-read only adds the fills the tail never saw; every stored fill keeps its valuation, markouts and curve. It has its own marker (`reread_add_<venue>`), so it never becomes a carried reset: if midnight comes first, it reads that closed day whole from the archive and still only adds. A finished replay holds while an older day's re-read of either kind is still pending.
+### Time
 
-**Re-deriving history** (an adapter's `historyRevisions`, or the `BACKFILL_RESET` override) runs through one pipeline: delete + replay the closed days from the start, then **re-read today** from midnight to the tail's cursor. Today is the one range neither scan reaches — the replay stops at midnight, the tail reads forward — so before the re-read a reset recovered every day but the one it shipped on. The re-read reads the bulk while the tail runs, then the remainder and the apply happen *between* two tail cycles, so the day bucket is SET against exactly the cursor the tail counted to; unchanged fills keep their live markouts. Its pending marker commits atomically with that bucket, and a restart that carries it past midnight turns it into a closed-day replay of that day. A `source: 'fills'` revision skips the pipeline. It SETs a closed window's day buckets from the retained fills, with its marker in the same snapshot. It is for fills that were right but booked on the wrong day, and only applies while the window is in retention and its total is conserved.
+- A trade's time is its block's `proposal_epoch_nanos`, stored in ms with a fraction. It replaces the 1-second block timestamp, which is up to a second earlier than the trade.
+- Daily buckets don't move: the block timestamp is the same moment cut to the second.
+- Blocks repaired over RPC have no proposal time, since block headers carry seconds only. Their trades fall back to the block timestamp and are flagged, so their markouts can be told apart.
+- Migrated history keeps its second-resolution times.
 
-**Onboarding markouts come free**: when a venue first appears, the core scans its last ~30 days of fills with real per-block timestamps and marks them against **archived CEX prices** (Bybit daily orderbook archives replayed to a BBO mid — base and stable cross alike — and Binance 1s klines: the same pair-terms construction, and for Bybit the same BBO-mid quantity, as the live reference). A day whose archive isn't published yet defers and self-heals on a 6-hourly retry timer. A new venue's Markouts/Leaderboard tabs start populated, not empty.
+### Markouts
 
-## QUOTE_UPDATE_BURN (quote-update gas)
+- Markouts anchor on the trade's proposal time, at today's horizons (0, 5, 10, 30 and 60 s), against the pair-terms reference.
+- The reference history keeps every exchange update, not today's 100 ms sample, so the precise anchor actually buys precision.
+- Later horizons age in memory and are written as they complete, as today.
 
-The Volume tab's second panel tracks the MON each venue's **own keeper** spends keeping its quotes fresh. Monad charges **`gas_limit`** (receipts report `gasUsed == limit`), so a tx's cost is exactly `gasUsed × effectiveGasPrice`. Sources are **destination-keyed** per venue (adapter `gasSources()`, see [adapters.md](adapters.md)); `server/src/gas.ts` owns cursors, the venue-lifetime first scan (same anchor as the volume backfill), and real-time forward accrual into `daily_gas` — committed atomically with the cursor so a crash never double-counts. Two modes: `'logs'` (updates emit an event — exact counts, receipt-sampled cost) and `'blocks'` (no events — sampled `eth_getBlockReceipts`, counts and cost both estimated; updates routed through a shared relay are matched on the sample block's calldata). The MON figure is a sampled estimate in **both** modes — push costs are heavy-tailed, and a strided receipt sample landed ~5-10% off on a spiky day (ThogAMM 2026-09-03: exact 3,454 MON vs 3,332 served) — so every venue with resolved sources is served in `GET /api/gas` `approx` and its burn rendered with ≈; logs-mode update counts stay exact. A venue that doesn't self-fund its updates (external oracle, taker-paid JIT) has **no series on purpose** — absence, not a fabricated zero.
+### Exact gas
 
-## The reference is in the pair's own terms
+- Every transaction to a venue's gas destination, directly or through a declared relay, is costed when its block is final: cost = gas limit × price paid. Monad charges the gas limit, not the gas used.
+- Price paid depends on the transaction type: `gasPrice` for legacy and access-list transactions, and min(max fee, base fee + priority fee) for EIP-1559 and later types, with the base fee from `BLOCK_START`.
+- Gas is written with the block's trades and cursor, in the same transaction. Per-venue gas cursors remain only for lifetime backfill jobs.
+- The cutover date is stored with the data and marked on the gas charts. Days before it keep today's estimates, unless the optional exact recount is approved (see Open questions).
+- When the node is down, fallback mode reads full blocks over RPC so gas stays exact.
 
-The deep CEX books are USDT-quoted and native-asset; the on-chain pairs trade **wrapped assets in USD stables**. Both mismatches are real, live-priced markets — never assumed away:
+### Attribution
 
-```
-refPx(pair) = <BASE>USDT px × wrapBasis(base) ÷ usdtCross(quote)
-```
+Router and MEV labels (the router, and FastLane's category) come from the transaction's `to` and calldata in `TXN_HEADER_START`, which arrive with the block. No extra lookups are needed at the tip.
 
-- **`usdtCross(quote)`** — the stable's `<STABLE>USDT` mid on the same exchange as the base feed (e.g. `USDCUSDT`). The USDC/USDT basis runs **~±10bps** — larger than most spreads shown, so a $1-peg assumption would fabricate a systematic on-chain "edge". `USDT0` needs no cross (it *is* Tether's USDT on Monad); unlisted stables (AUSD) stay peg-assumed with a ⚠ note.
-- **`wrapBasis(base)`** — the wrapped/native mid for wrapped assets (Binance `WBTCBTC`, ~−5bps live), so the CEX line is like-for-like with the WBTC that actually trades on-chain. **cbBTC pairs are parity-overridden** (no CEX lists cbBTC/BTC; Coinbase 1:1 mint/redeem) — which is why Hanji's BTC markets are distinct `cbBTC/*` symbols rather than sharing `BTC/USDC`.
-- **Wrapped xStocks.** Prices and fill quantities use the ERC-4626 shares traded by the pool. The Kraken reference in USDC per share is the underlying xStock/USD price multiplied by `convertToAssets(1 share)` in whole underlying tokens, divided by the USDC/USD mid. The server and depth worker refresh the rates every minute. A missing, zero, or more than five-minute-old rate withholds the reference and markouts for that market; a `reference.parity` note says why. Executed USDC volume still comes from the fill's quote leg. A rebase is seen at the next read, so up to a minute of quotes and markouts before it used the old rate.
-- **Asset-quoted pairs** (`Pair.quoteKind: 'asset'`, e.g. MON/ETH): the quote leg is the quote *asset's* own USDT mid — a synthetic cross that may span two exchanges (Bybit MON ÷ Binance ETH). An unwarm leg makes the pair unavailable rather than mis-marked.
-- **Markouts mark per pair** against the converted mid (`midForPair`), so MON/USDC and MON/USDT0 fills age against different, correct anchors. Taker walks stay on the deep USDT books and convert at the cross mids (cross books are ~1bp wide — far below the ~10bp basis this removes).
-- Routing: Bybit `MONUSDT` for MON (Binance lists no MON spot), Binance `BTCUSDT`/`ETHUSDT` for BTC/ETH, via the geo-unrestricted mirrors. Benchmark taker fees are config constants at each exchange's top published tier (Bybit Supreme VIP **4.5 bps**, Binance VIP9 **2.25 bps** — `TAKER_BPS` / `BINANCE_TAKER_BPS`).
+### History repairs
 
-## Data model & API
+Dated, one-shot repairs (today's `historyRevisions` and `gasRevisions`, plus the `markets` form for a newly listed market) keep their meaning. They run on the archive pool behind the availability gate.
 
-```ts
-VenueMeta   { id; name; color{light,dark}; kind:'amm'|'clob'|'vault'|'cex'; role:'venue'|'reference'|'baseline'; sinceUtc? }
-QuoteRow    { venueId; market; sizeUsd; bidBps; askBps; bidPx; askPx; spreadBps; filledFull; oneSided?; feeBps; ts }
-QuoteSnapshot { block; monUsd; ts; rows; frame{ headSource; headObservedAt; quoteStartedAt; quoteCompletedAt; emittedAt; durationMs; adapterMs; missingVenues; coalescedBlocks } }
-Fill        { id; venueId; market; side; category; usd; baseAmount; execPx; pxApprox?; txHash; to; pool; blockNumber; ts; markoutsBps[] }
-DailyVolume { utcDay; partial; byVenue: Record<venueId, { usd; swaps }> }
-GasDay      { utcDay; partial; byVenue: Record<venueId, { mon; txs }> }
-```
+## Data migration and history
 
-Persisted (SQLite, long format — adding/removing a venue never changes the shape; a venue leaving the registry is pruned non-destructively on boot):
+The rebuild starts from a copy of everything today's database holds, verified against the chain, and the old file is archived read-only. From cutover on, every trade is kept, so nothing is ever pruned again.
 
-```
-meta(key, value)                               -- schema/model versions + every cursor
-daily_volume(utc_day, venue_id, usd, swaps)    -- PK (utc_day, venue_id)
-day_meta(utc_day, partial)
-fills(id, venue_id, …, markouts_bps, curve_bps) -- upsert-by-id; rolling retention; curve_bps NULL until captured
-daily_gas(utc_day, venue_id, mon, txs)         -- QUOTE_UPDATE_BURN; additive, atomic with its cursor
-```
+### What today's database holds
 
-`markout_model_version` gates a markout-model migration: retained fills keep volume/tape data and their markouts are nulled — old-model and new-model bps never mix. `curve_model_version` does the same for `curve_bps`. Fills are retained 31 full UTC days (the leaderboard's widest window is 30d), pruned in small batches at boot and every 10 min; volume/gas/meta rows are kept forever.
+| Table | Contents | Span |
+| --- | --- | --- |
+| `fills` | Individual trades with markouts, markout curves, router and approximation flags | The last 31 days only: older trades are pruned (`FILLS_RETENTION_DAYS` = 31) |
+| `daily_volume` | USD and trade count per day and venue | Each venue's lifetime |
+| `daily_gas` | MON and transaction count per day and venue (sampled estimates) | Each venue's lifetime |
+| `day_meta` | Partial-day flags | Lifetime |
+| `meta` | Schema and model versions, cursors, applied history-repair markers, adapter state | Current |
 
-REST + WS contract (the frontend renders purely off these):
+Quote history isn't stored today: the last 60 s of frames and 6 minutes of spreads live in memory. There is nothing to migrate there.
 
-```
-GET /api/health                    liveness + quote pace (`realtime`, latest `quoteFrame`) + fill-tail lag — deploy health checks hit this.
-                                   `tail` = the fill tail's lag behind the head (block, lagBlocks, lagMs, held,
-                                   lastFillTs). `ok` stays true on a held tail: alert on `tail.held`, not on `ok`
-GET /api/venues                    the venue registry (VenueMeta[])
-GET /api/bootstrap?volume=1        lean page bootstrap (no quotes/fills/notes; optional volume)
-GET /api/markets                   legacy full snapshot (incl. venues + notes)
-GET /api/quotes                    latest complete shared quote matrix (503 if unavailable)
-GET /api/quotes/history?market=&size=   last ~60s of real ticks (chart seed)
-GET /api/quotes/stats?market=&size=     shared rolling five-minute spread summary
-GET /api/depth?market=             last completed depth curve (cache-only snapshot)
-GET /api/depth/stream?market=      demand-driven live depth curves (SSE, $100 → $1M)
-GET /api/volume?from=&to=          daily series (DailyVolume.byVenue)
-GET /api/fills?days=&limit=        recent fills (the tape)
-GET /api/leaderboard?days=1|7|30   legacy aggregate endpoint
-GET /api/leaderboard/publication?days=1|7|30   current immutable revision URL
-GET /api/analytics/:revision.json  cacheable aggregate, revision changes on correction
-GET /api/markout-curves?days=1|7|30  markout-curve cells (venue × flow × route × category)
-GET /api/gas                       QUOTE_UPDATE_BURN series (+ approx venue ids)
-WS  /stream                        v2 subscriptions: state, quotes, depth, fill, volume; legacy clients supported
-```
+### Steps
 
-The leaderboard aggregates server-side on purpose: shipping raw fills truncated the 7/30-day windows at any sane fetch cap. The browser gets small TAKER-signed group rows and derives the MAKER view as a pure sign flip.
+1. **Snapshot:** take a consistent copy of today's database at a known cursor (SQLite's online backup), from the Railway volume.
+2. **Transform** into the new schema:
+   - Trades keep their ids, markouts and curves, flagged as second-resolution.
+   - Daily tables are copied as they are; gas days are marked as estimates.
+   - Applied repair markers are mapped, so no repair runs twice.
+   - Adapter state is not copied: the venue modules re-discover it.
+3. **Verify** with the weekly-audit recount: every trade id and USD value in the 31-day window, and the daily totals for a sample of older days.
+4. **Catch up:** the service indexes from the snapshot's cursor to the present, so old and new data meet with no gap and no overlap. Trade ids are identical, so any overlap would deduplicate anyway.
+5. **Archive** the old database file, read-only, in object storage.
 
-### Stream frames
+### Retention from cutover
 
-The dashboard uses versioned subscriptions and application-level gzip. A socket negotiates `mpamm.v2.gzip` (or `mpamm.v2.json` when decompression is unavailable), then sends its desired topics. Quotes are filtered before serialization and compressed once per shared topic, independent of viewer count. This works even when a proxy does not negotiate WebSocket compression. Legacy clients still receive full matrices and may negotiate permessage-deflate.
+Every trade is kept. At about 45,000 trades a day, that is roughly 14 MB a day, or 5 GB a year, small next to the node's disks.
 
-A SharedWorker owns one connection per browser origin and shares the union of visible tabs' topics. A per-tab connection is the fallback. Hidden tabs remove their demand after 60 seconds; returning tabs resynchronize. Execution requests the selected quote market/size and a depth curve; Volume requests volume, Markouts requests fill events, and Leaderboard requests only state plus historical REST results. State is limited to one update per second; the Execution header follows the quote topic directly. Proposal replacements invalidate affected server history and reset browser quote samples. Venue metadata is sent on subscription, discovered coverage only on change, and maintainer notes and quote-pace telemetry stay on REST.
+### Optional: re-index older trades
 
-Each topic has a process epoch and monotonic sequence. Snapshot queues retain at most one pending replacement; fill events remain ordered, and slow sockets are disconnected so REST can repair missed data. Reconnects refresh the page snapshot and fill/history windows. A shared collector quotes every registered market and configured size, including baselines, independently of viewer count. Full quote frames expire after 60 seconds; compact numeric spread samples expire after six minutes. Expiry runs even during upstream outages with no viewers. These buffers are in memory only and reset on restart. Charts retain real observations, so startup and upstream gaps remain visible.
+Trades older than 31 days exist only as daily totals today. Their logs are still on chain, so they can be re-indexed, with USD from archived exchange prices. Their markouts, though, could only be approximated from 1-second exchange archives, so they would be flagged. Whether to do this is an open question.
 
-Rolling spread statistics are computed server-side over the latest five minutes of executable two-sided quotes, with one-second shared caching per selection. Visible Execution pages fetch the summary every five seconds and only download the last minute of chart history. Reorganizations invalidate affected observations and cached summaries. Collection has a fixed RPC cost with zero viewers; additional viewers share it, while selected-topic delivery bandwidth still scales with active viewers. Depth remains demand-driven.
+## Stream and REST
 
-Historical aggregation runs on a read-only SQLite worker with a consistent WAL snapshot across both percentile passes. Results retain their existing per-window TTL, gain immutable revision URLs, and can be served from the optional analytics edge cache. Corrected marks receive new revisions. See [v2 realtime delivery](v2-realtime.md) for the protocol, benchmarks, deployment and rollback controls.
+The service speaks today's v2 stream protocol (`mpamm.v2.gzip` / `mpamm.v2.json`), so the dashboard connects to it unchanged. Each topic's message is encoded and gzipped once and the same bytes go to every viewer. One Execution tab (state plus one quotes topic) costs 3.7 KB/s, recorded from the shadow run on 2026-11-29, against production's 3.9 KB/s over the same minute.
 
-## Operations & reliability
+### Considered, not adopted: a compact protocol
 
-- **RPC requirements**: `eth_call` + `getLogs` + `eth_getBlockByNumber` + `eth_getBlockReceipts` + `eth_getCode`. Historical logs, headers and receipts are needed, and so — in exactly one place — is historical **code state**: `GasTracker.creationBlock()` bisects `eth_getCode` from block 0 to date a quote-update destination's deployment. Nothing else needs it; every other block-pinned read pins the CURRENT head, for intra-poll consistency. Concretely: the volume backfill replays from each venue's deploy day, `blockAtOrAfter` binary-searches from block 0, and the gas tracker crawls receipts from `gas_from` and dates its destinations with `eth_getCode`. Public endpoints cap `getLogs` (~100 blocks) — fine for the live tail, slow for deep backfills; a high-limit archive RPC makes venue-lifetime scans practical. All chunking is adaptive.
-- **Workload-specific RPC pools** (`server/src/chain/rpc.ts`, `server/src/depth/`): **HOT** (`RPC_HTTP_URL` + `RPC_HTTP_BACKUP_URLS`) serves continuous block-triggered quotes and the fills tail, where distance to the tip matters most. Inside HOT, heads, per-adapter quotes and auxiliary traffic have separate transport lanes but share one breaker, so isolation cannot split a frame across different active providers. **DEPTH** (`RPC_DEPTH_URL` + `RPC_DEPTH_BACKUP_URLS`) lives in the depth child process and serves only demanded 25-point market curves; use a distinct endpoint so it cannot spend HOT's connection or rate-limit budget. Unset falls back to HOT for compatibility, with process isolation still intact. **ARCHIVE** (`RPC_ARCHIVE_URL` + `RPC_ARCHIVE_BACKUP_URLS`) serves volume backfill, markout onboarding, gas and `blockAtOrAfter`, where lag is irrelevant and retention is everything. The fills tail crosses over when it is behind: a window more than ~1000 blocks from the hot head (a restart or outage gap) is read from ARCHIVE once its head covers the window, and falls back to HOT for anything ARCHIVE cannot serve, so a hot node that came back without the blocks it missed no longer holds the shared cursor. It must meet the full requirement list above, historical `eth_getCode` included; the public endpoint does not, so ARCHIVE ships with no default backup. Leave `RPC_ARCHIVE_URL` unset and the archive client is the hot client.
-- They are separate pools rather than one ordered list because **failover cannot bridge them**: a pruned block answers with a JSON-RPC error, and the classifier deliberately never switches on those, so a pruning primary with an archive backup would stall every deep cursor forever while the endpoint that could serve it sat idle. A half-configured archive (backups, no primary) is rejected at boot for the same reason — it would look configured while doing nothing.
-- **RPC failover** (`server/src/chain/failover.ts`): each pool rides its own breaker in front of its ordered endpoint list. Three consecutive **endpoint-level** failures (network/timeout, 401/403/408 or 5xx) switch endpoints — JSON-RPC errors, 413 range caps and 429 throttles never do — and a 60s probe snaps back to the primary after two healthy checks. Hot reads are block-pinned and tails run at head−5, so quotes/fills/gap-fill can continue on a backup. Deep reads have a stricter contract: every result is accepted only if the archive pool stayed primary and healthy across the entire await. A transparent failover therefore discards even a successful backup result and holds the cursor, preventing mixed-provider or pruning-backup reads from becoming permanent history. The TopBar's amber/red `RPC` chip reflects the **hot** pool only; archive health is exposed as `state.rpcArchive` and both pools record every transition in `state.notes`, naming the pool (labels only — URLs embed keys).
-- **Fail-loud registry**: duplicate/invalid venue ids throw at startup; fills/quotes for undeclared venue ids are dropped with a public note, never silently stored.
-- **A tail window that is not at the tip is decoded as of its own blocks** (`tailWindowIsDeep` in `server/src/datasource/live.ts`). More than ~1000 blocks behind the head it is read from the ARCHIVE pool (HOT as the fallback), and it is priced from the chain's own last stable-quoted print of each asset (`server/src/fill-time-prices.ts`) rather than the live reference: `ctx.pricer.usdForToken` is what values a crypto-quoted fill, and the live price belongs to the tip. Fills it lands on closed days owe the markout remark a cursor rewind (`oweTailRemark` / `payTailRemark`), committed with the fills, because the sweep may already be past those days. A gap of days therefore comes back with fill-time USD and with markouts, and needs no reset. `GET /api/health` `tail` and the header chip report how far behind the tail is while it does.
-- **Boot sanity**: live mode fail-fasts on chain id 143 + Multicall3 presence rather than half-starting — but a dead primary with a healthy backup boots degraded instead of failing; wrong-chain backups are dropped loudly, a wrong-chain primary stays fatal. The ARCHIVE pool is verified too, with a deliberate split: an **unreachable** archive is NOT fatal — deep crawls are background work whose cursors hold on failure, so it costs history that resumes later, while refusing to boot would also take down live quoting, which needs no history at all. A **wrong-chain** archive primary IS fatal, because it answers successfully: the breaker can never fail away from it (only transport errors switch endpoints) and the deep crawls would persist another chain's logs as ours. Wrong history cannot be unmixed; missing history heals.
-- **Self-healing discovery**: every adapter's `discover()` re-runs periodically (default 10 min) and must merge, never replace, its cache.
-- **Developer notes**: `state.notes` (on `/api/markets`, and the same lines on stdout — deliberately NOT on the WS stream, see *Stream frames*) carries every degradation and lifecycle event — starving reference feeds, deferred archives, skipped RPC holes, held cursors. Each entry is `{ ts, level, code, venue?, msg }` (`@shared`: `StateNote`), so a consumer filters on `level` or a `code` prefix instead of parsing prose. Messages are sanitized (URLs stripped) so a private RPC key can never leak. The served window is capped, charging overflow to the noisiest subsystem so one chatty crawl cannot evict the note that explains an incident. This is a maintainer/contributor channel: the dashboard does not render it.
+Decided 2026-11-30: keep today's protocol. The service already streams at or under production's rate, and a compact protocol would need a new stream client and an adapter in the web app. It stays an option for after the switch-over, if egress from the host calls for it. The benchmark behind it, recorded 2026-11-26: 180 s of a heavier session (two quote markets at $1,000, MON/USDC depth, trades, volume and state; 12 messages a second), re-encoded each way. The figures include about 28 bytes per message of WebSocket and TLS framing.
 
-## Where addresses & ABIs live
+| Encoding | KB/s per viewer | vs today |
+| --- | --- | --- |
+| Today: JSON, gzip on messages of 512 B or more | 9.6 | — |
+| MessagePack | 16.3 | +70% |
+| MessagePack + gzip | 9.6 | ±0% |
+| MessagePack with shared key records | 8.9 | −7% |
+| Compact schema, JSON | 9.0 | −6% |
+| Compact schema + gzip | 5.5 | −43% |
+| **Compact schema + preset-dictionary deflate, once per topic** | **3.5** | **−64%** |
+| Compact schema + deflate kept per viewer connection | 1.7 | −82% |
 
-Contract addresses and event signatures are **in code, next to their use** — not duplicated here where they'd drift: token/pair registries and Clober core addresses in [`shared/src/index.ts`](../shared/src/index.ts), Clober ABIs in [`server/src/chain/abis.ts`](../server/src/chain/abis.ts), and each venue's contracts at the top of its adapter in [`server/src/venues/`](../server/src/venues/). Everything is verified on-chain before shipping.
+- Browser decoding costs under 0.15 ms of CPU per second for every option, so client cost doesn't decide anything.
+- Per-viewer deflate is the smallest, but it compresses once per viewer instead of once per topic (about 0.3 ms of CPU per second and up to \~256 KB of memory per viewer), and it breaks "encode once, send the same bytes to everyone".
+- The compact schema: the session id once at hello; market and size implied by the topic; per-row timestamps as offsets; quote rows as fixed-order arrays keyed by venue; depth points as `[notional, bid bps, ask bps]`; display precision (0.01 bp, 7 significant digits).
+- The dictionary: the latest message of each topic type, up to 32 KB, identified by its hash, fetched once and cached by the client, rebuilt with each release; messages under 256 bytes and trades uncompressed; a JavaScript inflate library in the browser, because `DecompressionStream` can't take a dictionary.
+- One message per venue saves no bytes (about 2.4 venues change per block, and compression removes the repetition), and the stream stays one shared frame per block (decided 2026-11-29).
+
+### Topics
+
+| Topic | Messages | When |
+| --- | --- | --- |
+| quotes (market, size, baseline) | Every venue's rows for one block, with block, block id and proposal time | When every venue has answered, or at the deadline |
+| fill | A final trade, or a resync when stored trades changed | At Finalized; once per repair |
+| depth | A market's depth curves | As today |
+| volume | Today's totals, or a resync when closed days changed | On change; once per repair |
+| state | Head, connection state; the venue registry on the first one only | At most once a second |
+
+### Delivery rules
+
+- Subscriptions work as today: a full replacement set, validated against the registry, at most 128 topics. Each topic carries a sequence number, and an epoch change or a gap in trades triggers a REST resync.
+- Each quote topic keeps a merged snapshot (every venue's latest rows), sent on subscribe.
+- If a viewer is slow, a newer quote frame replaces a queued one for the same topic, trades keep their order, and a viewer too far behind is cut and reconnects.
+- The subprotocols are today's (`mpamm.v2.gzip`, `mpamm.v2.json`), so today's web app connects to either backend.
+- No maintainer telemetry goes on the stream; it stays on the health endpoint. An automated test locks the per-viewer byte rate for a recorded session.
+
+### REST
+
+- REST runs on the host and is compressed by the service.
+- The latest quotes come back per venue, with block and age.
+- History (volume, gas, trades, leaderboards, markout curves) is read from SQLite. Immutable artifacts are cacheable at any CDN.
+
+Whether to add edge relays near viewers is still open. If they are added, they pass the same bytes through, because compression already happened once per topic.
+
+## Frontend
+
+Today's React UI stays, on today's stream protocol and REST routes, which the service serves unchanged; a redesign follows as its own track. The web app gains only the render rules below and the timing overlay.
+
+### Render rules
+
+- **Late venues:** a venue whose rows are older than the newest quoted block is greyed and labelled "−N blocks". After 3 blocks it is hidden until it quotes again.
+- **Comparisons:** best price, the spread chart, rankings and the CEX columns use only rows from the newest block.
+- **Trades** appear when their block is final, and totals (volume, gas, trade counts) move only then. A number on screen never goes down.
+- **Header:** the block number ticks with each quote frame, with a dot for its commit state. If no new frame arrives for 1 s, a banner says the feed is stalled and how long ago the last block came.
+- **Quote history charts:** one point per block, keyed by block id. A point from an abandoned proposal is replaced when its height finalizes with another block.
+
+### Instrumentation
+
+The developer timing mode (`?timing=1`) is extended to the rebuild's frames: for each quote it records proposal time, receive time, draw time and the next paint, and shows p50 / p90 of proposal → paint in an overlay. Nothing is collected from visitors.
+
+## Latency budget and observability
+
+The budget takes a quote from about 530 ms to a target of 200 ms at p50. Most of the saving comes from removing two network hops: hosted RPC to Railway, and polling for new blocks. Every hop has its own measurement, so a miss can be pinned on one hop.
+
+| Hop | Today (measured 2026-11-24) | Target | Measured by |
+| --- | --- | --- | --- |
+| Proposal reaches our node | Not visible (hosted RPC) | Unknown; measured in phase 1 | `BLOCK_START` record time minus `proposal_epoch_nanos` (the proposer's clock, so offsets need checking) |
+| Block executes | Not visible | Unknown; the docs give no figure | `BLOCK_START` to `BLOCK_END` record times |
+| Pipeline sees the block | \~120–145 ms after Proposed (HTTP poll every 75 ms) | ≤ 1 ms after `BLOCK_END` | In-process timestamps |
+| Quote a venue | Head → full frame 224 ms p50, 291 ms p90; the fastest adapters take \~50 ms | ≤ 30 ms p50, ≤ 60 ms p90 per venue | Per-venue timings on the health endpoint |
+| Encode and send | — | ≤ 2 ms | Service timestamps |
+| Host → viewer | \~158 ms from Virginia to a distant laptop | Network distance (edge relays are open) | `?timing=1` |
+| Browser receive → paint | 10 ms p50, 18 ms p90 | ≤ 20 ms p90 | `?timing=1` |
+| **Proposed → pixel (quote)** | **\~530 ms mean** | **p50 ≤ 200 ms, p90 ≤ 300 ms near the host** | End to end in `?timing=1` |
+| **Proposed → trade on screen** | **1.8–2.1 s** | **Finalized (\~0.55–0.6 s) + ≤ 50 ms** | Trade proposal time vs browser receive |
+
+### What the service reports
+
+- The health endpoint gains:
+  - the reader: ring lag in events, last `BLOCK_START` time, gaps in the last 24 h,
+  - the node: our head against the hosted pool's head,
+  - p50 / p90 / p99 over 60 s for every hop above, and each venue's quote time.
+- Developer notes keep today's model: one line per event (`reader.gap`, `node.behind`, `node.recovered`, `finalize.stalled`, venue outages), never on the stream.
+- Alerts:
+  - Node head more than 10 blocks behind the hosted head for 30 s.
+  - Ring lag above half the ring.
+  - No final block committed for 3 s.
+  - The existing venue-outage rules.
+- Nothing is collected from visitors. There are no real-user or synthetic probes for now.
+
+### Tests that guard the budget
+
+- Fixture tests replay recorded ring snapshots. The SDK supports running on snapshot files, so tests need no node and no network.
+- An end-to-end replay benchmark feeds a recorded snapshot through the whole service and asserts per-hop p90 and bytes per viewer.
+
+## Correctness requirements
+
+The rebuild doesn't inherit today's code, but it must keep today's guarantees. These are the requirements behind the rules in `AGENTS.md` and `docs/legacy/spec.md`, stated without reference to how today's system meets them. Any design that meets all of them is acceptable, and today's system is the reference the rollout gates compare against.
+
+| Requirement | Why | How the rebuild meets it |
+| --- | --- | --- |
+| Every counted trade is on chain, and every on-chain trade of a tracked market is counted exactly once. | The weekly audits recount the chain and expect an exact match. | Deterministic trade ids (venue, transaction hash, block-level log index) on every path, ring or RPC. Phase 2 proves parity. |
+| Nothing speculative is ever counted or shown as a trade. | A proposal that loses would leave phantom volume. | Trades are decoded only at Finalized, in block order. |
+| A failure never silently undercounts. | An unread source looks exactly like a quiet market. | Any source or decode error holds the cursor; a single malformed log is skipped and noted. |
+| Data and its cursor are stored together, atomically. | Restarts and crashes must resume exactly where they stopped. | One SQLite transaction per final block. |
+| USD is priced as of the trade's block. | Late decodes priced at "now" were 10–25% wrong (the 2026-11-12 gap, the BTR backfill). | Live prices at the tip; prices as of the block for anything decoded late; archived exchange prices for replays. |
+| Comparisons are in each pair's own terms. | A USDC price can't be compared with a raw USDT exchange price. | A pair-terms reference, captured once per quote job. |
+| A quote row describes one block, and rows from different blocks are never ranked together. | Same-block comparison is what the Execution tab is for. | Every row carries its block and block id; late rows are excluded from comparisons. |
+| Only registered markets are emitted. | An unregistered market has no reference and no meaning on the dashboard. | A registry check in decode and quote. |
+| Venue knowledge lives only in venue modules. | Adding or fixing a venue touches one module. | The watch set, decode and quote all come from the venue module; the reader and core name no venue. |
+| Discovery only ever adds. | A failed read must not remove a market that exists. | Merged discovery and a merged watch set. |
+| A transaction's gas cost is its gas limit × the price it paid. | Monad charges the gas limit. | Exact per-transaction costing, priced by transaction type. |
+| History repairs are explicit, dated and applied once. | A decode fix must correct the past without a manual step. | Revisions kept as data, mapped from today's markers at migration. |
+| Bytes per viewer have a budget, and maintainer telemetry never reaches viewers. | The stream is the largest running cost. | The byte budget is locked by a test; telemetry stays on the health endpoint. |
+| Reads of old data go only to nodes that can serve them, and a partial answer never moves a cursor. | The 2026-11-12 outage held the trades tail for 4 days on the wrong pool. | Deep reads use the archive pool behind an availability gate; the local node covers the tip and recent gaps. |
+
+## Failure modes and fallbacks
+
+Every failure falls back to a slower path, never to wrong numbers. The worst case is today's latency, either from the host's hosted-RPC fallback mode or from the Railway standby.
+
+| Failure | Detected by | What viewers see | Recovery |
+| --- | --- | --- | --- |
+| Node stops or falls behind | The reader goes quiet, or our head trails the hosted head by more than 10 blocks for 30 s | Quotes keep flowing, a few hundred ms slower | Fallback mode: heads from the hosted pool's `monadNewHeads`, quotes over hosted RPC, trades from finalized range reads. After a node reset, the skipped range is backfilled from the archive pool. |
+| Ring gap (reader too slow) | Sequence gap or expired payload | Trades for those blocks arrive late; nothing is miscounted | The service fetches the blocks from local RPC before committing them. |
+| Service crashes | systemd | Stall banner for a few seconds | Restart; resume from the last committed final block, rewinding in the ring or reading RPC. |
+| Schema hash mismatch after a node upgrade | The reader refuses the ring | Same as "node stops" | Fallback mode until the matching service build ships. Node and service always upgrade together. |
+| Proposal abandoned | Another block id finalizes at its height | Its quote points are replaced | None needed: its trades were never shown. |
+| A venue is slow or failing | Per-venue deadline (150 ms); venue-outage notes | That venue's row is greyed for up to 3 blocks, then hidden; others unaffected | Today's outage and recovery notes. |
+| Exchange feed down | Reference starvation note | The affected pairs are hidden, as today | Unchanged. |
+| Hosted RPC providers down | Pool health | Nothing at the tip | History backfill and repairs beyond the node's history pause until they return. |
+| Disk or SQLite error | Write fails | Totals stop moving; live quotes continue | The cursor holds (atomic commits); commits resume after repair. |
+| Host lost | Uptime check | Today's system on Railway serves at today's latency | Point DNS at the standby. Restore the database on a new host from the Railway replica or the write-ahead-log copy, then catch up from its cursor. |
+
+## Rollout
+
+The port runs in phases beside today's system, and each phase ends only when its gate is measured. Viewers keep today's system until phase 4, so a failed phase costs time, not data. Phase 2 (highlighted) is the hinge: it proves the Rust venue modules count exactly what today's adapters count.
+
+![Rollout: six phases and five gates](assets/rebuild-rollout.png)
+
+- **Phase 1** sets up the host and proves the event feed: no unrepaired gaps, and measured delays.
+- **Phase 2** ports discovery and decoding for every venue, plus pricing, attribution, markouts and exact gas, writing a shadow database. Parity is checked with the weekly-audit recount.
+- **Phase 3** ports every venue's quoting and compares rows with today's at the same blocks. The heavy calls are split under 8.1M gas here.
+- **Phase 4** is the switch:
+  - today's database is copied and verified,
+  - the service's stream and REST go live and today's UI moves onto them,
+  - DNS points at the host,
+  - Railway keeps the page files, the replica and today's system as the standby.
+- **Phases 5 and 6** are optional: edge relays if distance matters, and the in-process EVM for venues still too slow.
+- **Rollback:** before phase 4 it costs nothing. After it, DNS points back at the standby, and the copied database stays valid.
+
+## Open questions and risks
+
+Five decisions remain, and none blocks phase 1 except hosting. The biggest risk is the size of the Rust port; phase gates contain it by proving each venue against today's system.
+
+### Decisions still open
+
+- [ ] **Hosting:** which bare-metal provider and region, and what monthly budget? One host or two? Does the Railway standby stay after the port?
+- [ ] **Edge relays:** add relays near viewers at all, and if so, Cloudflare (moving DNS from Namecheap) or a few small VMs?
+- [ ] **Gas before cutover:** keep the sampled estimates for past days, or recount a window (for example the last 30 days) exactly from archive RPC?
+- [ ] **Older trades:** re-index trades older than 31 days from chain, with approximate, flagged markouts?
+- [ ] **Quote history:** store a per-block quote series in SQLite, so charts and replays reach beyond the in-memory minutes?
+
+### Unknowns phase 1 measures
+
+- How long a proposal takes to reach our node over secondary RaptorCast, per candidate region, and whether a validator operator will list us as prioritized.
+- Block execution time on mainnet, from `BLOCK_START` to `BLOCK_END`.
+- Ring size against huge-page memory, with the node and the service sharing 32 GB+.
+- Local `eth_call` time per venue, and whether our node accepts `eth_call` pinned to a Proposed block's hash, as hosted providers do today.
+- How many cores the service needs beside the node.
+
+### Risks
+
+| Risk | Why it matters | Mitigation |
+| --- | --- | --- |
+| The port is large | About 19,600 lines of backend and 18,300 lines of tests; no latency gain until the quote phase | Port in phases behind gates; today's system serves throughout |
+| Money-math regressions | Every venue's decode and quote math is re-implemented | Fixture parity, 7-day shadow parity on trades and USD, same-block quote parity |
+| Venue authors need Rust | Outside contributors (such as Hanji's engineer) wrote TypeScript adapters | A template module, a rewritten `docs/legacy/adapters.md`, and the `verify-venue` command |
+| Running a node is new work | Frequent releases (v0.16.0 to v0.16.7), resets, disk wear, on-call | Fallback mode, the Railway standby, and a written runbook before cutover |
+| One host is a single point of failure | Losing it means today's latency, served by the standby | The standby and the database replica; a second host later |
+| Schema coupling | Every node upgrade needs a matching service build | Pin versions; upgrade together in fallback mode |
+| Ring recovery relies on RPC | The docs say other recovery methods are "still in development" | Gap repair from local RPC, then the hosted archive |
+| CPU contention | The node must keep pace; the service shares the host | Separate core sets per cgroup; load-tested in phase 1 |
+| Two systems during the port | Today's system and the host both run, and both cost | Time-box phases; retire the standby once the host has proven itself |
+
+## Sources
+
+Monad docs, read 2026-11-24 to 2026-11-26:
+
+- [Execution Events](https://docs.monad.xyz/execution-events/index.md), [overview](https://docs.monad.xyz/execution-events/overview.md), [event rings in detail](https://docs.monad.xyz/execution-events/event-ring.md), [advanced topics](https://docs.monad.xyz/execution-events/advanced.md) (publication timing, ordering, sequence numbers), [snapshot data](https://docs.monad.xyz/execution-events/getting-started/snapshot.md)
+- [Consensus events](https://docs.monad.xyz/execution-events/consensus-events.md) and the [Rust API](https://docs.monad.xyz/execution-events/rust-api.md)
+- [`exec_event_ctypes.h`](https://github.com/category-labs/monad/blob/main/category/execution/ethereum/event/exec_event_ctypes.h) and [`eth_ctypes.h`](https://github.com/category-labs/monad/blob/main/category/execution/ethereum/core/eth_ctypes.h): event types and payload layouts
+- [Speculative real-time data](https://docs.monad.xyz/monad-arch/realtime-data/spec-realtime.md) and [real-time data sources](https://docs.monad.xyz/monad-arch/realtime-data/data-sources.md)
+- [Block states](https://docs.monad.xyz/monad-arch/consensus/block-states.md), [MonadBFT](https://docs.monad.xyz/monad-arch/consensus/monad-bft.md), [asynchronous execution](https://docs.monad.xyz/monad-arch/consensus/asynchronous-execution.md)
+- [JSON-RPC overview](https://docs.monad.xyz/reference/json-rpc/overview.md): block tags, `eth_call` pools and gas caps, `monadNewHeads` / `monadLogs`
+- [Best practices](https://docs.monad.xyz/developer-essentials/best-practices.md), [differences from Ethereum](https://docs.monad.xyz/developer-essentials/differences.md), [historical data](https://docs.monad.xyz/developer-essentials/historical-data.md), [network information](https://docs.monad.xyz/developer-essentials/network-information/index.md)
+- [Hardware requirements](https://docs.monad.xyz/node-ops/hardware-requirements.md), [full-node installation](https://docs.monad.xyz/node-ops/full-node-installation.md), [how full nodes receive blocks](https://docs.monad.xyz/node-ops/full-node-block-delivery.md), [Execution Events and WebSocket setup](https://docs.monad.xyz/node-ops/events-and-websockets.md), [recovering a node](https://docs.monad.xyz/node-ops/node-recovery/index.md)
+- [Release notes](https://docs.monad.xyz/developer-essentials/changelog/releases.md): MIP-12 (400 → 300 ms blocks), subscriptions moved to Proposed in v0.14.0
+
+This repo (main at `977b507`):
+
+- `AGENTS.md`, `docs/legacy/spec.md`, `docs/legacy/architecture.md`, `docs/legacy/adapters.md`, `docs/legacy/v2-realtime.md`
+- `server/src/venues/adapter.ts` (today's adapter interface), `server/src/db.ts` (today's tables and `FILLS_RETENTION_DAYS`), `server/src/gas.ts` (today's sampled gas)
+- `server/src/datasource/live.ts`, `server/src/quote-runner.ts`, `server/src/chain/`: today's quote loop, fills tail and RPC pools
+- `server/src/stream-v2.ts`, `shared/src/stream.ts`, `web/src/lib/frame-timing.ts`: today's stream and browser timing
+
+Measurements: latency on 2026-11-24 (prod health samples, the public stream, `?timing=1`, a `monadNewHeads` probe); quote-call gas via `eth_estimateGas` on the public RPC; stream encodings on 180 s of live traffic recorded 2026-11-26.
+
+Related: [mpamm.wtf latency & v2](https://claude.ai/artifact/GaN6dyJDC3Lo5Szmzf9njk) (measurements and today's issue tracker) and [mpamm.wtf 2.0 (#100)](https://github.com/haythemsellami/mpamm.wtf/issues/100).

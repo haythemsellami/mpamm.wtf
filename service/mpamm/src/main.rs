@@ -1,11 +1,11 @@
-//! The mpamm.wtf service (docs/rebuild-spec.md → Architecture): one process
+//! The mpamm.wtf service (docs/architecture.md → Architecture): one process
 //! beside its Monad node. The ring reader owns a pinned core and never waits
 //! on anything; the trade pipeline and the API run on the async runtime; one
 //! thread writes SQLite.
 //!
 //! Built so far: the reader, the commit pipeline and the store, with a local
 //! health endpoint. Venue modules, pricing, quotes and the stream join as
-//! their milestones land (docs/rebuild-plan.md).
+//! their milestones land (docs/history/rebuild-plan.md).
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 mod fallback;

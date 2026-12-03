@@ -1,5 +1,7 @@
 # Writing a venue adapter
 
+> **Legacy.** This describes the TypeScript service (`server/`), which serves `mpamm.wtf` until the switch-over and then stays the Railway standby until it is retired. The current design is [architecture.md](../architecture.md); venues are in [venues.md](../venues.md).
+
 The dashboard is **venue-agnostic**. Every venue — an on-chain AMM, a CLOB, a market-making vault — is a self-contained *adapter*. The indexer, database, API and frontend never mention a venue by name: they read everything (display name, color, per-day volume, fills, quotes, quote-update gas) from your adapter. **Adding a venue is one new file + one line in `registry.ts`. No core edits.**
 
 Your data can be **fully on-chain**, from a **subgraph**, or a mix — the contract is only about the *shapes you return*, not where you get them.
@@ -89,7 +91,7 @@ DB_PATH=./data/scratch.db npm run dev
 - `DATA_SOURCE=sim npm run dev` runs the offline simulator — your venue appears automatically (the sim is registry-driven). Good for UI wiring; **useless for decode correctness** — verify against the real chain.
 - Watch `state.notes` on `/api/markets` (the same lines go to the service log): adapter errors, discovery failures and degradations surface there. Raise your own with `ctx.note(code, msg)`, picking the code that matches the event (`venue.discovery`, `venue.market.unlisted`, `venue.quote.unavailable`, `venue.upgraded`, `venue.quarantined`, ...). The code decides the note's level and is what a consumer filters on, so it belongs at the call site rather than in the wording. An adapter can only append, never retract, so a degradation that heals must be **announced** (`venue.quote.recovered` after `venue.quote.unavailable`) — otherwise the warning stands until the window rolls it off.
 
-**A venue that goes dark must say why.** Returning `[]` from `quote()` is how a venue leaves the grid, and on its own it is indistinguishable from an adapter you have broken — a renamed function, a drifted ABI after a proxy upgrade. The core notices the silence on its own (`checkQuoteOutage` in [`live.ts`](../server/src/datasource/live.ts): no rows for 20 consecutive cycles ⇒ `venue.quote.unavailable`), so you cannot leave a venue unexplained by forgetting. What the core cannot know is the **reason** — `allowFailure` multicalls swallow the per-leg revert that carries it. Dig it out with [`quote-health.ts`](../server/src/venues/quote-health.ts):
+**A venue that goes dark must say why.** Returning `[]` from `quote()` is how a venue leaves the grid, and on its own it is indistinguishable from an adapter you have broken — a renamed function, a drifted ABI after a proxy upgrade. The core notices the silence on its own (`checkQuoteOutage` in [`live.ts`](../../server/src/datasource/live.ts): no rows for 20 consecutive cycles ⇒ `venue.quote.unavailable`), so you cannot leave a venue unexplained by forgetting. What the core cannot know is the **reason** — `allowFailure` multicalls swallow the per-leg revert that carries it. Dig it out with [`quote-health.ts`](../../server/src/venues/quote-health.ts):
 
 ```ts
 const reportOutage = createQuoteOutageReporter(MY_VENUE.name);   // in the factory closure
@@ -100,7 +102,7 @@ if (reportOutage(ctx, res)) return [];                            // notes: all 
 
 The core stands down once your note is on the record, so the venue is explained exactly once. Recovery is **announced**, never retracted — an adapter can only append, so a heal that said nothing would leave the warning standing until the served window rolled it off.
 
-If your venue can go dark **without** a revert — a book that answers every leg but is too thin or too far from mid to fill any size — no leg failed, so the reporter stays quiet. Hand the adapter's own verdict to `createQuoteOutageLatch` instead (Clober does: `cloberOutage` in [`clober.ts`](../server/src/venues/clober.ts)). If you latch a transition yourself, raise it with `ctx.note(code, msg, { repeatable: true })`: `ctx.note` otherwise drops a verbatim repeat of any note still in the window, which swallows the same outage coming back after a recovery, and the core then lists the venue as MISSING.
+If your venue can go dark **without** a revert — a book that answers every leg but is too thin or too far from mid to fill any size — no leg failed, so the reporter stays quiet. Hand the adapter's own verdict to `createQuoteOutageLatch` instead (Clober does: `cloberOutage` in [`clober.ts`](../../server/src/venues/clober.ts)). If you latch a transition yourself, raise it with `ctx.note(code, msg, { repeatable: true })`: `ctx.note` otherwise drops a verbatim repeat of any note still in the window, which swallows the same outage coming back after a recovery, and the core then lists the venue as MISSING.
 
 ## Verifying your adapter (what review checks)
 
@@ -124,7 +126,7 @@ Fixture-based decode tests run in CI (`npm -w server run test`, vitest). Record 
 
 ## PR checklist
 
-(The PR template pre-fills this — [.github/PULL_REQUEST_TEMPLATE.md](../.github/PULL_REQUEST_TEMPLATE.md).)
+(The PR template pre-fills this — [.github/PULL_REQUEST_TEMPLATE.md](../../.github/PULL_REQUEST_TEMPLATE.md).)
 
 - [ ] One adapter file + one `registry.ts` line (+ `@shared` pair/token entries if you add markets); no core edits.
 - [ ] `venues()` meta: unique kebab-case `id`, both theme colors, `sinceUtc` = real first-activity day, `backfillFromUtc` set.

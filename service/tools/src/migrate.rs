@@ -1,5 +1,5 @@
 //! `mpamm-tools migrate`: today's database into the new schema, losing
-//! nothing (docs/rebuild-spec.md → Data migration and history).
+//! nothing (docs/architecture.md → Data migration and history).
 //!
 //! - fills → trades: ids, markouts and curves kept; times stay the second
 //!   they were stamped with (`migrated`); the day bucket is the fill's day.

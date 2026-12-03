@@ -1,8 +1,9 @@
-# Runbooks: the Rust service on its node host
+# Runbooks
 
-Operations for the rebuild ([rebuild-spec.md](rebuild-spec.md), plan M14). Today's
-production on Railway keeps [deploy.md](deploy.md) until the switch-over, and stays the
-standby after it. Steps marked *(not yet run)* have not been exercised on the host.
+Operations for the service on its node host ([architecture.md](architecture.md)). Until
+`mpamm.wtf` moves to the host, the TypeScript service on Railway serves it
+([deploy.md](deploy.md)); after, it stays the standby. Steps marked *(not yet run)* have
+not been exercised on the host.
 
 ## Where things are
 

@@ -1,4 +1,4 @@
-//! Markouts (docs/rebuild-spec.md → Markouts): each trade is marked against
+//! Markouts (docs/architecture.md → Markouts): each trade is marked against
 //! its pair's reference mid at each horizon (0, 5, 10, 30, 60 s) and, once,
 //! along its curve (−5 s … +15 s). TAKER-signed bps:
 //! side × (mid / execPx − 1) × 10⁴.

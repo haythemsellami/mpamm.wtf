@@ -1,4 +1,4 @@
-//! Phase 1 of the rebuild (docs/rebuild-spec.md → Rollout): follow the node's
+//! Phase 1 of the rebuild (docs/architecture.md → Rollout): follow the node's
 //! execution-event ring and record, per block height, what the phase gate
 //! needs: how long a proposal took to reach this node, how long it took to
 //! execute, when it was voted / finalized / verified, whether a proposal lost,

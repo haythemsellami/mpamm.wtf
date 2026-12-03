@@ -1,5 +1,5 @@
 //! Replication: the database's write-ahead log copied off the host,
-//! continuously, by Litestream (docs/rebuild-spec.md → Object storage), run
+//! continuously, by Litestream (docs/architecture.md → Object storage), run
 //! as the service's child so that one unit stays the one thing to operate.
 //!
 //! Fail-open on purpose: a missing bucket, a bad key or a crashed copier

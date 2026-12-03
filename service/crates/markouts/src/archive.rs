@@ -1,4 +1,4 @@
-//! Markouts after the fact (docs/rebuild-plan.md → M7): the marks the live
+//! Markouts after the fact (docs/history/rebuild-plan.md → M7): the marks the live
 //! history couldn't give, from the exchanges' archives once they publish
 //! them. The port of today's remark sweep (server/src/datasource/live.ts →
 //! `remarkVenue`, against `history/cex.ts`).

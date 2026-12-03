@@ -1,4 +1,4 @@
-//! The quote engine (docs/rebuild-spec.md → Quote engine): when a proposed
+//! The quote engine (docs/architecture.md → Quote engine): when a proposed
 //! block finishes executing, every venue quotes it, with every read pinned
 //! to that block's hash, against a reference frozen at the job's start. Each
 //! venue is published the moment it finishes; a venue gets a deadline per

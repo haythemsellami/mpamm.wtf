@@ -1,6 +1,6 @@
 # Litestream, run by the mpamm service as its child (service/mpamm/src/replication.rs):
 # the database's write-ahead log copied off the host continuously
-# (docs/rebuild-spec.md → Object storage). Installed as /var/lib/mpamm/litestream.yml
+# (docs/architecture.md → Object storage). Installed as /var/lib/mpamm/litestream.yml
 # by service/scripts/deploy.sh, with the pinned binary from scripts/fetch-litestream.sh.
 #
 # No secrets here. The service passes MPAMM_DB (its own database) and

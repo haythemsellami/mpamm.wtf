@@ -11,7 +11,7 @@ import { computeMarkoutCurves, type CurveRow } from '../markout-curves.js';
 /**
  * A DataSource produces the entire dashboard data model and streams updates.
  * LiveDataSource builds it from Monad RPC + Bybit; SimDataSource simulates it.
- * The server and frontend are identical across both (single-service — docs/architecture.md: system shape).
+ * The server and frontend are identical across both (single-service — docs/legacy/architecture.md: system shape).
  */
 export interface DataSource {
   readonly mode: DataSourceMode;

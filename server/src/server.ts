@@ -113,7 +113,7 @@ export function trySseWrite(response: SseWriter, chunk: string): boolean {
 }
 
 /**
- * Thin transport over a DataSource (docs/architecture.md: API + system shape): REST snapshots + a WS
+ * Thin transport over a DataSource (docs/legacy/architecture.md: API + system shape): REST snapshots + a WS
  * stream. The frontend renders purely off these and never touches the chain,
  * subgraph, or CEX feeds directly.
  */

@@ -1,9 +1,10 @@
-# Venue modules (Rust rebuild)
+# Venue modules
 
-How to add or change a venue in the Rust service (`service/`). Today's TypeScript
-adapters keep [adapters.md](adapters.md) until the switch-over; this is the same job
-in the rebuild, and most rules carry over unchanged. The design is in
-[rebuild-spec.md](rebuild-spec.md); the order of work in [rebuild-plan.md](rebuild-plan.md).
+How to add or change a venue in the service (`service/`). Most rules carry over from the
+TypeScript adapters it replaced ([legacy/adapters.md](legacy/adapters.md)), which stay in
+`server/` while that service is the standby. The design is in
+[architecture.md](architecture.md); how the ports were proven, in
+[history/rebuild-plan.md](history/rebuild-plan.md).
 
 ## The shape
 
@@ -115,5 +116,6 @@ hold only those, which is what keeps a replay of a busy keeper venue fast.
   its raw log.
 - `cargo test --workspace`, and fmt and clippy through `service/scripts/cargo-linux.sh`
   (`fmt --all`, `clippy --workspace --all-targets -- -D warnings`).
-- On the node host the shadow run's `mpamm-tools parity` must stay identical for the
-  venue against production.
+- While the TypeScript service still serves production, `mpamm-tools parity` on the node
+  host (the parity loop, docs/runbooks.md → *Parity while both run*) must stay identical
+  for the venue against it.

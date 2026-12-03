@@ -1,4 +1,4 @@
-//! The exchanges' historical archives (docs/rebuild-plan.md → M7), ported
+//! The exchanges' historical archives (docs/history/rebuild-plan.md → M7), ported
 //! from server/src/history/cex.ts: what prices a trade the live history can't
 //! (its markouts when it was decoded after the fact, a closed day replayed by
 //! a history scan).

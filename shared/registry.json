@@ -1,5 +1,5 @@
 {
-  "$comment": "The market registry: tokens, base assets and tracked pairs. Read by shared/src/index.ts (server and web) and by the Rust service (service/crates/registry). One entry per line; see docs/architecture.md for the pair-terms reference.",
+  "$comment": "The market registry: tokens, base assets and tracked pairs. Read by shared/src/index.ts (server and web) and by the Rust service (service/crates/registry). One entry per line; see docs/legacy/architecture.md for the pair-terms reference.",
   "chainId": 143,
   "nativeMon": "0x0000000000000000000000000000000000000000",
   "wmon": "0x3bd359c1119da7da1d913d1c4d2b7c461115433a",

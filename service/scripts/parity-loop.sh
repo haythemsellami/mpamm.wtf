@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Parity while the service runs beside today's production (the beta,
-# docs/rebuild-plan.md → M15): every EVERY_SECS (default 6 h), `mpamm-tools
+# docs/history/rebuild-plan.md → M15): every EVERY_SECS (default 6 h), `mpamm-tools
 # parity` diffs the service's trades of the last HOURS (default 30) against
 # production's public /api/fills, and per venue-day volume against /api/volume.
 #
@@ -11,7 +11,7 @@
 # the cap says so in its summary.
 #
 # Runs on the node host as mpamm, from /var/lib/mpamm (started by hand:
-# docs/rebuild-runbooks.md → Parity). Writes:
+# docs/runbooks.md → Parity). Writes:
 #   parity-summary.log         one line a run: window, verdict, counts
 #   parity-last.txt            the last run's full report
 #   parity-reports/<time>.txt  every report with a difference, kept

@@ -1,4 +1,4 @@
-//! SQLite store (docs/rebuild-spec.md → Store): every trade kept, daily
+//! SQLite store (docs/architecture.md → Store): every trade kept, daily
 //! volume and gas, the commit cursor, applied revisions and venue state.
 //!
 //! The one rule everything relies on: a final block's trades, the volume

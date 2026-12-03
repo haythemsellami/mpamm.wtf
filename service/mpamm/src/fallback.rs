@@ -1,4 +1,4 @@
-//! Fallback mode (docs/rebuild-spec.md → Failure modes): when the local node
+//! Fallback mode (docs/architecture.md → Failure modes): when the local node
 //! stops, falls behind or its ring can't be read (a node upgrade the service
 //! build doesn't know yet), heads, quotes and final blocks come from the
 //! hosted hot node, a few hundred ms slower; when the local node is healthy

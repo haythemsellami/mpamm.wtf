@@ -29,7 +29,7 @@ export function TopBar() {
   const block = displayed && displayed.block > 0 ? fmtInt(displayed.block) : '—';
   // When THIS browser last saw a new quote frame: the stall check never
   // compares the server's clock with the viewer's. No new block for 1 s (a
-  // block is ~0.4 s) is a stalled feed (docs/rebuild-spec.md → Render rules).
+  // block is ~0.4 s) is a stalled feed (docs/architecture.md → Render rules).
   const [seenAt, setSeenAt] = useState<number>();
   useEffect(() => {
     if (d.tab === 'exec' && d.quotes) setSeenAt(Date.now());

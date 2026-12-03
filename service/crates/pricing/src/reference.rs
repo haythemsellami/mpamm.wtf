@@ -1,4 +1,4 @@
-//! The pair-terms reference (docs/architecture.md → The reference is in the
+//! The pair-terms reference (docs/legacy/architecture.md → The reference is in the
 //! pair's own terms), ported from server/src/venues/reference.ts.
 //!
 //! Crypto books are quoted in USDT, Kraken's xStock books in USD. A pair's
