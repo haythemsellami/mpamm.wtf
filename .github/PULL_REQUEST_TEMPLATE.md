@@ -1,4 +1,4 @@
-<!-- For a NEW VENUE ADAPTER, fill in both sections below (guide: docs/adapters.md).
+<!-- For a NEW VENUE, fill in both sections below (guide: docs/venues.md).
      For any other change, delete the venue section and describe the change. -->
 
 ## What
@@ -7,29 +7,31 @@
 
 ---
 
-## New venue adapter
+## New venue
 
 **About the venue** (helps review go fast):
 
-- How the venue qualifies as a **propAMM** — who sets the price (the maker/oracle mechanism), and its structure (oracle-anchored AMM / vault-quoted order book / JIT vault). Passive curve DEXes and raw CLOBs are out of scope (docs/spec.md D3):
+- How the venue qualifies as a **propAMM**: who sets the price (the maker/oracle mechanism), and its structure (oracle-anchored AMM / vault-quoted order book / JIT vault). Passive curve DEXes and raw CLOBs are out of scope:
 - Who runs the quoting keeper (and who pays for quote updates):
 - Docs / audits / contract source:
 
-**Checklist** (from [docs/adapters.md](../docs/adapters.md) — reviewers apply this):
+**Checklist** (from [docs/venues.md](../docs/venues.md); reviewers apply this):
 
-- [ ] One adapter file + one `registry.ts` line (+ `@shared` pair/token entries if adding markets); **no core edits**
-- [ ] `venues()` meta: unique kebab-case `id`, both theme colors (distinct + CVD-safe vs the existing palette), `sinceUtc` = real first-activity day, `backfillFromUtc` set
-- [ ] Only **registered pairs** emitted; **deterministic fill ids** (`venue-txHash-logIndex`); `pxApprox` where the realized price isn't real
-- [ ] Log sources classified (`fills` / `state` / `attribution`); `logSources()` throws pre-discovery when needed; `discover()` **merges**, never replaces
-- [ ] `gasSources()` declared — or explicitly omitted with a comment saying who pays for quote updates and why it's not the venue
+- [ ] One module in `service/crates/venues/src/` + one line in `all()` (+ `shared/registry.json` pair/token entries if adding markets); **no core edits**
+- [ ] `meta`: unique kebab-case `id`, both theme colours (distinct + colour-blind safe against the existing palette), `since_utc` = the real first-activity day, `history_from_utc` set
+- [ ] Only **registered pairs** emitted; **deterministic trade ids** (`venue-txHash-logIndex`, block-level log index)
+- [ ] `decode` is pure (no chain reads); `NotReady` until discovery resolves what `watch` and `decode` need; `discover` **merges**, never replaces
+- [ ] Every quote read pinned to the block hash with explicit gas; an outage of every leg is an error
+- [ ] `gas_sources` declared, or omitted with a comment saying who pays for quote updates and why it isn't the venue
 - [ ] Fees read **on-chain**, not hardcoded from docs
-- [ ] Units hand-verified against a real fill — link the tx and show the math:
-- [ ] Fixture decode tests added (`server/src/venues/__tests__/`, real recorded logs, no network)
-- [ ] `npm run typecheck` and `npm -w server run test` green
-- [ ] `npm -w server run verify-adapter -- <id>` output pasted below
+- [ ] Units hand-verified against a real trade (link the tx and show the math):
+- [ ] Fixture tests added (`service/crates/venues/tests/<venue>.rs`: real recorded logs, no network)
+- [ ] `cargo test --workspace`, fmt and clippy (`service/scripts/cargo-linux.sh`) green
+- [ ] While the TypeScript service still serves production: the same venue added there too, and `mpamm-tools decode-range` / `quote-at` identical to it on the same blocks
+- [ ] `mpamm-tools verify-venue --venue <id>` output pasted below
 
 <details>
-<summary>verify-adapter output</summary>
+<summary>verify-venue output</summary>
 
 ```
 (paste here)
