@@ -22,14 +22,14 @@ import { createQuoteOutageLatch, quoteOutageReason, type MulticallOutcome, type 
 const CLOBER_VAULT_VENUE: VenueMeta = { id: 'clober-vault', name: 'Clober', color: { light: '#0284C7', dark: '#0284C7' }, kind: 'vault', role: 'venue', sinceUtc: '2025-10-28' };
 
 /**
- * Clober V2 — best-effort live integration (docs/architecture.md: propAMM scope, quote poller, fill stream), generic over
+ * Clober V2 — best-effort live integration (docs/legacy/architecture.md: propAMM scope, quote poller, fill stream), generic over
  * base/quote (MON/USDC, BTC/USDC, ETH/USDC — the vault runs mirror books for each).
  *
  * A Clober "market" (base/stable) is a pair of one-directional books; quoting
  * targets the book whose base == the input token. Deep discovery from the deploy
  * block is impractical on the public RPC (getLogs is range-capped), so this scans
  * recent Open logs to build a book cache + vault-bookId set; if that yields
- * nothing, Clober rows are simply absent (allowFailure, docs/architecture.md: operations). MON uses NATIVE
+ * nothing, Clober rows are simply absent (allowFailure, docs/legacy/architecture.md: operations). MON uses NATIVE
  * MON (zero address) on Clober; BTC/ETH use their ERC-20 (WBTC/WETH).
  */
 
@@ -211,7 +211,7 @@ export async function withCloberSubgraph<T>(urls: readonly string[], read: (url:
 }
 
 /**
- * Discover Clober books from the subgraph (docs/architecture.md: history) — the public RPC
+ * Discover Clober books from the subgraph (docs/legacy/architecture.md: history) — the public RPC
  * can't enumerate them. Yields each base/stable book's id + base/quote + unitSize,
  * and `Book.pool != null` marks vault (propAMM) books. Live quotes and fills then
  * hit the chain (getExpectedOutput / Take logs).
@@ -559,7 +559,7 @@ function registeredBookPair(book: CloberBook): { pair: Pair; baseIsBookBase: boo
 }
 
 /**
- * Decode a Clober Take into a Fill (docs/architecture.md: fill stream). The quote leg is exact
+ * Decode a Clober Take into a Fill (docs/legacy/architecture.md: fill stream). The quote leg is exact
  * (unit × unitSize); the realized price + base leg come from the resting tick, so
  * the fill carries a true execution price and real markouts (audit B1-real).
  */

@@ -1,0 +1,228 @@
+# Runbooks
+
+Operations for the service on its node host ([architecture.md](architecture.md)). Until
+`mpamm.wtf` moves to the host, the TypeScript service on Railway serves it
+([deploy.md](deploy.md)); after, it stays the standby. Steps marked *(not yet run)* have
+not been exercised on the host.
+
+## Where things are
+
+| What | Where |
+| --- | --- |
+| Binaries | `/var/lib/mpamm/bin/` (`mpamm`, `mpamm-reader`, `mpamm-tools`); built off the host by `service/scripts/build-linux.sh`, never on it |
+| Settings | `/var/lib/mpamm/mpamm.toml` (`[service]`, installed by `deploy.sh` from `service/deploy/mpamm.toml`); secrets only in the unit's environment files, never printed or copied: `mpamm.env` (root-only, DevOps': the archive URLs) and `mpamm.local.env` (owned by `mpamm`, ours: edit it with `sudo -u mpamm nano /var/lib/mpamm/mpamm.local.env`, so no secret lands in a shell history or a process list, then restart). The second is loaded last, so its value wins for a name in both. One `NAME=value` a line: no `export`, no `$VAR` expansion |
+| Database | `/var/lib/mpamm/data/mpamm.db` (SQLite, WAL); its copy off the host in object storage (*Replication and restore*) |
+| Health | `curl -s 127.0.0.1:8787/api/health`: `status`, `alerts`, ring, pipeline, feeds, per-venue quote timings |
+| Notes | `curl -s 127.0.0.1:8787/api/markets \| jq .state.notes`: every warning the service logged, URLs removed |
+| Log | the unit's journal (`journalctl -u mpamm`); by hand, the file the process writes |
+
+Access on the host is limited to running commands as `mpamm` and
+`systemctl start|stop|restart mpamm.service`; anything else is DevOps'.
+
+## Health and alerts
+
+`status` (503 when it needs a human): `ok`; `starting` (no commit yet); `holding` (a
+block is held, under 30 s); `held` (held 30 s or more: 503); `stalled` (no ring event
+for `stall_secs`: 503); `no_ring` (the ring can't be opened: 503).
+
+| Alert | Means | Do |
+| --- | --- | --- |
+| `node_behind` | No execution event for 2 s | Check the node (`monad-execution`, `monad-bft`); quotes and trades wait on it. Fallback mode is not built yet |
+| `ring_lag` | The reader trails the ring by 500k events (the ring holds ~2^21) | The reader's core is starved: check the CPU pin (`reader_cpu`) and what else runs there |
+| `unrepaired_gap` | A block the ring lost can't be read over RPC | Read `pipeline.held`. A block older than the node's history (it starts at its last state sync) needs the archive URL (`archive_url_env`). The pipeline holds; it never skips |
+| `no_final_commit` | Nothing committed for 3 s | With `node_behind`: the node. Alone: read `pipeline.held` and the notes (a venue `NotReady` asks for a rediscovery at once, then holds) |
+| `venue_outage` | A venue published no quote in a minute | `quotes.<venue>.lastError` names the cause (a revert names its reason). Its trades still decode |
+| `replication_down` | The database isn't being copied off the host: replication off (no replica URL), the copier down for 30 s, a copier error in the last minute with no recovery since, or its position (or uploads) still for 2 min while the store commits | Read `replication` on health (`lastExit`, `lastError`) and the `replication.warn` notes. Never a 503: quotes and trades carry on. See *Replication and restore* |
+
+## Deploy and roll back
+
+`mpamm.service` runs `/var/lib/mpamm/bin/mpamm` (since 2026-11-30):
+
+```bash
+service/scripts/build-linux.sh
+service/scripts/deploy.sh <node-host>             # installs, restarts, waits for health, rolls back if it never gets healthy
+service/scripts/deploy.sh <node-host> --rollback  # the previous binary
+```
+
+The health check passes only when the unit is active and `/api/health` answers, so a
+hand-started run left on the port can't pass for a unit that failed: stop any such run
+first. First deploy 2026-11-30: the shadow run moved onto the unit with the build it was
+running, down 51 s, resumed at the next block from the ring. Rehearsed 2026-12-01: a new
+build deployed (down ~2 s, since the files are staged before the restart), rolled back
+(9 s) and deployed again, each start resuming at the cursor + 1 from the ring. A rollback
+restores the settings files deployed with the previous binary as well.
+
+A restart resumes at the cursor + 1: blocks still in the ring are replayed from it,
+older ones are read over RPC. Run 2026-11-27 on the shadow run: a 1 s and a 20 s
+outage, both resumed at the next block from the ring with 0 gaps. Run 2026-11-29: a
+20-minute outage (the ring holds ~11 minutes) resumed at the next block, read 2,302 blocks
+over RPC and 1,787 from the ring, and was at the tip within 25 s, its trades identical to
+production's. The service takes up
+to 10 s to stop (it finishes the block in flight; a held block is abandoned, nothing of
+it written).
+
+## Node upgrade *(not yet run)*
+
+The ring's schema hash ties a build to a node version.
+
+1. DevOps announces the node release tag.
+2. Bump `monad-event-ring` / `monad-exec-events` in `service/Cargo.toml` to that tag;
+   build in the container; run the ring snapshot test (`crates/ring/tests/snapshot.rs`)
+   and the full suite.
+3. Deploy right after the node restarts on the new version. Until then the old build
+   reports `no_ring` (the reader refuses a ring whose schema it doesn't know).
+4. Check `/api/health`: `ok`, `ring.reopens`, no `unrepaired_gap`.
+
+## Node reset or resync *(not yet run)*
+
+The ring file is recreated: the reader reopens it (`ring.reopens`) and resumes from the
+committed cursor. Blocks the new ring doesn't hold are read over RPC from the local
+node, or from the archive when the node's history no longer reaches them. The pipeline
+holds until every block is read; nothing is skipped. A resync from a node snapshot
+whose history starts after the cursor needs the archive URL.
+
+## Fallback mode
+
+With `MPAMM_HOT_RPC_URL` in `mpamm.local.env`, the service switches to the hosted hot node by
+itself when the local node goes quiet for 5 s, its ring can't be read (a node upgrade this
+build doesn't know), or it trails the hosted head by more than 10 blocks for 30 s: quotes
+read the hosted node, final blocks are read over RPC (gas stays exact), discovery asks it.
+It switches back after 10 healthy seconds on the ring. `/api/health` → `fallback` (and the
+`fallback_mode` alert) while it's on; notes `fallback.enter` / `fallback.exit`. Armed on
+the host since 2026-12-02: `fallback` on health is present (null means no URL), and
+`hotHead` follows the hosted node's head, a block or so behind the local ring's.
+
+- Nothing to do while it runs; fix the node. Viewers see quotes a few hundred ms later.
+- Node upgrades: upgrade the node, let the service run in fallback until the matching
+  build is deployed, then deploy it (the ring is read again; fallback ends on its own).
+- Without the variable there is no fallback: a node outage stalls quotes and trades until
+  it's back (the pipeline holds; nothing is lost).
+
+## History repairs
+
+A build that changes what a venue decodes ships a dated revision; a new venue brings its
+lifetime. On boot the service plans them (`history: b0 …; N repair(s) to run` in the
+log), adopts what today's service already applied, and runs the rest one at a time from
+the archive pool, a day per transaction. Progress is on `/api/health` → `history` (the
+job, its day and cursor, each archive node); notes `history.start`, `history.done`,
+`history.held` (a job waiting: an archive down, prices not published), `history.invalid`.
+
+- **Rehearse first**, on a copy, with the build that ships it:
+  `mpamm-tools repair --db <copy> [--reset venue:from@n] [--plan-only]`. Days the node
+  still holds can use it as the archive (`--archive-url http://127.0.0.1:8080`).
+- **An operator replay** (a gap no code change describes): add
+  `history_reset = "venue:YYYY-MM-DD@1"` to `[service]` in `/var/lib/mpamm/mpamm.toml`
+  (as `mpamm`, or `MPAMM_HISTORY_RESET` in `mpamm.local.env`) and restart. Each entry runs once; bump `@n` to
+  run it again. The next deploy replaces the file, and the replay's marker keeps it from
+  running twice. `archive_chunk` sets the blocks per archive `eth_getLogs` (1,000 by
+  default, at most the archives' limit). Run 2026-12-01: Capricorn from 11-27, five days
+  in 52 s, every trade identical to what was stored.
+- **A held job** retries at its cursor with a growing pause (30 s to 10 min); nothing is
+  written for the day it holds on. Fix the cause (usually the archive URL or an archive
+  not yet published for a closed day); no restart is needed.
+- Today's blocks in a repair are priced with the service's prices at their time; a closed
+  day waits for the exchanges' archives (published the next day).
+- **Gas revisions** (a venue's gas rules changed) run after the history repairs. They
+  re-cost the venue's days, one whole UTC day per transaction, and the last day waits until
+  the service has committed it through (`history.waiting`, info: not a fault).
+  The log prints each day's row before and after. A new database, or a venue with no
+  stored gas, has nothing to re-cost; that revision is marked applied without running.
+  To rehearse on a copy: `mpamm-tools repair --db <copy> --gas <venue>:<day>`, which stops
+  at the copy's last whole day.
+
+## Replication and restore
+
+The service runs Litestream (`/var/lib/mpamm/bin/litestream`, the release pinned and
+checksummed by `service/scripts/fetch-litestream.sh`) as its child, with
+`/var/lib/mpamm/litestream.yml` (`service/deploy/litestream.yml`; `deploy.sh` installs
+both). The write-ahead log reaches object storage about once a second; a full snapshot is
+taken daily and kept a week, so any second of the last 7 days can be restored. The copier
+is fail-open: it never stops quotes or trades, the service restarts it with a back-off,
+and health reports it (`replication`: `state`, `metrics.txid`, `txidAgeMs`, `putsAgeMs`,
+`lastError`).
+
+- **Turning it on:** `mpamm.local.env` gets `MPAMM_REPLICA_URL`
+  (`s3://<bucket>/mpamm?endpoint=<endpoint>`) and the bucket's keys,
+  `LITESTREAM_ACCESS_KEY_ID` and `LITESTREAM_SECRET_ACCESS_KEY` (the operator adds them;
+  never in the repo or a chat). `mpamm.toml` already names the binary. Restart, then
+  check that `replication.state` is `running` and `txidAgeMs` and `putsAgeMs` stay under a
+  few seconds.
+- **One copier per replica, ever.** The copier holds `.mpamm.db-litestream.lock` beside the
+  database for its life, and a restarted service waits for the previous copier's final
+  sync. Never run `litestream replicate` by hand against the service's database.
+- **What a restore loses:** the last second or so of writes. Trades in it come back from
+  the chain, because the block cursor commits with its trades and a restored database
+  resumes where its data stops; quote history in that window is gone.
+
+**Restore** (a new host, or a point in time), with the service stopped:
+
+```bash
+export LITESTREAM_ACCESS_KEY_ID=… LITESTREAM_SECRET_ACCESS_KEY=…    # from mpamm.local.env
+sudo -u mpamm -E /var/lib/mpamm/bin/litestream restore -integrity-check full \
+  -o /var/lib/mpamm/data/mpamm.db 's3://<bucket>/mpamm?endpoint=<endpoint>'
+# a point in time instead of the latest: add -timestamp 2026-11-28T10:00:00Z
+```
+
+Then point `MPAMM_REPLICA_URL` at a **new** path (`…/mpamm-<date>`) before starting: a
+replaced database must not continue the old replica's sequence. Start the service; it
+resumes at the restored cursor + 1, reading older blocks from the ring or the archive.
+Keep the old path until the new one has its first snapshot.
+
+Drilled 2026-11-28 with a file replica: a 349 MB database restored in 5–7 s on the host
+and on a laptop, every table identical to the source, and the service booted on the copy
+resumed at its cursor + 1 with trades matching the shadow run's. A fresh replica starts at
+about five times the compressed database (the first image in L0, L1–L3 and the snapshot);
+L0's copy is pruned after 5 minutes.
+
+## Host loss *(not yet run)*
+
+1. The standby (today's Railway service) keeps serving; move DNS to it (M15's rollback).
+2. A new host: DevOps provisions the node and the `mpamm` user; restore the database from
+   object storage (*Replication and restore*) and deploy. The service catches up from the
+   restored cursor over RPC/archive.
+
+## Parity while both run
+
+While the service runs beside today's production (the beta, plan M15),
+`service/scripts/parity-loop.sh` diffs it against production every 4 hours over the last
+16: trades id for id and field by field, and per venue-day volume. The window rolls
+because production's `/api/fills` returns only its newest 50,000 fills (about 21 hours in
+December 2026); a run that hits that cap is marked CAPPED and starts after production's
+oldest block, which the cap may have cut. It runs by hand on the host, so a reboot stops
+it:
+
+```bash
+scp service/scripts/parity-loop.sh <node-host>:/tmp/ && ssh <node-host> \
+  'sudo -u mpamm install -m 0755 /tmp/parity-loop.sh /var/lib/mpamm/parity-loop.sh'
+ssh <node-host> 'sudo -u mpamm setsid bash -c "/var/lib/mpamm/parity-loop.sh >> /var/lib/mpamm/parity-loop.out 2>&1" < /dev/null > /dev/null 2>&1 &'
+ssh <node-host> 'tail /var/lib/mpamm/parity-summary.log'     # one line a run
+ssh <node-host> 'sudo -u mpamm pkill -f "^bash /var/lib/mpamm/parity-loop.sh"'   # stop
+```
+
+`parity-last.txt` holds the last full report and `parity-reports/` every report with a
+difference. Expected differences: USD on crypto-quoted markets when the quote token moves
+fast, since each side prices it at its own moment (the service at the block's proposal,
+production when it decodes, seconds later). 2026-12-02 06:52 UTC, MON up 8% within the
+minute on Bybit and Kraken: 8 MON-quoted trades 2–8% apart. Anything else (a trade on one
+side only, a stable-quoted USD, a swap count) is a real difference: usually a change
+merged to `main` and not yet ported to the service.
+
+## Checks
+
+```bash
+# the service against production's public API, per venue over the blocks both finished
+sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools parity --db /var/lib/mpamm/data/mpamm.db --hours 24
+# after an attribution change, stored UNKNOWN trades decoded before it, labelled again
+# (only category/router/to change; --dry-run lists them first)
+sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools relabel --db /var/lib/mpamm/data/mpamm.db --from <a> --to <b> --dry-run
+# a load test of the stream: N viewers as Execution tabs, beside the service
+sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools stream-load --clients 1000 --secs 60
+# the history repairs a database would run (records adopted markers; run on a copy)
+sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools repair --db <copy> --plan-only
+# a closed UTC day's gas for every venue, recounted from receipts, against its stored rows (~20 min)
+sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools gas-day --day <YYYY-MM-DD> --db /var/lib/mpamm/data/mpamm.db
+# one venue's gas over a block range, recounted from receipts independently of its rules
+sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools gas-check --venue hanji --from <a> --to <b>
+# from a laptop with the service's port forwarded: every dashboard route against production's
+service/tools/compare-rest.py --service http://localhost:18787
+```

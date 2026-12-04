@@ -2,50 +2,65 @@
 
 **Live at [mpamm.wtf](https://mpamm.wtf).**
 
-A real-time dashboard for **propAMMs on Monad mainnet** — venues where a market maker (or the oracle it anchors to) sets the price. Every venue is a **composable adapter**: one file + one registry line lists a protocol, and volume, fills, markouts, quote-update gas and the UI all follow. Every pair is benchmarked against its **own CEX reference**, routed per base asset and **converted into the pair's own terms** (live stable cross + wrapped/native basis, never a $1 peg). Four views: live execution quality (with an optional standard-DEX baseline band), filled volume + quote-update gas burn, swap markouts, and a markout leaderboard.
+A real-time dashboard for **propAMMs on Monad mainnet**: venues where a market maker (or the
+oracle it anchors to) sets the price. Every pair is benchmarked against its **own exchange
+reference**, converted into the pair's own terms (live stable cross and wrapped/native basis,
+never a $1 peg). Four views: live execution quality per block (with a standard-DEX baseline),
+filled volume and quote-update gas burn, swap markouts, and a markout leaderboard.
 
 ![mpamm.wtf — realtime execution comparison](docs/assets/dashboard.png)
 
+One Rust service runs beside its own Monad node. It reads the node's Execution Events,
+quotes every venue at each proposed block, counts each trade when its block is final with
+exact gas, and serves the API, the live stream and the dashboard:
+
 ```
-┌──────────────┐   Multicall3 eth_call (quotes)   ┌──────────────┐   REST + WS    ┌─────────────┐
-│ Monad RPC    │──  getLogs tail (fills) ────────▶│   server/    │───────────────▶│    web/     │
-│ CEX WS feeds │──  reference books + crosses ───▶│ DataSource   │  /api  /stream │ React tabs  │
-│ (per asset)  │──  wrapped/native basis ────────▶│              │                │             │
-└──────────────┘                                  └──────────────┘                └─────────────┘
+┌──────────────────────┐  Execution Events ring   ┌──────────────┐   REST + WS    ┌────────────┐
+│ Monad node (local)   │─────────────────────────▶│   service/   │───────────────▶│    web/    │
+│ + JSON-RPC           │  eth_call, pinned/block  │    (Rust)    │  /api /stream  │ React tabs │
+├──────────────────────┤                          │    SQLite    │                └────────────┘
+│ Exchange feeds       │── reference books ──────▶│              │
+├──────────────────────┤                          │              │
+│ Hosted RPC           │── archive (history),  ──▶│              │
+│                      │   hot node (fallback)    └──────────────┘
+└──────────────────────┘
 ```
 
 ## Quick start
 
+The dashboard against the service's API with synthetic live data (no chain, any OS):
+
 ```bash
 npm install
-npm run dev          # backend (live) on :8787 + Vite on :5173 → open http://localhost:5173
+(cd service && cargo run -p mpamm-api --example fake)   # API on :8787
+npm -w web run dev                                      # http://localhost:5173
 ```
 
-By default the backend runs **live** — real Monad RPC (Multicall3 quotes + `getLogs` fills) + the CEX reference feeds. It fails fast if the chain is unreachable rather than serving fabricated data. To run fully offline against the deterministic **simulator** (no external dependencies):
+The real service needs a Monad node publishing Execution Events (Linux); building, running
+and deploying it are in [service/README.md](service/README.md) and
+[docs/runbooks.md](docs/runbooks.md). Tests:
 
 ```bash
-DATA_SOURCE=sim npm run dev
+(cd service && cargo test --workspace)
+npm run typecheck && npm -w web run test:e2e:rust       # the dashboard's browser suite against the Rust API
 ```
-
-`npm run typecheck` typechecks all workspaces · `npm -w server run test` runs the tests · `npm run build` builds the frontend.
 
 ## Add your venue
 
-The whole system is venue-agnostic: **one adapter file + one registry line** lists a new protocol — volume, fills, markouts, leaderboard, gas burn and the UI all follow, with lifetime on-chain history backfilled automatically. Start with **[docs/adapters.md](docs/adapters.md)**.
-
-```bash
-# develop your adapter in isolation against the real chain
-VENUES=myvenue BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off npm run dev
-```
+The service is venue-agnostic: **one module and one line** list a new protocol. Volume,
+trades, markouts, the leaderboard, gas burn and the dashboard all follow, with its on-chain
+history backfilled from the archive. Start with **[docs/venues.md](docs/venues.md)**.
 
 ## Docs
 
 | | |
 |---|---|
-| [docs/adapters.md](docs/adapters.md) | Writing a venue adapter — interface, correctness rules, local dev, verification, PR checklist |
-| [docs/architecture.md](docs/architecture.md) | How it works — propAMM scope, quote/fill paths, persist-forward indexer, pair-terms CEX references, data model, API |
-| [docs/spec.md](docs/spec.md) | The venue-agnostic design spec — invariants, contracts, key decisions |
-| [docs/deploy.md](docs/deploy.md) | Hosting — single container on Railway (IaC in `.railway/`), restore runbook, configuration knobs |
+| [docs/architecture.md](docs/architecture.md) | How it works and why: Execution Events, one-block quotes, trades at finality, exact gas, the store, the stream |
+| [docs/venues.md](docs/venues.md) | Writing a venue module: the trait, correctness rules, history and gas repairs, verification |
+| [docs/runbooks.md](docs/runbooks.md) | Operations on the node host: health and alerts, deploy and rollback, node upgrades, fallback mode, history repairs, replication, parity |
+| [docs/deploy.md](docs/deploy.md) | Hosting the TypeScript service on Railway (production until the switch-over, then the standby) |
+| [docs/history/rebuild-plan.md](docs/history/rebuild-plan.md) | How the service was built: milestones, what each proved, the DevOps tracker |
+| [docs/legacy/](docs/legacy/) | The TypeScript service (`server/`) it replaced: adapters, design spec, architecture |
 
 The pixel-level design source lives under [`design/`](design/).
 

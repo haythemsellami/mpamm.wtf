@@ -1,0 +1,32 @@
+# Settings for the binaries mpamm.service runs on the node host, installed as
+# /var/lib/mpamm/mpamm.toml by service/scripts/deploy.sh. Flags on the command
+# line override these. No secrets here: they come from the unit's environment
+# files, DevOps' (/var/lib/mpamm/mpamm.env: the archive URLs) and ours
+# (/var/lib/mpamm/mpamm.local.env, owned by mpamm; loaded second, so it wins).
+
+[reader]
+# The one core no node daemon is pinned to on the first node host.
+cpu = 0
+
+[service]
+# The ring reader thread's core (the rest of the service runs unpinned until
+# DevOps sets a CPU set for it).
+reader_cpu = 0
+# The dashboard served beside the API (web/dist, copied to the host).
+web_dist = "/var/lib/mpamm/web/dist"
+# One depth pass a second at most, as today's production runs it: the node's
+# RPC has 4 cores, and with every venue quoting each block they are the
+# bottleneck (realtime quotes come first).
+depth_min_interval_ms = 1000
+# The archive pool, first choice first. The environment file names the two
+# hosted archives the other way round from the order chosen on 2026-11-28: the
+# first choice is the one a few ms away that takes 8 requests in flight; the
+# other (~90 ms, refuses at about 8) covers a block range the first lacks, so
+# it is the backup. Swap these back if the file's names are swapped.
+archive_url_env = "MPAMM_ARCHIVE_RPC_BACKUP_URL"
+archive_backup_url_env = "MPAMM_ARCHIVE_RPC_URL"
+# Replication: the service runs Litestream (its pinned binary, fetched by
+# scripts/fetch-litestream.sh) with /var/lib/mpamm/litestream.yml. It copies
+# once mpamm.local.env holds MPAMM_REPLICA_URL and the bucket's keys;
+# until then health reports `replication_down` ("no replica URL").
+litestream = "/var/lib/mpamm/bin/litestream"

@@ -216,7 +216,7 @@ export const onArchiveRpcEvent = (cb: (n: RpcNote) => void): void => archivePool
 /** Boot sanity check — verifies chain id 143 on EVERY endpoint (wrong-chain
  *  backups are dropped, wrong-chain primary is fatal) and pre-positions onto
  *  the first healthy endpoint when the primary is mid-outage. Boot proceeds if
- *  ANY endpoint serves (docs/architecture.md: operations). */
+ *  ANY endpoint serves (docs/legacy/architecture.md: operations). */
 export async function probeChain(): Promise<RpcVerifyResult> {
   return hotPool.verify();
 }

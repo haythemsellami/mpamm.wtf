@@ -4,7 +4,7 @@ import { TOKENS } from '@shared';
 
 /**
  * Fixture-based decode tests — the pattern every adapter PR should follow
- * (docs/adapters.md → Tests). The fixture is a REAL log captured from Monad
+ * (docs/legacy/adapters.md → Tests). The fixture is a REAL log captured from Monad
  * (tx 0x42991909…, block 86,746,586) with its book config from the Clober
  * subgraph; the expected values were computed independently of the adapter
  * (plain math from tick/unit/decimals). No network — fixtures only.

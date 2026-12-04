@@ -44,7 +44,7 @@ const CAPRICORN_VENUE: VenueMeta = {
   // POE's orange (redder, much darker in light) and Hanji's magenta (bluer),
   // and separable from both by lightness under CVD simulation, which is what
   // survives when hue collapses. Proposed for reviewer validation per
-  // docs/adapters.md.
+  // docs/legacy/adapters.md.
   color: { light: '#BE123C', dark: '#FB7185' },
   kind: 'amm',
   role: 'venue',

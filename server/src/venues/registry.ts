@@ -20,7 +20,7 @@ import { createReferenceRegistry } from './reference.js';
  * passive curve DEXes or raw CLOBs. To plug in a protocol: drop an adapter file
  * next to poe.ts / metric.ts, then add one line to ADAPTERS below. Nothing else
  * in the core changes — the indexer, DB, API and frontend are all venue-agnostic
- * and read everything (name, color, output) from the adapter. See docs/adapters.md.
+ * and read everything (name, color, output) from the adapter. See docs/legacy/adapters.md.
  */
 const ALL_ADAPTERS: VenueAdapter[] = [
   createPoeAdapter(),
@@ -37,7 +37,7 @@ const ALL_ADAPTERS: VenueAdapter[] = [
 ];
 
 /** VENUES=id[,id] runs a SUBSET of the registry — the adapter-development loop
- *  (docs/adapters.md): a contributor exercises just their venue against the
+ *  (docs/legacy/adapters.md): a contributor exercises just their venue against the
  *  chain without paying for everyone else's polling/backfills. References stay
  *  on regardless (the Execution comparison needs them). An unknown id fails
  *  loud — a typo must not silently run the full registry. */
