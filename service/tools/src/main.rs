@@ -358,10 +358,13 @@ async fn parity_cmd(
             resp.json().await.map_err(|e| format!("{url}: {e}"))?
         }
     };
-    let prod_fills: Vec<_> = prod_fills.into_iter().filter(|f| f.ts >= since_ms).collect();
-    if prod_fills.len() >= 50_000 {
-        eprintln!("warning: production returned its 50,000-fill cap; the oldest blocks may be missing on its side");
+    // The cap applies to the answer as sent, before the window is cut from it:
+    // production returns its newest 50,000 fills, so its oldest block can be partial.
+    let prod_capped = prod_file.is_none() && prod_fills.len() >= 50_000;
+    if prod_capped {
+        eprintln!("warning: production returned its 50,000-fill cap; the window starts after its oldest block");
     }
+    let prod_fills: Vec<_> = prod_fills.into_iter().filter(|f| f.ts >= since_ms).collect();
     let store = mpamm_store::Store::open_readonly(db).map_err(|e| format!("{}: {e}", db.display()))?;
     let local = store.trades_between(since_ms, f64::MAX, usize::MAX >> 1).map_err(|e| e.to_string())?;
     let venues: BTreeSet<String> = if venues.is_empty() {
@@ -369,7 +372,7 @@ async fn parity_cmd(
     } else {
         venues.into_iter().collect()
     };
-    let window = parity::Window::common(&prod_fills, &local, from_block, margin)
+    let window = parity::Window::common(&prod_fills, &local, from_block, margin, prod_capped)
         .ok_or("no common block window (one side has no trades yet)")?;
     let reports = parity::compare(&prod_fills, &local, window, &venues, usd_tolerance, drift_max);
     let trades_ok = parity::print(window, &reports);

@@ -118,7 +118,7 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
 ## Parity with production
 
 While `server/` serves `mpamm.wtf`, `service/scripts/parity-loop.sh` diffs the service
-against production's public API on the host every 6 hours: trades id for id, every field,
+against production's public API on the host every 4 hours: trades id for id, every field,
 and volume per venue-day. USD on crypto-quoted markets can differ when the quote token
 moves fast (each side prices it at its own moment). Anything else (a trade on one side
 only, a stable-quoted USD, a swap count) means a change landed on one side only: port it.

@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Parity while the service runs beside today's production (the beta,
-# docs/history/rebuild-plan.md → M15): every EVERY_SECS (default 6 h), `mpamm-tools
-# parity` diffs the service's trades of the last HOURS (default 30) against
+# docs/history/rebuild-plan.md → M15): every EVERY_SECS (default 4 h), `mpamm-tools
+# parity` diffs the service's trades of the last HOURS (default 16) against
 # production's public /api/fills, and per venue-day volume against /api/volume.
 #
 # The window is rolling because production's /api/fills returns only its
-# newest 50,000 fills (~46 hours at 2026-12 rates): a window that grows from a
-# fixed block outruns it and reports production's oldest trades as missing.
-# Overlapping windows compare each block several times, and a run that sees
-# the cap says so in its summary.
+# newest 50,000 fills (about 21 hours on 2026-12-04, and shrinking as trading
+# grows): a window that outruns it loses production's oldest trades. A run that
+# hits the cap says so (CAPPED) and starts after production's oldest block,
+# which the cap may have cut part way. Overlapping windows compare each block
+# several times.
 #
 # Runs on the node host as mpamm, from /var/lib/mpamm (started by hand:
 # docs/runbooks.md → Parity). Writes:
@@ -17,8 +18,8 @@
 #   parity-reports/<time>.txt  every report with a difference, kept
 set -u
 cd /var/lib/mpamm || exit 1
-every=${EVERY_SECS:-21600}
-hours=${HOURS:-30}
+every=${EVERY_SECS:-14400}
+hours=${HOURS:-16}
 mkdir -p parity-reports
 while true; do
   at=$(date -u +%FT%TZ)

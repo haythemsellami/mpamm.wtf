@@ -184,10 +184,12 @@ L0's copy is pruned after 5 minutes.
 ## Parity while both run
 
 While the service runs beside today's production (the beta, plan M15),
-`service/scripts/parity-loop.sh` diffs it against production every 6 hours over the last
-30: trades id for id and field by field, and per venue-day volume. The window rolls
-because production's `/api/fills` returns only its newest 50,000 fills (~46 hours). It
-runs by hand on the host, so a reboot stops it:
+`service/scripts/parity-loop.sh` diffs it against production every 4 hours over the last
+16: trades id for id and field by field, and per venue-day volume. The window rolls
+because production's `/api/fills` returns only its newest 50,000 fills (about 21 hours in
+December 2026); a run that hits that cap is marked CAPPED and starts after production's
+oldest block, which the cap may have cut. It runs by hand on the host, so a reboot stops
+it:
 
 ```bash
 scp service/scripts/parity-loop.sh <node-host>:/tmp/ && ssh <node-host> \

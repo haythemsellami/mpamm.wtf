@@ -39,10 +39,13 @@ impl Window {
     }
 
     /// The default window: both sides' common span, `margin` blocks short of
-    /// the newer end (production's tail can be a few blocks behind).
-    pub fn common(prod: &[Fill], local: &[Fill], from: Option<u64>, margin: u64) -> Option<Self> {
+    /// the newer end (production's tail can be a few blocks behind). When
+    /// production's answer hit its fill cap (`prod_capped`), the cap cut its
+    /// oldest block part way, so the window starts at the block after it.
+    pub fn common(prod: &[Fill], local: &[Fill], from: Option<u64>, margin: u64, prod_capped: bool) -> Option<Self> {
         let (pmin, pmax) = span(prod)?;
         let (lmin, lmax) = span(local)?;
+        let pmin = if prod_capped { pmin + 1 } else { pmin };
         let from = from.unwrap_or(pmin.max(lmin));
         let to = pmax.min(lmax).saturating_sub(margin);
         (from <= to).then_some(Self { from, to })
@@ -311,10 +314,16 @@ mod tests {
     fn the_window_is_the_common_span_short_of_the_margin() {
         let p = [fill("a", "x", "MON/USDC", 100, 1.0), fill("b", "x", "MON/USDC", 200, 1.0)];
         let l = [fill("c", "x", "MON/USDC", 120, 1.0), fill("d", "x", "MON/USDC", 210, 1.0)];
-        let w = Window::common(&p, &l, None, 5).unwrap();
+        let w = Window::common(&p, &l, None, 5, false).unwrap();
         assert_eq!((w.from, w.to), (120, 195));
-        assert_eq!(Window::common(&p, &l, Some(90), 0).unwrap().from, 90);
-        assert!(Window::common(&p, &[], None, 0).is_none());
+        assert_eq!(Window::common(&p, &l, Some(90), 0, false).unwrap().from, 90);
+        assert!(Window::common(&p, &[], None, 0, false).is_none());
+        // Production capped with its oldest block (130) later than the
+        // service's: that block may be cut, so the window starts after it.
+        let p = [fill("a", "x", "MON/USDC", 130, 1.0), fill("b", "x", "MON/USDC", 200, 1.0)];
+        assert_eq!(Window::common(&p, &l, None, 5, true).unwrap().from, 131);
+        assert_eq!(Window::common(&p, &l, None, 5, false).unwrap().from, 130);
+        assert_eq!(Window::common(&p, &l, Some(90), 0, true).unwrap().from, 90, "an explicit start stands");
     }
 
     #[test]

@@ -66,7 +66,7 @@ ssh -N -L 18787:127.0.0.1:8787 <node-host>             # the dashboard at http:/
 
 A stopping service can take up to 10 s (it finishes the block in flight). The check
 against production's public API, per venue over the blocks both have finished (also run
-every 6 hours by `service/scripts/parity-loop.sh`, docs/runbooks.md → *Parity while both
+every 4 hours by `service/scripts/parity-loop.sh`, docs/runbooks.md → *Parity while both
 run*):
 
 ```bash
