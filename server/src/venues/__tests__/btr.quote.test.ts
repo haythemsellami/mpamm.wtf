@@ -47,6 +47,7 @@ function stubCtx(seen: Seen): any {
       multicall: async (args: any) => {
         if (args.contracts[0]?.functionName === 'getSwapQuote') seen.quoteCalls.push(args);
         return args.contracts.map((c: any) => {
+          if (c.functionName === 'storageVersion') return { status: 'success', result: 12n }; // the recording is pool v2 at v12
           if (c.functionName !== 'getSwapQuote') {
             // discovery: USDC, WMON and WBTC are listed and swap-enabled, the rest read back zeroed
             const key = Object.keys(TOKENS).find((k) => TOKENS[k].address.toLowerCase() === String(c.args[0]).toLowerCase())!;

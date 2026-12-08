@@ -146,8 +146,10 @@ async function boot(): Promise<void> {
   wrapperRateTimer = setInterval(() => { void WRAPPER_RATES.refresh(publicClient); }, WRAPPER_RATES_REFRESH_MS);
   const bootstrapPricer = new UsdPricer((key) => REFERENCES.assetUsd(key), (market) => REFERENCES.midForPair(market));
   for (const adapter of ADAPTERS) {
+    // A venue can recover on the next worker lifetime; other curves stay useful.
+    // Its absence is still reported, never a silent drop from depth.
     try { await adapter.discover(ctxFor(adapter, bootstrapPricer)); }
-    catch { /* a venue can recover on the next worker lifetime; other curves stay useful */ }
+    catch (error) { warn(`${adapter.venues()[0]?.name ?? 'venue'} discovery failed: ${error instanceof Error ? error.message : String(error)}`); }
   }
   ready = true;
   for (const market of active) scheduler.demand(market, true);
