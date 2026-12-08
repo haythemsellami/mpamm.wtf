@@ -83,6 +83,29 @@ const axisOf = (arr: Bucket[], gran: string): { label: string; left: string }[] 
   return idx.map((i) => ({ label: bucketLabel(arr[i], gran), left: (i / (n - 1) * 100).toFixed(1) + '%' }));
 };
 
+/** Legend for the LP PnL (NAV) column: shown under VENUE_BREAKDOWN and on the header tooltip. */
+const LP_PNL_NOTE = 'NAV change of BTR LP shares (lpTotalSupply × liquidityIndexWad), USD at fill-time prices; includes token price moves. Pre-v14 breakdown: fees/yield/writedown. v14: NAV only, no breakdown (pool v14 emits no index events).';
+
+/** BTR LP PnL (NAV) over a window: the sum of BTR's daily NAV changes that are
+ *  priced. null when no day in the window is priced, and always null for any
+ *  other venue (the column is BTR-only). */
+export function lpPnlWindowUsd(venueId: string, days: readonly DailyVolume[]): number | null {
+  if (venueId !== 'btr') return null;
+  let sum: number | null = null;
+  for (const x of days) {
+    const v = x.lpPnlNavUsd?.btr;
+    if (v != null) sum = (sum ?? 0) + v;
+  }
+  return sum;
+}
+
+/** Cell text for LP PnL (NAV): '—' for a missing value, never 0. fmtVolUsd only
+ *  handles magnitudes, so the sign is carried here. */
+export function fmtLpPnl(usd: number | null): string {
+  if (usd == null) return '—';
+  return (usd < 0 ? '−' : '') + fmtVolUsd(Math.abs(usd));
+}
+
 export function VolumeTab() {
   const d = useDashboard();
   // transient hover — local (never persisted); brush window lives in the store
@@ -273,8 +296,8 @@ export function VolumeTab() {
         msBands: [] as { path: string; color: string }[],
         msTopName: '—', msTopPct: '0.0%', msTopColor: msLabelColor(C.faint2),
         msBotName: '—', msBotPct: '0.0%', msBotColor: msLabelColor(C.faint2),
-        brk: [] as { name: string; color: string; vol: string; share: string; shareW: string; swaps: string; peakV: string; peakDay: string; first: string }[],
-        brkTotalVol: f(0), brkTotalSwaps: '0',
+        brk: [] as { name: string; color: string; vol: string; share: string; shareW: string; swaps: string; peakV: string; peakDay: string; first: string; lpPnl: string }[],
+        brkTotalVol: f(0), brkTotalSwaps: '0', brkTotalLp: '—',
         volScopeNote: scopeNote,
         ndCum: 0, ndMs: 0,
         dailyTip: null as null | { left: string; date: string; total: string; rows: { name: string; color: string; val: string }[] },
@@ -451,6 +474,7 @@ export function VolumeTab() {
         swaps: brkSwaps[k].toLocaleString(),
         peakV: pk.v, peakDay: pk.day,
         first: firstInWin,
+        lpPnl: fmtLpPnl(lpPnlWindowUsd(s.id, kDays)),
       };
     });
     const brkLabel = kS === 0 && kE === nd - 1 ? 'ALL-TIME' : 'WINDOW';
@@ -597,7 +621,7 @@ export function VolumeTab() {
       msBotName: series[0].name,
       msBotPct: (series[0].val(mLast) / lt * 100).toFixed(1) + '%',
       msBotColor: msLabelColor(series[0].color),
-      brk, brkTotalVol: f(kTot), brkTotalSwaps: brkSwapTotal.toLocaleString(),
+      brk, brkTotalVol: f(kTot), brkTotalSwaps: brkSwapTotal.toLocaleString(), brkTotalLp: fmtLpPnl(lpPnlWindowUsd('btr', kDays)),
       volScopeNote: scopeNote,
       ndCum: ncd, ndMs: nmd,
       dailyTip, cumTip, msTip,
@@ -970,12 +994,12 @@ export function VolumeTab() {
           {dateRange(d.brkFrom ?? isoAt(0), d.brkTo ?? isoAt(nAll - 1), dcSet('brkFrom'), dcSet('brkTo'), dcReset('brkFrom', 'brkTo'))}
         </div>
         <div style={{ padding: '6px 14px 12px', overflowX: 'auto' }}>
-          <div style={{ minWidth: 640 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr 1.4fr 1fr 1.2fr 1fr', gap: 8, padding: '9px 6px', fontSize: 9, color: C.faint2, letterSpacing: '.05em', borderBottom: `1px solid ${C.line}` }}>
-            <div>VENUE</div><div style={{ textAlign: 'right' }}>{vm.brkLabel} VOL</div><div style={{ textAlign: 'right' }}>SHARE</div><div style={{ textAlign: 'right' }}>SWAPS</div><div style={{ textAlign: 'right' }}>PEAK DAY</div><div style={{ textAlign: 'right' }}>FIRST ACTIVE</div>
+          <div style={{ minWidth: 760 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr 1.4fr 1fr 1.2fr 1fr 1.2fr', gap: 8, padding: '9px 6px', fontSize: 9, color: C.faint2, letterSpacing: '.05em', borderBottom: `1px solid ${C.line}` }}>
+            <div>VENUE</div><div style={{ textAlign: 'right' }}>{vm.brkLabel} VOL</div><div style={{ textAlign: 'right' }}>SHARE</div><div style={{ textAlign: 'right' }}>SWAPS</div><div style={{ textAlign: 'right' }}>PEAK DAY</div><div style={{ textAlign: 'right' }}>FIRST ACTIVE</div><div style={{ textAlign: 'right' }} title={LP_PNL_NOTE}>LP PnL (NAV)</div>
           </div>
           {vm.brk.map((r) => (
-            <div key={r.name} style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr 1.4fr 1fr 1.2fr 1fr', gap: 8, padding: '10px 6px', fontSize: 11.5, borderBottom: `1px solid ${C.line3}`, alignItems: 'center' }}>
+            <div key={r.name} style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr 1.4fr 1fr 1.2fr 1fr 1.2fr', gap: 8, padding: '10px 6px', fontSize: 11.5, borderBottom: `1px solid ${C.line3}`, alignItems: 'center' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
                 <span style={{ width: 8, height: 8, borderRadius: 2, background: r.color }} />
                 <span style={{ color: C.text2 }}>{r.name}</span>
@@ -990,9 +1014,10 @@ export function VolumeTab() {
               <div style={{ textAlign: 'right', color: C.dim }}>{r.swaps}</div>
               <div style={{ textAlign: 'right', color: C.dim }}>{r.peakV} <span style={{ color: C.faint2 }}>{r.peakDay}</span></div>
               <div style={{ textAlign: 'right', color: C.dim3 }}>{r.first}</div>
+              <div style={{ textAlign: 'right', color: C.dim }}>{r.lpPnl}</div>
             </div>
           ))}
-          <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr 1.4fr 1fr 1.2fr 1fr', gap: 8, padding: '10px 6px', fontSize: 11.5, alignItems: 'center' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr 1.4fr 1fr 1.2fr 1fr 1.2fr', gap: 8, padding: '10px 6px', fontSize: 11.5, alignItems: 'center' }}>
             <div style={{ color: C.dim3 }}>TOTAL</div>
             <div style={{ textAlign: 'right', color: C.text, fontWeight: 600 }}>{vm.brkTotalVol}</div>
             <div style={{ textAlign: 'right', color: C.dim }}>100%</div>
@@ -1000,7 +1025,9 @@ export function VolumeTab() {
             <div style={{ textAlign: 'right', color: C.faint2 }}>—</div>
             {/* an aggregate has no single first-active date */}
             <div style={{ textAlign: 'right', color: C.dim3 }}>—</div>
+            <div style={{ textAlign: 'right', color: C.dim }}>{vm.brkTotalLp}</div>
           </div>
+          <div style={{ fontSize: 10, color: C.faint2, padding: '8px 6px 0' }}>{LP_PNL_NOTE}</div>
           </div>
         </div>
       </div>
