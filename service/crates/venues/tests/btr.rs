@@ -255,26 +255,36 @@ fn an_unknown_implementation_keeps_the_trades_around_it() {
     assert_eq!(out.iter().map(|f| f.side).collect::<Vec<_>>(), [Side::Buy, Side::Sell]);
 }
 
-/// Discovery's reads for every token it probes: `listed` answer with their
-/// registry decimals and the swap-enabled flag unless overridden; every
-/// other token reads back zeroed (what the pool returns for an asset it does
-/// not list).
+/// Discovery's reads for every token it probes on a v12 pool: `listed`
+/// answer with their registry decimals and the swap-enabled flag unless
+/// overridden; every other token reads back zeroed (what the pool returns
+/// for an asset it does not list).
 fn discovered(listed: &[(&str, Option<u8>, Option<u16>)]) -> Result<Vec<String>, mpamm_core::VenueError> {
+    discovered_at(12, listed, None)
+}
+
+/// As `discovered`, on a pool of `version`, where an unlisted token's
+/// `getRiskFlags` reads `unlisted_flags` (`None`: it reverts, as on v14).
+fn discovered_at(
+    version: u64,
+    listed: &[(&str, Option<u8>, Option<u16>)],
+    unlisted_flags: Option<u16>,
+) -> Result<Vec<String>, mpamm_core::VenueError> {
     let r = Registry::get();
     let native = parse_address(&r.native_mon);
+    let enabled = if version == 14 { 2 } else { 16 };
     let listing: Vec<Listing<'_>> = r
         .tokens
         .iter()
         .filter(|(_, t)| Some(t.address_bytes()) != native)
-        .map(|(k, t)| {
-            let read = match listed.iter().find(|(key, _, _)| key == k) {
-                Some((_, d, f)) => (d.unwrap_or(t.decimals), f.unwrap_or(16)),
-                None => (0, 0),
-            };
-            Listing { token_key: k, read: Some(read) }
+        .map(|(k, t)| match listed.iter().find(|(key, _, _)| key == k) {
+            Some((_, d, f)) => {
+                Listing { token_key: k, decimals: Some(d.unwrap_or(t.decimals)), flags: Some(f.unwrap_or(enabled)) }
+            }
+            None => Listing { token_key: k, decimals: Some(0), flags: unlisted_flags },
         })
         .collect();
-    let b = Btr::with_quotable(quotable_markets(r, &listing)?);
+    let b = Btr::with_quotable(quotable_markets(r, version, &listing)?);
     Ok(b.markets())
 }
 
@@ -302,9 +312,45 @@ fn discovery_fails_loud_on_a_listed_asset_with_other_decimals() {
     assert!(err.to_string().contains("WMON decimals mismatch"), "{err}");
     // And on a failed read, and when nothing registered is listed.
     let r = Registry::get();
-    let failed = [Listing { token_key: "USDC", read: None }];
-    assert!(quotable_markets(r, &failed).unwrap_err().to_string().contains("read failed"));
+    let failed = [Listing { token_key: "USDC", decimals: None, flags: Some(16) }];
+    assert!(quotable_markets(r, 12, &failed).unwrap_err().to_string().contains("getAsset(USDC) read failed"));
+    let failed = [Listing { token_key: "USDC", decimals: Some(6), flags: None }];
+    assert!(quotable_markets(r, 12, &failed).unwrap_err().to_string().contains("getRiskFlags(USDC) read failed"));
     assert!(discovered(&[]).unwrap_err().to_string().contains("no registered markets"));
+}
+
+// Pool v14 (2026-12-08 02:09:50Z, block 128,886,293) renumbered the risk
+// flags: HALT bit 0, SWAP_ENABLED bit 1 (was bit 4). Production's #180.
+#[test]
+fn discovery_reads_the_v14_flag_layout() {
+    let m = discovered_at(14, &[("USDC", None, None), ("WMON", None, None), ("WETH", None, None)], None).unwrap();
+    assert_eq!(m, ["ETH/USDC", "MON/ETH", "MON/USDC"]);
+    // The old bit means nothing on v14, and a halted leg is not depth (its
+    // quote view still answers, its swap reverts).
+    let m = discovered_at(14, &[("USDC", None, None), ("WETH", None, None), ("WMON", None, Some(16))], None).unwrap();
+    assert_eq!(m, ["ETH/USDC"]);
+    let m = discovered_at(14, &[("USDC", None, None), ("WETH", None, None), ("WMON", None, Some(3))], None).unwrap();
+    assert_eq!(m, ["ETH/USDC"]);
+    // And the v14 bits mean nothing on v12.
+    let m = discovered_at(12, &[("USDC", None, None), ("WETH", None, None), ("WMON", None, Some(2))], None).unwrap();
+    assert_eq!(m, ["ETH/USDC"]);
+}
+
+// On v14 an unlisted asset's getRiskFlags reverts (USD1 on 2026-12-08): it is
+// skipped on its zeroed getAsset, before its flags are read.
+#[test]
+fn discovery_skips_an_unlisted_asset_whose_flags_read_reverts() {
+    let m = discovered_at(14, &[("USDC", None, None), ("WMON", None, None)], None).unwrap();
+    assert_eq!(m, ["MON/USDC"]);
+}
+
+#[test]
+fn discovery_fails_loud_on_an_unknown_storage_version() {
+    for v in [4, 13, 15] {
+        let err = discovered_at(v, &[("USDC", None, None), ("WMON", None, None)], Some(0)).unwrap_err();
+        assert!(err.to_string().contains(&format!("storageVersion {v} has no known risk-flag layout")), "{err}");
+    }
+    assert!(btr::swap_open(5, 16).unwrap() && btr::swap_open(12, 16).unwrap() && btr::swap_open(14, 2).unwrap());
 }
 
 #[test]

@@ -6,6 +6,7 @@
 //!                                          exact-in quote (`amountOut` is what
 //!                                          a swap pays)
 //!   pool.getAsset(t) / getRiskFlags(t)   → listing, decimals, swap-enabled bit
+//!   pool.storageVersion()                → which bit that is (v14 moved it)
 //!   pool.Swapped(…)                      → the trade (amounts = in | out << 128)
 //!
 //! Two pools, one venue: pool v2 (2026-11-13) replaced a proxy from the same
@@ -89,8 +90,23 @@ pub const EXECUTORS: [Address; 5] = [
     address!("bbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf"), // pool v2
 ];
 
-/// Pool risk-flag bit: the leg may be swapped at all.
-const SWAP_ENABLED_BIT: u16 = 16;
+/// Whether a leg's risk-flag word lets it be swapped, in the layout of the
+/// pool's `storageVersion()` (server/src/venues/btr.ts `swapOpenLayout`):
+///  - 5..=12: SWAP_ENABLED at bit 4 (value 16);
+///  - 14: HALT at bit 0, SWAP_ENABLED at bit 1. A halted leg still answers
+///    `getSwapQuote`, but its swap reverts, so it is not depth.
+///
+/// Any other version is an error: a wrong bit reads exactly like a quiet
+/// venue.
+pub fn swap_open(storage_version: u64, flags: u16) -> Result<bool, VenueError> {
+    match storage_version {
+        5..=12 => Ok(flags & 16 != 0),
+        14 => Ok(flags & 2 != 0 && flags & 1 == 0),
+        v => Err(VenueError::Chain(format!(
+            "BTR pool storageVersion {v} has no known risk-flag layout (known: 5..12, 14)"
+        ))),
+    }
+}
 
 pub mod abi {
     alloy_sol_types::sol! {
@@ -115,6 +131,7 @@ pub mod abi {
         }
         function getAsset(address tk) view returns (Asset);
         function getRiskFlags(address tk) view returns (uint16);
+        function storageVersion() view returns (uint256);
         struct SwapQuote {
             uint256 amountOut;
             uint256 amountIn;
@@ -136,7 +153,7 @@ pub mod abi {
         event Upgraded(address indexed implementation);
     }
 }
-use abi::{getAssetCall, getRiskFlagsCall, getSwapQuoteCall, Swapped, Upgraded};
+use abi::{getAssetCall, getRiskFlagsCall, getSwapQuoteCall, storageVersionCall, Swapped, Upgraded};
 
 /// A registered pair two pool assets can trade as.
 #[derive(Debug, Clone, PartialEq)]
@@ -209,37 +226,48 @@ pub fn btr_markets(registry: &Registry) -> HashMap<(Addr, Addr), BtrMarket> {
     out
 }
 
-/// What the pool says about one registered token: `None` when its reads
-/// failed.
+/// What the pool says about one registered token: its `getAsset` decimals
+/// and its `getRiskFlags` word, each `None` when that read failed.
 pub struct Listing<'a> {
     pub token_key: &'a str,
-    pub read: Option<(u8, u16)>,
+    pub decimals: Option<u8>,
+    pub flags: Option<u16>,
 }
 
-/// The markets quotable from one discovery's reads (`(decimals, riskFlags)`
-/// per registered ERC-20, in registry order). An unlisted asset reads back
-/// zeroed and is skipped; a failed read or a listed asset whose decimals
-/// disagree with the registry fails discovery; none found fails it too.
-pub fn quotable_markets(registry: &Registry, listing: &[Listing<'_>]) -> Result<Vec<BtrMarket>, VenueError> {
+/// The markets quotable from one discovery's reads (one `Listing` per
+/// registered ERC-20, in registry order, and the pool's `storageVersion`).
+/// An asset the pool does not list reads back zeroed from `getAsset`, and its
+/// `getRiskFlags` reverts on v14 (reads 0 before): it is skipped before its
+/// flags are looked at, so one delisting cannot fail the venue. A failed
+/// read, a listed asset whose decimals disagree with the registry, or an
+/// unknown flag layout fails discovery; none found fails it too.
+pub fn quotable_markets(
+    registry: &Registry,
+    storage_version: u64,
+    listing: &[Listing<'_>],
+) -> Result<Vec<BtrMarket>, VenueError> {
     let mut enabled = HashSet::new();
     for l in listing {
         let t = registry
             .tokens
             .get(l.token_key)
             .ok_or_else(|| VenueError::Chain(format!("BTR: no token {}", l.token_key)))?;
-        let Some((decimals, flags)) = l.read else {
-            return Err(VenueError::Chain(format!("BTR getAsset/getRiskFlags({}) read failed", t.symbol)));
+        let Some(decimals) = l.decimals else {
+            return Err(VenueError::Chain(format!("BTR getAsset({}) read failed", t.symbol)));
         };
-        if decimals == 0 && flags == 0 {
+        if decimals == 0 {
             continue;
         }
+        let Some(flags) = l.flags else {
+            return Err(VenueError::Chain(format!("BTR getRiskFlags({}) read failed", t.symbol)));
+        };
         if decimals != t.decimals {
             return Err(VenueError::Chain(format!(
                 "BTR {} decimals mismatch (pool {decimals}, registry {})",
                 t.symbol, t.decimals
             )));
         }
-        if flags & SWAP_ENABLED_BIT != 0 {
+        if swap_open(storage_version, flags)? {
             enabled.insert(t.address_bytes());
         }
     }
@@ -248,7 +276,10 @@ pub fn quotable_markets(registry: &Registry, listing: &[Listing<'_>]) -> Result<
         .filter(|m| enabled.contains(&m.base) && enabled.contains(&m.quote))
         .collect();
     if found.is_empty() {
-        return Err(VenueError::Chain("BTR discovered no registered markets".into()));
+        return Err(VenueError::Chain(format!(
+            "BTR discovered no registered markets (storageVersion {storage_version}, {} swap-enabled asset(s))",
+            enabled.len()
+        )));
     }
     Ok(found)
 }
@@ -398,22 +429,25 @@ impl Venue for Btr {
             tokens.iter().map(|(_, a)| (POOL, getRiskFlagsCall { tk: *a })).collect();
         let assets = call_many(cx.rpc, &asset_calls, At::Number(n)).await?;
         let flags = call_many(cx.rpc, &flag_calls, At::Number(n)).await?;
+        // Read every discovery, so an upgrade's new flag layout is picked up
+        // on the next pass.
+        let version = call_many(cx.rpc, &[(POOL, storageVersionCall {})], At::Number(n))
+            .await?
+            .pop()
+            .and_then(Result::ok)
+            .ok_or_else(|| VenueError::Chain("BTR storageVersion() read failed".into()))?;
+        let storage_version = u64::try_from(version)
+            .map_err(|_| VenueError::Chain(format!("BTR storageVersion {version} out of range")))?;
         let listing: Vec<Listing<'_>> = tokens
             .iter()
             .zip(assets.into_iter().zip(flags))
-            .map(|((key, _), (a, f))| Listing {
-                token_key: key,
-                read: match (a, f) {
-                    (Ok(a), Ok(f)) => Some((a.decimals, f)),
-                    _ => None,
-                },
-            })
+            .map(|((key, _), (a, f))| Listing { token_key: key, decimals: a.ok().map(|a| a.decimals), flags: f.ok() })
             .collect();
-        let found = quotable_markets(cx.registry, &listing)?;
+        let found = quotable_markets(cx.registry, storage_version, &listing)?;
         let count = found.len();
         // Merge, never replace: a market once quotable stays listed.
         self.merge(found);
-        tracing::info!(target: "venues", "BTR: {count} registered market(s) at block {n}");
+        tracing::info!(target: "venues", "BTR: {count} registered market(s) at block {n} (storageVersion {storage_version})");
         Ok(())
     }
 

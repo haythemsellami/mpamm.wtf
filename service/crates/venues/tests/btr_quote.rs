@@ -75,12 +75,16 @@ fn discovered() -> Vec<BtrMarket> {
         .tokens
         .iter()
         .filter(|(_, t)| Some(t.address_bytes()) != native)
-        .map(|(k, t)| Listing {
-            token_key: k,
-            read: Some(if ["USDC", "WMON", "WBTC"].contains(&k.as_str()) { (t.decimals, 16) } else { (0, 0) }),
+        .map(|(k, t)| {
+            let listed = ["USDC", "WMON", "WBTC"].contains(&k.as_str());
+            Listing {
+                token_key: k,
+                decimals: Some(if listed { t.decimals } else { 0 }),
+                flags: Some(if listed { 16 } else { 0 }),
+            }
         })
         .collect();
-    quotable_markets(reg, &listing).unwrap()
+    quotable_markets(reg, 12, &listing).unwrap()
 }
 
 /// The venue with only these discovered markets quotable (today's
