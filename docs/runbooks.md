@@ -52,6 +52,16 @@ build deployed (down ~2 s, since the files are staged before the restart), rolle
 (9 s) and deployed again, each start resuming at the cursor + 1 from the ring. A rollback
 restores the settings files deployed with the previous binary as well.
 
+Every venue must discover before the first block (fail-closed), so a protocol upgrade that
+breaks a venue's discovery stays hidden while the service runs (rediscovery only merges)
+and stops the next start. The journal shows it as `discover <venue>: …; retrying in Ns`,
+backing off to a minute. Rolling back does not help: the previous build discovers the same
+contract. Fix the venue module and deploy. On 2026-12-08, BTR's pool v14 upgrade (02:09Z)
+failed the next deploy at 20:59Z: down 9½ minutes, then a fixed build resumed at the cursor
+and was at the tip in seconds, trades and gas exact. A failed deploy leaves the rollback
+slot holding the build it restored, so the next deploy's `--rollback` returns to that
+build: check that it can still start before relying on it.
+
 A restart resumes at the cursor + 1: blocks still in the ring are replayed from it,
 older ones are read over RPC. Run 2026-11-27 on the shadow run: a 1 s and a 20 s
 outage, both resumed at the next block from the ring with 0 gaps. Run 2026-11-29: a
