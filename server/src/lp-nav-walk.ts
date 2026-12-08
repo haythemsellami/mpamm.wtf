@@ -1,4 +1,4 @@
-import { decodeBtrIndexUpdated, decodeBtrSwapLpFee, BTR_LP_REASON, type BtrLpEvent } from './venues/btr-lp.js';
+import { decodeBtrIndexUpdated, decodeBtrSwapLpFee, BTR_LP_REASON, type BtrLpEvent } from './lp-nav-events.js';
 import { walkLpNav, type LegSeed, type LpNavInc, type LpNavKind, type WalkEvent } from './lp-nav.js';
 
 /** The pre-v14 walk's log reader. Shared by the tracker and the check scripts,

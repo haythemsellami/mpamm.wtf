@@ -17,8 +17,8 @@ import { FillAttributor } from '../attribution.js';
 import { pairMidSeries, supportsHistoricalReference } from '../history/cex.js';
 import { curveComplete, curvePoints } from '../markout-curves.js';
 import { GasTracker } from '../gas.js';
-import { LpNavTracker } from '../lp-nav-tracker.js';
-import { lpNavDays, type LpNavDay } from '../lp-nav.js';
+import { LP_NAV_CURSOR_KEY, LpNavTracker } from '../lp-nav-tracker.js';
+import { LpNavDaysCache, type LpNavDay } from '../lp-nav.js';
 import { BTR_POOL } from '../venues/btr.js';
 import { DepthWorkerClient } from '../depth/worker-client.js';
 import { config } from '../config.js';
@@ -2336,9 +2336,11 @@ export class LiveDataSource extends BaseSource {
   }
 
   /** BTR LP PnL per UTC day, from the stored increments (lp-nav.ts lpNavDays).
-   *  A day with an unpriced non-zero increment carries pnlUsd null, never 0. */
+   *  A day with an unpriced non-zero increment carries pnlUsd null, never 0.
+   *  Recomputed only when the tracker's cursor has moved (LpNavDaysCache). */
+  private lpNavDaysCache = new LpNavDaysCache();
   lpNavSeries(): LpNavDay[] {
-    return lpNavDays(this.store.lpNavDayGroups(BTR_POOL));
+    return this.lpNavDaysCache.get(String(this.store.getMeta(LP_NAV_CURSOR_KEY) ?? ''), () => this.store.lpNavDayGroups(BTR_POOL));
   }
 
   /** QUOTE_UPDATE_BURN series — straight from daily_gas (tiny table). */

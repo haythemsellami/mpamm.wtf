@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DailyVolume } from '@shared';
-import { fmtLpBreakdown, fmtLpPnl, LP_PNL_NOTE, lpBreakdownWindow, lpPnlWindowUsd } from './Volume';
+import { fmtLpBreakdown, fmtLpPnl, fmtLpPnlWindow, LP_PNL_NOTE, lpBreakdownWindow, lpPnlUnpricedDays, lpPnlWindowUsd } from './Volume';
 
 const day = (utcDay: string, btr: number | null | undefined, breakdown: { feesUsd: number; yieldUsd: number; writedownUsd: number; otherUsd: number } | null = null): DailyVolume => ({
   utcDay,
@@ -25,10 +25,24 @@ describe('LP PnL (NAV) column — BTR only', () => {
     expect(fmtLpPnl(lpPnlWindowUsd('btr', [day('2026-12-01', undefined)]))).toBe('—');
   });
 
-  it('sums the priced BTR days in the window and skips unpriced ones', () => {
-    const days = [day('2026-12-01', 2_000_000), day('2026-12-02', null), day('2026-12-03', 500_000)];
+  it('sums the BTR days when every one in the window is priced', () => {
+    const days = [day('2026-12-01', 2_000_000), day('2026-12-03', 500_000)];
     expect(lpPnlWindowUsd('btr', days)).toBe(2_500_000);
-    expect(fmtLpPnl(lpPnlWindowUsd('btr', days))).toBe('$2.50M');
+    expect(fmtLpPnlWindow('btr', days)).toBe('$2.50M');
+  });
+
+  it('a window with an unpriced BTR day has no total: the cell shows the count, never a partial sum', () => {
+    const days = [day('2026-12-01', 2_000_000), day('2026-12-02', null), day('2026-12-03', 500_000)];
+    expect(lpPnlWindowUsd('btr', days)).toBeNull();
+    expect(lpPnlUnpricedDays('btr', days)).toBe(1);
+    expect(fmtLpPnlWindow('btr', days)).toBe('— · 1 day unpriced');
+    expect(fmtLpPnlWindow('btr', [day('2026-12-02', null), day('2026-12-03', null)])).toBe('— · 2 days unpriced');
+  });
+
+  it('a day with no LP row at all is not an unpriced day', () => {
+    const days = [day('2026-12-01', 2_000_000), day('2026-12-02', undefined)];
+    expect(lpPnlUnpricedDays('btr', days)).toBe(0);
+    expect(fmtLpPnlWindow('btr', days)).toBe('$2.00M');
   });
 
   it('keeps the sign of a negative NAV change', () => {
@@ -48,7 +62,7 @@ describe('LP PnL breakdown: only where the server has one', () => {
     const days = [day('2026-12-01', 2_250_000, bd), day('2026-12-02', 1_000_000)];
     const b = lpBreakdownWindow(days);
     expect(b).toEqual({ days: 1, feesUsd: 2_000_000, yieldUsd: 500_000, writedownUsd: -250_000, otherUsd: 0 });
-    expect(fmtLpBreakdown(b)).toBe('Breakdown, 1 pre-v14 day with IndexUpdated: fees $2.00M · yield $500k · writedown −$250k · other $0k');
+    expect(fmtLpBreakdown(b)).toBe('Breakdown, 1 pre-v14 day with index events: fees $2.00M · yield $500k · writedown −$250k · other $0k');
   });
 
   it('the legend names every breakdown part the line shows, and says NAV only elsewhere', () => {

@@ -84,19 +84,33 @@ const axisOf = (arr: Bucket[], gran: string): { label: string; left: string }[] 
 };
 
 /** Legend for the LP PnL column: the header tooltip and the footnote under VENUE_BREAKDOWN show exactly this text. */
-export const LP_PNL_NOTE = 'LP PnL (NAV): per BTR leg, lpTotalSupply × change in liquidityIndexWad per share, over each interval, in USD at that interval\'s price (UTC hour start; block time for a pre-v14 event or a v14 Swap14 block). Deposits and withdrawals do not move it. Breakdown: fees = swap LP fee and FEE credits, yield = YIELD, writedown = WRITEDOWN, other = DONATE and EXIT_KEEP. Shown for pre-v14 days with IndexUpdated events; every other day is NAV only.';
+export const LP_PNL_NOTE = 'LP PnL (NAV): per BTR leg, lpTotalSupply × change in liquidityIndexWad per share, over each interval, in USD at that interval\'s price (UTC hour start; block time for a pre-v14 event or a v14 Swap14 block). Deposits and withdrawals do not move it. Breakdown: fees = swap LP fee and FEE credits, yield = YIELD, writedown = WRITEDOWN, other = DONATE and EXIT_KEEP. Shown for pre-v14 days with index events (Swapped or IndexUpdated); every other day is NAV only. A day with no price shows its count instead of a total.';
 
-/** BTR LP PnL (NAV) over a window: the sum of BTR's daily NAV changes that are
- *  priced. null when no day in the window is priced, and always null for any
- *  other venue (the column is BTR-only). */
+/** BTR LP PnL (NAV) over a window: the sum of its days, only when every BTR day
+ *  in it is priced. null for any other venue, when no BTR day has a value, and
+ *  when any day has a row with no price (a partial sum would read as the total). */
 export function lpPnlWindowUsd(venueId: string, days: readonly DailyVolume[]): number | null {
-  if (venueId !== 'btr') return null;
+  if (venueId !== 'btr' || lpPnlUnpricedDays(venueId, days) > 0) return null;
   let sum: number | null = null;
   for (const x of days) {
     const v = x.lpPnlNavUsd?.btr;
     if (v != null) sum = (sum ?? 0) + v;
   }
   return sum;
+}
+
+/** BTR days in the window whose LP row has no price (lpPnlNavUsd.btr is null). */
+export function lpPnlUnpricedDays(venueId: string, days: readonly DailyVolume[]): number {
+  if (venueId !== 'btr') return 0;
+  return days.filter((x) => x.lpPnlNavUsd?.btr === null).length;
+}
+
+/** Cell text for LP PnL (NAV) over a window: '—' for no value, '— · n days unpriced'
+ *  when a day has no price, never 0. */
+export function fmtLpPnlWindow(venueId: string, days: readonly DailyVolume[]): string {
+  const n = lpPnlUnpricedDays(venueId, days);
+  if (n > 0) return `— · ${n} ${n === 1 ? 'day' : 'days'} unpriced`;
+  return fmtLpPnl(lpPnlWindowUsd(venueId, days));
 }
 
 /** Cell text for LP PnL (NAV): '—' for a missing value, never 0. fmtVolUsd only
@@ -125,7 +139,7 @@ export function lpBreakdownWindow(days: readonly DailyVolume[]): { days: number;
 /** The breakdown line under the LP PnL footnote, or null when no day in the window has one. */
 export function fmtLpBreakdown(b: ReturnType<typeof lpBreakdownWindow>): string | null {
   if (!b) return null;
-  return `Breakdown, ${b.days} pre-v14 ${b.days === 1 ? 'day' : 'days'} with IndexUpdated: fees ${fmtLpPnl(b.feesUsd)} · yield ${fmtLpPnl(b.yieldUsd)} · writedown ${fmtLpPnl(b.writedownUsd)} · other ${fmtLpPnl(b.otherUsd)}`;
+  return `Breakdown, ${b.days} pre-v14 ${b.days === 1 ? 'day' : 'days'} with index events: fees ${fmtLpPnl(b.feesUsd)} · yield ${fmtLpPnl(b.yieldUsd)} · writedown ${fmtLpPnl(b.writedownUsd)} · other ${fmtLpPnl(b.otherUsd)}`;
 }
 
 export function VolumeTab() {
@@ -496,7 +510,7 @@ export function VolumeTab() {
         swaps: brkSwaps[k].toLocaleString(),
         peakV: pk.v, peakDay: pk.day,
         first: firstInWin,
-        lpPnl: fmtLpPnl(lpPnlWindowUsd(s.id, kDays)),
+        lpPnl: fmtLpPnlWindow(s.id, kDays),
       };
     });
     const brkLabel = kS === 0 && kE === nd - 1 ? 'ALL-TIME' : 'WINDOW';
@@ -643,7 +657,7 @@ export function VolumeTab() {
       msBotName: series[0].name,
       msBotPct: (series[0].val(mLast) / lt * 100).toFixed(1) + '%',
       msBotColor: msLabelColor(series[0].color),
-      brk, brkTotalVol: f(kTot), brkTotalSwaps: brkSwapTotal.toLocaleString(), brkTotalLp: fmtLpPnl(lpPnlWindowUsd('btr', kDays)),
+      brk, brkTotalVol: f(kTot), brkTotalSwaps: brkSwapTotal.toLocaleString(), brkTotalLp: fmtLpPnlWindow('btr', kDays),
       brkLpBreakdown: fmtLpBreakdown(lpBreakdownWindow(kDays)),
       volScopeNote: scopeNote,
       ndCum: ncd, ndMs: nmd,

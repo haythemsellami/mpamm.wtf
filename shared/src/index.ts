@@ -159,13 +159,6 @@ export const TOKENS: Record<string, TokenInfo> = {
   USDT0: { symbol: 'USDT0', address: '0xe7cd86e13ac4309349f30b3435a9d337750fc82d', decimals: 6, stable: true, usdCross: 'USDT/USD' }, // Tether's omnichain USDT — ≡ USDT, no cross
   AUSD: { symbol: 'AUSD', address: '0x00000000efe302beaa2b3e6e1b18d08d69a9012a', decimals: 6, stable: true, usdCross: 'AUSD/USD' }, // no USDT cross; Kraken lists AUSD/USD
   USD1: { symbol: 'USD1', address: '0x111111d2bf19e43c34263401e0cad979ed1cdb61', decimals: 18, stable: true, usdtCross: 'USD1USDT' },
-  // BTR pool legs (sdk deployments; BTR state API). USD stables, priced at $1 like USDC/USD1.
-  GHO: { symbol: 'GHO', address: '0xfc421ad3c883bf9e7c4f42de845c4e4405799e73', decimals: 18, stable: true },
-  MUSD: { symbol: 'MUSD', address: '0xaca92e438df0b2401ff60da7e4337b687a2435da', decimals: 6, stable: true },
-  // yield-bearing (Maple). Priced at $1 for now: the accrued yield is NOT in the USD value. ponytail: a rate feed, upgrade path: price the share by its rate.
-  SYRUPUSDC: { symbol: 'syrupUSDC', address: '0xab6e5a0c3799d020c790d34f7b2c02639e238af7', decimals: 6, stable: true },
-  USDAT: { symbol: 'USDAT', address: '0x0bb150dfa86ea5d7742f07fefcd8e8eda81d64ef', decimals: 6, stable: true },
-  USDE: { symbol: 'USDe', address: '0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34', decimals: 18, stable: true },
   WMON: { symbol: 'WMON', address: WMON_ADDRESS, decimals: 18, stable: false },
   MON: { symbol: 'MON', address: NATIVE_MON, decimals: 18, stable: false },
   WBTC: { symbol: 'WBTC', address: '0x0555e30da8f98308edb960aa94c0db47230d2b9c', decimals: 8, stable: false },
@@ -902,7 +895,7 @@ export type NoteCode =
   // QUOTE_UPDATE_BURN accrual (server/src/gas.ts)
   | 'gas.scan.start' | 'gas.series.reset' | 'gas.scan.paused'
   // BTR LP NAV tracker (server/src/lp-nav-tracker.ts)
-  | 'lp.nav.paused'
+  | 'lp.nav.paused' | 'lp.nav.seam'
   | 'gas.range.skipped' | 'gas.destination.conflict' | 'gas.mode.mixed'
   // CEX reference feeds
   | 'reference.starved' | 'reference.recovered'
@@ -937,7 +930,7 @@ export const NOTE_LEVEL: Record<NoteCode, NoteLevel> = {
   'markout.paused': 'warn', 'markout.range.skipped': 'warn', 'markout.market.unregistered': 'warn',
   'gas.scan.start': 'info', 'gas.series.reset': 'info', 'gas.scan.paused': 'warn',
   'gas.range.skipped': 'warn', 'gas.destination.conflict': 'warn', 'gas.mode.mixed': 'warn',
-  'lp.nav.paused': 'warn',
+  'lp.nav.paused': 'warn', 'lp.nav.seam': 'warn',
   'reference.starved': 'warn', 'reference.recovered': 'info', 'reference.parity': 'warn',
   'store.migrated': 'info', 'store.persist.failed': 'warn', 'store.swaps.drift': 'warn',
   'source.sim': 'info',

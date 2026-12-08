@@ -74,6 +74,20 @@ export function incUsd(raw: bigint, decimals: number, px: number | null): number
   return (Number(raw) / 10 ** decimals) * px;
 }
 
+/**
+ * BTR legs outside the shared token registry that the LP NAV prices at $1. Scoped
+ * to this path: they are not registry stables, so no venue's gating changes.
+ * syrupUSDC accrues yield that is not in this value (its rate is not read).
+ * ponytail: a rate feed for syrupUSDC, upgrade path: read the share's rate on chain.
+ */
+export const LP_NAV_USD_LEGS: ReadonlySet<string> = new Set([
+  '0xfc421ad3c883bf9e7c4f42de845c4e4405799e73', // GHO
+  '0xaca92e438df0b2401ff60da7e4337b687a2435da', // MUSD
+  '0xab6e5a0c3799d020c790d34f7b2c02639e238af7', // SYRUPUSDC
+  '0x0bb150dfa86ea5d7742f07fefcd8e8eda81d64ef', // USDAT
+  '0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34', // USDE
+]);
+
 /** Live price for a sample at most this old (seconds). Older samples are priced
  *  from the closed-day archive at their own time, never from the live price. A
  *  live sample is priced when the tracker processes it, at most this long after it. */
@@ -142,7 +156,7 @@ export function walkLpNav(events: readonly WalkEvent[], seeds: ReadonlyMap<strin
   return { incs, state };
 }
 
-/** The breakdown of one day, USD. Present only for a pre-v14 day with IndexUpdated events. */
+/** The breakdown of one day, USD. Present only for a pre-v14 day with index events (see lpNavDays). */
 export interface LpNavBreakdown {
   /** swap LP fee (raised into the out leg's index by Swapped) and FEE-reason credits */
   feesUsd: number;
@@ -181,12 +195,13 @@ export function utcDayOfSec(ts: number): string {
   return new Date(ts * 1000).toISOString().slice(0, 10);
 }
 
-const INDEX_KINDS: ReadonlySet<LpNavKind> = new Set<LpNavKind>(['fee', 'yield', 'writedown', 'other']);
+const INDEX_KINDS: ReadonlySet<LpNavKind> = new Set<LpNavKind>(['swap', 'fee', 'yield', 'writedown', 'other']);
 
 /**
  * UTC days from their (day, kind) groups. A day's breakdown exists only when
- * the day has IndexUpdated events (an index-event kind) and no sampled 'nav'
- * increment, so its parts sum to its PnL and no part is missing.
+ * the day has index events (a pre-v14 Swapped or IndexUpdated, any kind but
+ * 'nav') and no sampled 'nav' increment, and no unpriced one, so its parts sum
+ * to its PnL and no part is missing.
  */
 export function lpNavDays(groups: readonly LpNavGroup[]): LpNavDay[] {
   const byDay = new Map<number, LpNavGroup[]>();
@@ -213,6 +228,24 @@ export function lpNavDays(groups: readonly LpNavGroup[]): LpNavDay[] {
     out.push({ utcDay: utcDayOfSec(day), pnlUsd: unpriced ? null : usd, unpriced, breakdown });
   }
   return out;
+}
+
+/**
+ * The UTC-day series, recomputed only when its key changes. The key is the
+ * tracker's cursor: every commit moves it, so the /volume route reads the
+ * stored groups once per commit, not once per request.
+ */
+export class LpNavDaysCache {
+  private key: string | undefined;
+  private days: LpNavDay[] = [];
+
+  get(key: string, load: () => LpNavGroup[]): LpNavDay[] {
+    if (key !== this.key) {
+      this.days = lpNavDays(load());
+      this.key = key;
+    }
+    return this.days;
+  }
 }
 
 /** Seconds timestamps of every multiple of `stepSec` in [fromSec, toSec]. */

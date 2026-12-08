@@ -338,12 +338,11 @@ export function startServer(source: DataSource): Server {
     // BTR LP PnL rides on each day, with its breakdown where one exists; a day
     // with LP PnL but no volume still appears, so no LP day is dropped.
     const lpByDay = new Map(source.lpNavSeries().map((d) => [d.utcDay, d]));
-    const vids = venueMeta().map((v) => v.id);
-    const withLp = (d: DailyVolume): DailyVolume => ({
-      ...d,
-      lpPnlNavUsd: Object.fromEntries(vids.map((v) => [v, v === 'btr' ? (lpByDay.get(d.utcDay)?.pnlUsd ?? null) : null])),
-      lpPnlBreakdownUsd: Object.fromEntries(vids.map((v) => [v, v === 'btr' ? (lpByDay.get(d.utcDay)?.breakdown ?? null) : null])),
-    });
+    // a day with no LP row carries no LP key (the client shows a dash); a row with no price carries btr: null (unpriced)
+    const withLp = (d: DailyVolume): DailyVolume => {
+      const lp = lpByDay.get(d.utcDay);
+      return lp ? { ...d, lpPnlNavUsd: { btr: lp.pnlUsd }, lpPnlBreakdownUsd: { btr: lp.breakdown } } : d;
+    };
     const volume = source.getVolume();
     const seen = new Set(volume.map((d) => d.utcDay));
     let days = [...volume, ...[...lpByDay.keys()].filter((k) => !seen.has(k)).map((utcDay) => ({ utcDay, byVenue: {}, partial: false }))]

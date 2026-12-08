@@ -8,7 +8,8 @@ import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VolumeStore, type LpNavIncRow, type LpNavStateRow } from '../db.js';
-import { BTR_LP_LEGS, CallPacer, DAY_SEC, LP_NAV_V14_BLOCK, lpNavDays, marksIn, navIncRaw, incUsd, priceAtTime, walkLpNav, type LpNavGroup } from '../lp-nav.js';
+import { config } from '../config.js';
+import { BTR_LP_LEGS, CallPacer, DAY_SEC, LP_NAV_USD_LEGS, LP_NAV_V14_BLOCK, LpNavDaysCache, lpNavDays, marksIn, navIncRaw, incUsd, priceAtTime, walkLpNav, type LpNavGroup } from '../lp-nav.js';
 import { preV14Increments } from '../lp-nav-walk.js';
 
 const WAD = 10n ** 18n;
@@ -124,8 +125,10 @@ describe('lpNavDays: UTC day PnL and breakdown', () => {
     }]);
   });
 
-  it('a day with swap accrual only has no breakdown: NAV only', () => {
-    expect(lpNavDays([g(T0, 'swap', 10)])[0].breakdown).toBeNull();
+  it('a pre-v14 day with only Swapped LP fees has the breakdown: its swap fees, which sum to the PnL', () => {
+    expect(lpNavDays([g(T0, 'swap', 10)])[0]).toEqual({
+      utcDay: '2026-12-06', pnlUsd: 10, unpriced: 0, breakdown: { feesUsd: 10, yieldUsd: 0, writedownUsd: 0, otherUsd: 0 },
+    });
   });
 
   it('a v14 day is NAV only', () => {
@@ -180,30 +183,45 @@ describe('preV14Increments: decoded logs → increments (the tracker and the che
   });
 });
 
-describe('the five BTR legs with no registry entry are now USD stables', () => {
-  const FIVE = ['GHO', 'MUSD', 'SYRUPUSDC', 'USDAT', 'USDE'] as const;
+describe('the five BTR legs outside the registry: $1 for the LP NAV only', () => {
+  const FIVE: Record<string, string> = {
+    GHO: '0xfc421ad3c883bf9e7c4f42de845c4e4405799e73',
+    MUSD: '0xaca92e438df0b2401ff60da7e4337b687a2435da',
+    SYRUPUSDC: '0xab6e5a0c3799d020c790d34f7b2c02639e238af7',
+    USDAT: '0x0bb150dfa86ea5d7742f07fefcd8e8eda81d64ef',
+    USDE: '0x5d3a1ff2b6bab83b63cd9ad0787074081a52ef34',
+  };
 
-  it('each is a registry token at its BTR address and decimals, stable', () => {
-    for (const key of FIVE) {
-      const t = TOKENS[key];
-      const leg = BTR_LP_LEGS.find((l) => l.leg === t?.address.toLowerCase());
-      expect(t?.stable, key).toBe(true);
-      expect(leg?.decimals, key).toBe(t.decimals);
+  it('each is a BTR pool leg in the LP NAV $1 set', () => {
+    for (const [key, addr] of Object.entries(FIVE)) {
+      expect(BTR_LP_LEGS.some((l) => l.leg === addr), key).toBe(true);
+      expect(LP_NAV_USD_LEGS.has(addr), key).toBe(true);
     }
   });
 
-  it('a day with a move in one of them has a non-null BTR daily value, priced as the tracker prices it', async () => {
-    const t = TOKENS.GHO;
-    const now = T0 + 10 * DAY_SEC;
-    // the tracker's own call: stable flag from the registry, $1
-    const px = await priceAtTime({ tsSec: T0 + 3_600, nowSec: now, stable: !!t.stable, live: () => 0, archive: async () => null });
-    expect(px).toBe(1);
-    // 6,000 GHO, index up 0.01%: 0.6 GHO
-    const raw = navIncRaw(6_000n * WAD, WAD, WAD + WAD / 10_000n);
-    const usd = incUsd(raw, t.decimals, px);
-    const [day] = lpNavDays([{ day: T0, kind: 'fee', n: 1, usd: usd ?? 0, unpriced: usd === null ? 1 : 0 }]);
-    expect(day.pnlUsd).not.toBeNull();
-    expect(day.pnlUsd).toBeCloseTo(0.6, 9);
+  it('none is a registry stable, so no venue gating changes (the flag is global)', () => {
+    for (const [key, addr] of Object.entries(FIVE)) {
+      expect(Object.values(TOKENS).some((t) => t.address.toLowerCase() === addr && t.stable), key).toBe(false);
+    }
+  });
+});
+
+describe('LpNavDaysCache: recomputed only when the cursor moves', () => {
+  it('reads the store once per cursor value', () => {
+    const cache = new LpNavDaysCache();
+    let loads = 0;
+    const load = () => { loads++; return [{ day: T0, kind: 'fee' as const, n: 1, usd: 2, unpriced: 0 }]; };
+    cache.get('100', load);
+    cache.get('100', load);
+    expect(loads).toBe(1);
+    expect(cache.get('200', load)[0].pnlUsd).toBe(2);
+    expect(loads).toBe(2);
+  });
+});
+
+describe('LP_NAV_METRIC is opt-in', () => {
+  it('the tracker is off unless LP_NAV_METRIC=on', () => {
+    expect(config.lpNavMetric).toBe(false);
   });
 });
 
