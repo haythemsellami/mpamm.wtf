@@ -167,18 +167,19 @@ describe('BTR quote of stable/stable crosses', () => {
   });
 });
 
-describe('stable crosses are listed for BTR only (explicit venue scope)', () => {
-  // WOOFi, ThogAMM and Uniswap v4 iterate PAIRS, so the cross is excluded there by
-  // an explicit `isStableCross` skip: their stable-cross history is not backfilled.
-  it('WOOFi does not register a stable cross, although both tokens are in its pool', async () => {
+describe('stable crosses are listed for every venue whose pool holds both stables', () => {
+  // WOOFi, ThogAMM and Uniswap v4 iterate PAIRS with no cross skip. ThogAMM's
+  // history is backfilled by its own 'stable-crosses' revision; WOOFi has never
+  // swapped two stables, and Uniswap v4 is quote-only.
+  it('WOOFi registers the crosses for its decode table', async () => {
     const { woofiMarketFor } = await import('../woofi.js');
-    expect(woofiMarketFor(addr('USDC'), addr('USDT0'))).toBeUndefined();
-    expect(woofiMarketFor(addr('AUSD'), addr('USDC'))).toBeUndefined();
+    expect(woofiMarketFor(addr('USDC'), addr('USDT0'))?.market).toBe('USDC/USDT0');
+    expect(woofiMarketFor(addr('AUSD'), addr('USDC'))?.market).toBe('USDC/AUSD');
   });
 
-  it('ThogAMM lists no stable cross for the same tokens', async () => {
+  it('ThogAMM lists the three crosses for a pool holding the three stables', async () => {
     const { thogammMarketsForTokens } = await import('../thogamm.js');
     const markets = thogammMarketsForTokens([addr('USDC'), addr('USDT0'), addr('AUSD'), addr('WMON')]);
-    expect(markets.map((m) => m.market)).not.toEqual(expect.arrayContaining(['USDC/USDT0', 'USDC/AUSD', 'USDT0/AUSD']));
+    expect(markets.map((m) => m.market)).toEqual(expect.arrayContaining(['USDC/USDT0', 'USDC/AUSD', 'USDT0/AUSD']));
   });
 });

@@ -1,6 +1,6 @@
 import { parseAbi, keccak256, encodeAbiParameters } from 'viem';
 import type { QuoteRow, VenueMeta, Pair } from '@shared';
-import { PAIRS, TOKENS, NATIVE_MON, isStableCross } from '@shared';
+import { PAIRS, TOKENS, NATIVE_MON } from '@shared';
 import type { VenueAdapter, AdapterContext } from './adapter.js';
 import { createQuoteOutageReporter } from './quote-health.js';
 
@@ -105,8 +105,6 @@ export function createUniswapAdapter(): VenueAdapter {
       type Cand = { pair: Pair; key: PoolKey; base: NonNullable<ReturnType<typeof currencyFor>>; quote: NonNullable<ReturnType<typeof currencyFor>>; id: `0x${string}` };
       const cands: Cand[] = [];
       for (const pair of PAIRS) {
-        // Stable crosses excluded by design (see woofi.ts): no backfilled history.
-        if (isStableCross(pair)) continue;
         const [bSym, qSym] = pair.symbol.split('/');
         const base = currencyFor(bSym), quote = currencyFor(qSym);
         if (!base || !quote) continue;

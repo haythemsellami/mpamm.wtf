@@ -217,8 +217,8 @@ describe('decodeWoofiSwap (real Monad fixtures)', () => {
 
   it('skips unregistered pairs and malformed logs without wedging the cursor', () => {
     const swap = (patch: Record<string, unknown>) => ({ ...sell, args: { ...sell.args, ...patch } });
-    // stable↔stable has no base asset to benchmark
-    expect(decodeWoofiSwap(swap({ fromToken: TOKENS.USDC.address, toToken: TOKENS.USDT0.address }), 0)).toBeNull();
+    // USD1 has no registered cross with USDC (only USDC/USDT0, USDC/AUSD and USDT0/AUSD are)
+    expect(decodeWoofiSwap(swap({ fromToken: TOKENS.USDC.address, toToken: TOKENS.USD1.address }), 0)).toBeNull();
     // a token the registry doesn't know
     expect(decodeWoofiSwap(swap({ fromToken: '0x1111111111111111111111111111111111111111' }), 0)).toBeNull();
     expect(decodeWoofiSwap(swap({ toAmount: 0n }), 0)).toBeNull();
@@ -252,13 +252,14 @@ describe('WOOFi registered-market table', () => {
     }
   });
 
-  it('never resolves native MON, and leaves unregistered crosses out', () => {
+  it('never resolves native MON, and leaves unregistered stable pairs out', () => {
     for (const m of woofiMarkets().values()) {
       expect(m.base.address).not.toBe(TOKENS.MON.address);
       expect(m.quote.address).not.toBe(TOKENS.MON.address);
     }
-    // Stable/stable pairs remain unregistered (no base-asset benchmark).
-    expect(woofiMarketFor(TOKENS.USDC.address, TOKENS.AUSD.address)).toBeUndefined();
+    // a registered stable cross resolves; a stable pair with no cross (USD1) does not
+    expect(woofiMarketFor(TOKENS.AUSD.address, TOKENS.USDC.address)?.market).toBe('USDC/AUSD');
+    expect(woofiMarketFor(TOKENS.USDC.address, TOKENS.USD1.address)).toBeUndefined();
   });
 });
 

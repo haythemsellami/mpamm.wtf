@@ -1,6 +1,6 @@
 import { parseAbi } from 'viem';
 import type { Fill, QuoteRow, Side, TokenInfo, VenueMeta } from '@shared';
-import { NATIVE_MON, PAIRS, TOKENS, isStableCross } from '@shared';
+import { NATIVE_MON, PAIRS, TOKENS } from '@shared';
 import { fromUnits, shortHex, toUnits } from '../util.js';
 import type { AdapterContext, LogBundle, VenueAdapter } from './adapter.js';
 import { pairKey, tokenKeysForPair } from './pair-tokens.js';
@@ -146,10 +146,9 @@ export interface WoofiMarket {
 export function woofiMarkets(): Map<string, WoofiMarket> {
   const out = new Map<string, WoofiMarket>();
   for (const pair of PAIRS) {
-    // Stable crosses are excluded by design: WOOFi's stable/stable history is
-    // not backfilled, and its lifetime would be compared against BTR's. Re-list
-    // them with a 'markets' history revision once verified on chain.
-    if (isStableCross(pair)) continue;
+    // Stable crosses included: WOOFi has never swapped two stables (WooSwap
+    // topic scan from its first swap to 2026-12-08), so there is no history to
+    // backfill. One that lands from now on is decoded like any other pair.
     const keys = tokenKeysForPair(pair);
     if (!keys) continue;
     const [baseKey, quoteKey] = keys;

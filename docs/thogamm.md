@@ -33,12 +33,12 @@ keeper-gas methodology; the tracker deduplicates by transaction.
 
 ## xStock references
 
-The November 27 registry has 18 tokens. The dashboard tracks all 150 unordered
-non-stable/stable or non-stable/non-stable pairs (300 directions), including
-125 xStock pairs and XAUt/WBTC. The three stable/stable crosses (USDC/USDT0,
-USDC/AUSD, USDT0/AUSD) are excluded by design: ThogAMM's stable-cross history is
-not backfilled, so its totals would compare a few days against BTR's lifetime.
-They are listed for BTR only until a 'markets' revision backfills them.
+The November 27 registry has 18 tokens. The dashboard tracks all 153 unordered
+pairs (306 directions): the 150 non-stable/stable or non-stable/non-stable
+pairs, including 125 xStock pairs and XAUt/WBTC, plus the three stable/stable
+crosses (USDC/USDT0, USDC/AUSD, USDT0/AUSD). The crosses' history is backfilled by the
+`stable-crosses` markets revision from 2026-09-30, ThogAMM's first stable/stable
+swap: 1,999 swaps, about $2.40M, to 2026-12-08.
 
 | Token | Monad ERC-20 (18 decimals) | Kraken v2 book |
 | --- | --- | --- |
