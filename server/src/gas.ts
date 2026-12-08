@@ -21,21 +21,26 @@ const sourceAddrs = (s: GasSource) => (Array.isArray(s.address) ? s.address : [s
  *  an address twice is NOT a change. A relay route contributes one
  *  `target@relay:selector:word` token per target it covers: the token names
  *  its target, so adding a relay dates like adding a destination (no routed
- *  tx can predate the target's creation) — see sigAddresses. */
+ *  tx can predate the target's creation) — see sigAddresses. A selector-filtered
+ *  destination is `address?selector`: the filter changes which past txs it
+ *  counted, so adding one is a change like adding a destination. */
 export function gasSourcesSignature(sources: GasSource[]): string {
   const tokens = sources.flatMap((s) => {
     const addrs = sourceAddrs(s);
+    const selector = s.mode === 'blocks' ? s.selector?.toLowerCase() : undefined;
+    const own = selector ? addrs.map((a) => `${a}?${selector}`) : addrs;
     const relays = s.mode === 'blocks' ? s.relays ?? [] : [];
-    return [...addrs, ...relays.flatMap((r) =>
+    return [...own, ...relays.flatMap((r) =>
       addrs.map((a) => `${a}@${r.address.toLowerCase()}:${r.selector.toLowerCase()}:${r.targetWord}`))];
   });
   return [...new Set(tokens)].sort().join(',');
 }
 
 /** The distinct destination contracts named by signature tokens (a relay
- *  token `target@…` names its target). */
+ *  token `target@…` and a filtered token `address?selector` name their target
+ *  address). */
 export function sigAddresses(tokens: string[]): `0x${string}`[] {
-  return [...new Set(tokens.map((t) => t.split('@')[0]).filter(Boolean))] as `0x${string}`[];
+  return [...new Set(tokens.map((t) => t.split(/[@?]/)[0]).filter(Boolean))] as `0x${string}`[];
 }
 
 /** True when the signature is exactly ONE route — one destination, no relay.
@@ -119,6 +124,25 @@ export function relayedTxHashes(txs: readonly any[], relays: readonly BlockRelay
         out.add(String(tx.hash).toLowerCase());
         break;
       }
+    }
+  }
+  return out;
+}
+
+/** One blocks-mode destination set and its optional calldata filter (GasSource.selector). */
+export interface BlockMatch { targets: ReadonlySet<string>; selector?: string }
+
+/** Hashes of the block's txs that count toward a venue's gas: direct txs whose
+ *  tx.to is a target (and, when the match names a selector, whose calldata
+ *  opens with it), plus relay-routed txs (relayedTxHashes). Selector filters
+ *  apply to direct txs only; a relayed route is matched on its relay's selector. */
+export function countedTxHashes(txs: readonly any[], matches: readonly BlockMatch[], relays: readonly BlockRelay[]): Set<string> {
+  const out = relayedTxHashes(txs, relays);
+  for (const tx of txs) {
+    const to = String(tx?.to ?? '').toLowerCase();
+    const input = String(tx?.input ?? '').toLowerCase();
+    if (matches.some((m) => m.targets.has(to) && (!m.selector || input.startsWith(m.selector)))) {
+      out.add(String(tx.hash).toLowerCase());
     }
   }
   return out;
@@ -415,12 +439,16 @@ export class GasTracker {
     if (mode === 'logs') await this.tailLogs(vid, name, sources, cursor, head, cursorKey);
     else {
       // one cursor, N destinations: a migrating venue lists old + new update
-      // contracts and the single block walk counts txs to any of them.
-      const addrs = new Set(sources.flatMap(sourceAddrs));
+      // contracts and the single block walk counts txs to any of them. Each
+      // source keeps its own selector filter (see GasSource.selector).
+      const matches: BlockMatch[] = sources.map((s) => ({
+        targets: new Set(sourceAddrs(s)),
+        selector: s.mode === 'blocks' ? s.selector?.toLowerCase() : undefined,
+      }));
       // a relay only ever routes to the targets of the source declaring it
       const relays: BlockRelay[] = sources.flatMap((s) => (s.mode === 'blocks' ? s.relays ?? [] : [])
         .map((r) => ({ to: r.address.toLowerCase(), selector: r.selector.toLowerCase(), word: r.targetWord, targets: new Set(sourceAddrs(s)) })));
-      await this.tailBlocks(vid, addrs, relays, cursor, head, cursorKey);
+      await this.tailBlocks(vid, matches, relays, cursor, head, cursorKey);
     }
   }
 
@@ -659,8 +687,11 @@ export class GasTracker {
   }
 
   // ── blocks mode: no events — sample block receipts, scale by stride ────────
-  private async tailBlocks(vid: string, targets: ReadonlySet<string>, relays: readonly BlockRelay[], cursor: bigint, head: bigint, cursorKey: string): Promise<void> {
+  private async tailBlocks(vid: string, matches: readonly BlockMatch[], relays: readonly BlockRelay[], cursor: bigint, head: bigint, cursorKey: string): Promise<void> {
     const stride = BigInt(Math.max(1, config.gasSampleStrideBlocks));
+    // calldata is needed only for a selector filter or a relay — otherwise the
+    // receipts' own tx.to is enough and the block stays header-sized
+    const needTxs = relays.length > 0 || matches.some((m) => m.selector !== undefined);
     const acc = new Map<string, { mon: number; txs: number }>();
     let sinceCommit = 0;
     // TIME SLICE — same contract as tailLogs: yield after `budget` segments,
@@ -679,13 +710,14 @@ export class GasTracker {
         try {
           const [receipts, block] = await allPreferAvailability<any>([
             this.rpc(() => this.client.request({ method: 'eth_getBlockReceipts', params: [`0x${cursor.toString(16)}`] }) as Promise<any>),
-            // full txs only when a relay needs calldata — otherwise just the header
-            this.rpc(() => this.client.getBlock({ blockNumber: cursor, includeTransactions: relays.length > 0 }) as Promise<any>),
+            // full txs only when calldata is needed (needTxs) — otherwise just the header
+            this.rpc(() => this.client.getBlock({ blockNumber: cursor, includeTransactions: needTxs }) as Promise<any>),
           ]);
-          const relayed = relays.length ? relayedTxHashes(block.transactions ?? [], relays) : new Set<string>();
+          const counted = needTxs ? countedTxHashes(block.transactions ?? [], matches, relays) : null;
           // includes reverted txs on purpose — Monad charges their full limit too.
-          const mine = ((receipts ?? []) as any[]).filter((rc: any) => targets.has(String(rc.to ?? '').toLowerCase())
-            || relayed.has(String(rc.transactionHash).toLowerCase()));
+          const mine = ((receipts ?? []) as any[]).filter((rc: any) => counted
+            ? counted.has(String(rc.transactionHash).toLowerCase())
+            : matches.some((m) => m.targets.has(String(rc.to ?? '').toLowerCase())));
           const mon = mine.reduce((a: number, rc: any) => a + Number(BigInt(rc.gasUsed) * BigInt(rc.effectiveGasPrice)) / 1e18, 0);
           const day = utcDay(Number(block.timestamp) * 1000);
           const e = acc.get(day) ?? { mon: 0, txs: 0 };
