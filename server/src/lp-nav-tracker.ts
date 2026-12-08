@@ -116,7 +116,8 @@ export class LpNavTracker {
 
   /** Block X = first block with ts ≥ target. The state for `target` is the one after block X−1. */
   private async stateBlockFor(targetSec: number, hi: number): Promise<number> {
-    const x = await this.rpc(() => blockAtOrAfter(targetSec, BigInt(hi + 1), (bn) => this.client.getBlock({ blockNumber: bn }) as Promise<{ timestamp: bigint }>));
+    // every getBlock of the bisection goes through the pacer, not only the first one
+    const x = await this.rpc(() => blockAtOrAfter(targetSec, BigInt(hi + 1), (bn) => this.read(() => this.client.getBlock({ blockNumber: bn }) as Promise<{ timestamp: bigint }>)));
     return Number(x) - 1;
   }
 
