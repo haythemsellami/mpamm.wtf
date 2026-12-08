@@ -616,6 +616,10 @@ export interface DailyVolume {
   byVenue: Record<string, VenueDaily>;
   /** true for today's still-accumulating bucket. */
   partial: boolean;
+  /** BTR LP PnL as the NAV change of the day (USD), keyed by VenueMeta.id.
+   *  Only 'btr' carries a number (or null when it is unpriced); every other
+   *  venue is null. Absent on rows the server did not attach it to. */
+  lpPnlNavUsd?: Record<string, number | null>;
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -875,6 +879,8 @@ export type NoteCode =
   | 'markout.paused' | 'markout.range.skipped' | 'markout.market.unregistered'
   // QUOTE_UPDATE_BURN accrual (server/src/gas.ts)
   | 'gas.scan.start' | 'gas.series.reset' | 'gas.scan.paused'
+  // BTR LP NAV tracker (server/src/lp-nav-tracker.ts)
+  | 'lp.nav.paused'
   | 'gas.range.skipped' | 'gas.destination.conflict' | 'gas.mode.mixed'
   // CEX reference feeds
   | 'reference.starved' | 'reference.recovered'
@@ -909,6 +915,7 @@ export const NOTE_LEVEL: Record<NoteCode, NoteLevel> = {
   'markout.paused': 'warn', 'markout.range.skipped': 'warn', 'markout.market.unregistered': 'warn',
   'gas.scan.start': 'info', 'gas.series.reset': 'info', 'gas.scan.paused': 'warn',
   'gas.range.skipped': 'warn', 'gas.destination.conflict': 'warn', 'gas.mode.mixed': 'warn',
+  'lp.nav.paused': 'warn',
   'reference.starved': 'warn', 'reference.recovered': 'info', 'reference.parity': 'warn',
   'store.migrated': 'info', 'store.persist.failed': 'warn', 'store.swaps.drift': 'warn',
   'source.sim': 'info',

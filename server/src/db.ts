@@ -13,6 +13,30 @@ export type CurveWrite = { id: string; curveBps: (number | null)[] };
  *  error, so a deleted fill can't wedge every later snapshot; the caller
  *  decides whether to retry. */
 export type SnapshotResult = { unmatchedCurves: string[] };
+/** One LP NAV sample of one leg (lp-nav.ts). `ts` is the nominal sample time: the
+ *  key with (pool, leg), so a re-walk upserts the same row. `indexWad` and `supply`
+ *  are decimal strings (uint72 and uint256). `px` is null when unpriced. */
+export interface LpNavSampleRow {
+  pool: string;
+  leg: string;
+  ts: number;
+  block: number;
+  src: 'boundary' | 'hour' | 'swap14';
+  indexWad: string;
+  supply: string;
+  decimals: number;
+  px: number | null;
+}
+/** The LP state of one leg as of the tracker cursor (seeds the next pass). */
+export interface LpNavStateRow {
+  pool: string;
+  leg: string;
+  block: number;
+  indexWad: string;
+  supply: string;
+  decimals: number;
+  lpToken: string | null;
+}
 
 /**
  * SQLite persistence (docs/architecture.md: data model). The DB is the source of truth for history:
@@ -164,6 +188,8 @@ export class VolumeStore {
   private fillStmt!: Stmt;
   private gasStmt!: Stmt;
   private curveStmt!: Stmt;
+  private lpNavSampleStmt!: Stmt;
+  private lpNavStateStmt!: Stmt;
 
   constructor(path = 'data/mpamm.db', readOnly = false) {
     if (readOnly) {
@@ -247,6 +273,31 @@ export class VolumeStore {
         txs      INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (utc_day, venue_id)
       );
+      -- BTR LP NAV samples (lp-nav-tracker.ts): one row per (pool, leg, nominal ts).
+      -- Additive table, no SCHEMA_VERSION bump: existing history is untouched.
+      CREATE TABLE IF NOT EXISTS lp_nav_sample (
+        pool      TEXT    NOT NULL,
+        leg       TEXT    NOT NULL,
+        ts        INTEGER NOT NULL,
+        block     INTEGER NOT NULL,
+        src       TEXT    NOT NULL,
+        index_wad TEXT    NOT NULL,
+        supply    TEXT    NOT NULL,
+        decimals  INTEGER NOT NULL,
+        px_usd    REAL,
+        PRIMARY KEY (pool, leg, ts)
+      );
+      CREATE INDEX IF NOT EXISTS lp_nav_sample_pool_ts ON lp_nav_sample (pool, ts);
+      CREATE TABLE IF NOT EXISTS lp_nav_state (
+        pool       TEXT    NOT NULL,
+        leg        TEXT    NOT NULL,
+        block      INTEGER NOT NULL,
+        index_wad  TEXT    NOT NULL,
+        supply     TEXT    NOT NULL,
+        decimals   INTEGER NOT NULL,
+        lp_token   TEXT,
+        PRIMARY KEY (pool, leg)
+      );
     `);
     // additive migration (PRAGMA-guarded, no reset): fills gained px_approx so a
     // persisted approximate-price fill keeps its exclusion flag across restarts —
@@ -307,6 +358,12 @@ export class VolumeStore {
       INSERT INTO daily_gas (utc_day, venue_id, mon, txs) VALUES (?, ?, ?, ?)
       ON CONFLICT(utc_day, venue_id) DO UPDATE SET mon = mon + excluded.mon, txs = txs + excluded.txs`);
     this.curveStmt = this.db.prepare(`UPDATE fills SET curve_bps = ? WHERE id = ?`);
+    this.lpNavSampleStmt = this.db.prepare(`
+      INSERT INTO lp_nav_sample (pool, leg, ts, block, src, index_wad, supply, decimals, px_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(pool, leg, ts) DO NOTHING`);
+    this.lpNavStateStmt = this.db.prepare(`
+      INSERT INTO lp_nav_state (pool, leg, block, index_wad, supply, decimals, lp_token) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(pool, leg) DO UPDATE SET block = excluded.block, index_wad = excluded.index_wad, supply = excluded.supply, decimals = excluded.decimals, lp_token = excluded.lp_token`);
   }
 
   async readSnapshot<T>(read: () => Promise<T>): Promise<T> {
@@ -468,6 +525,43 @@ export class VolumeStore {
       this.db.exec('ROLLBACK');
       throw e;
     }
+  }
+
+  /**
+   * LP NAV samples AND the tracker cursor in ONE transaction (lp-nav-tracker.ts).
+   * Samples are upserted on (pool, leg, ts): re-walking a range writes the same
+   * rows again, so a retry never duplicates. Leg state is replaced as of the cursor.
+   */
+  applyLpNav(samples: LpNavSampleRow[], states: LpNavStateRow[], cursorKey: string, cursorVal: string): void {
+    this.assertWritable();
+    this.db.exec('BEGIN');
+    try {
+      for (const s of samples) {
+        this.lpNavSampleStmt.run(s.pool.toLowerCase(), s.leg.toLowerCase(), s.ts, s.block, s.src, s.indexWad, s.supply, s.decimals, s.px);
+      }
+      for (const s of states) {
+        this.lpNavStateStmt.run(s.pool.toLowerCase(), s.leg.toLowerCase(), s.block, s.indexWad, s.supply, s.decimals, s.lpToken);
+      }
+      this.metaStmt.run(cursorKey, cursorVal);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  /** Stored LP state of every leg of one pool (empty before the first commit). */
+  lpNavStates(pool: string): LpNavStateRow[] {
+    const rows = this.db.prepare(`SELECT pool, leg, block, index_wad, supply, decimals, lp_token FROM lp_nav_state WHERE pool = ?`)
+      .all(pool.toLowerCase()) as Array<Record<string, any>>;
+    return rows.map((r) => ({ pool: r.pool, leg: r.leg, block: Number(r.block), indexWad: String(r.index_wad), supply: String(r.supply), decimals: Number(r.decimals), lpToken: r.lp_token ?? null }));
+  }
+
+  /** Every stored LP sample of one pool at a UTC midnight (the day boundaries navDays folds). */
+  lpNavMidnights(pool: string): LpNavSampleRow[] {
+    const rows = this.db.prepare(`SELECT pool, leg, ts, block, src, index_wad, supply, decimals, px_usd FROM lp_nav_sample WHERE pool = ? AND ts % 86400 = 0 ORDER BY ts, leg`)
+      .all(pool.toLowerCase()) as Array<Record<string, any>>;
+    return rows.map((r) => ({ pool: r.pool, leg: r.leg, ts: Number(r.ts), block: Number(r.block), src: r.src, indexWad: String(r.index_wad), supply: String(r.supply), decimals: Number(r.decimals), px: r.px_usd === null ? null : Number(r.px_usd) }));
   }
 
   /** Wipe one venue's gas series AND its scan metas in one transaction — the

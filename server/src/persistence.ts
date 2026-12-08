@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads';
 import type { DailyVolume, Fill } from '@shared';
-import type { CurveWrite, ResetDeletes, SnapshotResult, VolumeStore } from './db.js';
+import type { CurveWrite, LpNavSampleRow, LpNavStateRow, ResetDeletes, SnapshotResult, VolumeStore } from './db.js';
 
 export interface SnapshotWrite {
   days: DailyVolume[];
@@ -21,6 +21,7 @@ export type StoreMutation =
   | { kind: 'deleteMetaPrefix'; prefix: string }
   | { kind: 'resetVenueHistory'; venueId: string; deletes: ResetDeletes; fromBlock?: bigint }
   | { kind: 'applyGas'; rows: GasWrite[]; cursorKey: string; cursorVal: string }
+  | { kind: 'applyLpNav'; samples: LpNavSampleRow[]; states: LpNavStateRow[]; cursorKey: string; cursorVal: string }
   | { kind: 'resetGas'; venueId: string }
   | { kind: 'resetGasFrom'; venueId: string; fromDay: string; cursor: string }
   | { kind: 'insertFillsIfAbsent'; fills: Fill[] }
@@ -37,6 +38,8 @@ export interface StoreWriter {
   deleteMetaPrefix(prefix: string): Promise<void>;
   resetVenueHistory(venueId: string, deletes: ResetDeletes, fromBlock?: bigint): Promise<{ volume: number; fills: number }>;
   applyGas(rows: GasWrite[], cursorKey: string, cursorVal: string): Promise<void>;
+  /** BTR LP NAV samples + leg state + cursor, one transaction (see VolumeStore.applyLpNav). */
+  applyLpNav(samples: LpNavSampleRow[], states: LpNavStateRow[], cursorKey: string, cursorVal: string): Promise<void>;
   resetGas(venueId: string): Promise<void>;
   resetGasFrom(venueId: string, fromDay: string, cursor: string): Promise<void>;
   insertFillsIfAbsent(fills: Fill[]): Promise<number>;
@@ -56,6 +59,7 @@ export function directStoreWriter(store: VolumeStore): StoreWriter {
     deleteMetaPrefix: async (prefix) => store.deleteMetaPrefix(prefix),
     resetVenueHistory: async (venueId, deletes, fromBlock) => store.resetVenueHistory(venueId, deletes, fromBlock),
     applyGas: async (rows, cursorKey, cursorVal) => store.applyGas(rows, cursorKey, cursorVal),
+    applyLpNav: async (samples, states, cursorKey, cursorVal) => store.applyLpNav(samples, states, cursorKey, cursorVal),
     resetGas: async (venueId) => store.resetGas(venueId),
     resetGasFrom: async (venueId, fromDay, cursor) => store.resetGasFrom(venueId, fromDay, cursor),
     insertFillsIfAbsent: async (fills) => store.insertFillsIfAbsent(fills),
@@ -118,6 +122,9 @@ export class SnapshotWriter implements StoreWriter {
   }
   applyGas(rows: GasWrite[], cursorKey: string, cursorVal: string): Promise<void> {
     return this.request({ kind: 'applyGas', rows, cursorKey, cursorVal });
+  }
+  applyLpNav(samples: LpNavSampleRow[], states: LpNavStateRow[], cursorKey: string, cursorVal: string): Promise<void> {
+    return this.request({ kind: 'applyLpNav', samples, states, cursorKey, cursorVal });
   }
   resetGas(venueId: string): Promise<void> { return this.request({ kind: 'resetGas', venueId }); }
   resetGasFrom(venueId: string, fromDay: string, cursor: string): Promise<void> { return this.request({ kind: 'resetGasFrom', venueId, fromDay, cursor }); }
