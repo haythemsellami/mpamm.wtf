@@ -78,11 +78,9 @@ export const BTR_POOL = '0xbbbbbbbd7060b1ced79c381ead40d73fcb9ae0c6' as const;
  *  Decode-only — its fills are the venue's history. */
 export const BTR_RETIRED_POOL = '0xbbbbbbb04f5b762a4cdd1d89e341e2537e3267e4' as const;
 
-/** ~40 getSwapQuote calls per multicall batch. viem counts inner calldata
- *  bytes only (100 per getSwapQuote), so 4096 bytes = 40 calls per request. */
-const QUOTE_BATCH_BYTES = 4096;
-// $100k exceeds the pool's per-swap coverage threshold, so it always reverts (wasted calls).
-const BTR_UNQUOTED_FROM_USD = 100_000;
+/** Depth pass only: 4096 bytes of inner calldata = 40 getSwapQuote calls
+ *  (100 bytes each) per multicall request. Live quotes keep viem's default. */
+const DEPTH_BATCH_BYTES = 4096;
 
 const BTR_POOLS: ReadonlySet<string> = new Set([BTR_POOL, BTR_RETIRED_POOL]);
 
@@ -415,7 +413,6 @@ export function createBtrAdapter(): VenueAdapter {
         const mid = ctx.pricer.pairMid(m.market);
         if (mid <= 0 || ctx.pricer.usdPerToken(m.baseKey) <= 0 || ctx.pricer.usdPerToken(m.quoteKey) <= 0) continue;
         for (const sizeUsd of sizesUsd) {
-          if (sizeUsd >= BTR_UNQUOTED_FROM_USD) continue;
           for (const side of ['sell', 'buy'] as const) {
             const [inKey, input, output] = side === 'sell' ? [m.baseKey, m.base, m.quote] : [m.quoteKey, m.quote, m.base];
             const amountIn = toUnits(ctx.pricer.tokenForUsd(inKey, sizeUsd), input.decimals);
@@ -427,7 +424,9 @@ export function createBtrAdapter(): VenueAdapter {
       }
       if (!calls.length) return [];
 
-      const results = await ctx.client.multicall({ contracts: calls, allowFailure: true, batchSize: QUOTE_BATCH_BYTES, blockNumber });
+      // `markets` is set only by the depth pass (depth/worker-entry.ts); live
+      // single-size quotes pass none and keep viem's 1 KB default lane.
+      const results = await ctx.client.multicall({ contracts: calls, allowFailure: true, batchSize: markets ? DEPTH_BATCH_BYTES : undefined, blockNumber });
       if (reportOutage(ctx, results)) return [];
 
       const rows = new Map<string, QuoteRow & { fees: number[] }>();
