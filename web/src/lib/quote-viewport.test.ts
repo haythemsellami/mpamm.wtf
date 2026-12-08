@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CLOCK_SMOOTHING, QuoteClock, SPAN_EASE_MS, easeSpan } from './quote-viewport';
+import { CLOCK_MAX_LAG_MS, CLOCK_SMOOTHING, QuoteClock, SPAN_EASE_MS, easeSpan } from './quote-viewport';
 
 describe('QuoteClock', () => {
   it('has no offset before the first frame, so the window sits on wall time', () => {
@@ -43,6 +43,30 @@ describe('QuoteClock', () => {
     const ageAt = (now: number) => c.endAt(now) - 1_000;
     expect(ageAt(1_000)).toBe(0);
     expect(ageAt(31_000)).toBe(30_000);
+  });
+});
+
+describe('QuoteClock stale seed', () => {
+  it('does not seed a 30 s-old REST frame as the window edge', () => {
+    const c = new QuoteClock();
+    c.observe(1_000, 31_000); // the server's last frame, delivered 30 s later
+    // the edge stays at wall time (minus the lag clamp), so the quote is drawn 30 s old
+    expect(c.endAt(31_000)).toBe(31_000 - CLOCK_MAX_LAG_MS);
+    expect(c.endAt(31_000) - 1_000).toBeGreaterThanOrEqual(29_000); // aged, not at the edge
+  });
+
+  it('slews back to live frames at most CLOCK_SMOOTHING × CLOCK_MAX_LAG_MS per frame', () => {
+    const c = new QuoteClock();
+    c.observe(1_000, 31_000);
+    let prev = c.endAt(31_000) - 31_000;
+    for (let i = 1; i <= 60; i++) {
+      const now = 31_000 + i * 100;
+      c.observe(now - 50, now); // live frame, 50 ms delivery latency
+      const off = c.endAt(now) - now;
+      expect(Math.abs(off - prev)).toBeLessThanOrEqual(CLOCK_SMOOTHING * CLOCK_MAX_LAG_MS + 1e-9);
+      prev = off;
+    }
+    expect(prev).toBeCloseTo(-50, -1);
   });
 });
 

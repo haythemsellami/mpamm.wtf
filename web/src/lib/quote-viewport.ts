@@ -11,6 +11,12 @@
 export const CLOCK_SMOOTHING = 0.1;
 /** Time constant (ms) for the value axis to ease inward after prices recede. */
 export const SPAN_EASE_MS = 300;
+/** Largest lag (ms) a single clock sample may pull the window back. Delivery
+ *  latency is tens of ms, so anything older is a stale frame (a REST snapshot of
+ *  the server's last frame, or a long stall), not clock skew. Clamping keeps a
+ *  stale first frame from seeding a 30 s offset that would then slew the window
+ *  about 10% of the error per frame. */
+export const CLOCK_MAX_LAG_MS = 1_000;
 
 /**
  * Maps wall time onto the frame timeline. Frames carry the server's emit time,
@@ -30,7 +36,9 @@ export class QuoteClock {
   observe(frameTs: number, nowMs: number): void {
     if (!(frameTs > this.lastFrameTs)) return; // also rejects NaN
     this.lastFrameTs = frameTs;
-    const sample = frameTs - nowMs;
+    // Clamped at CLOCK_MAX_LAG_MS: a stale frame must not move the edge far
+    // behind wall time, so its quote ages leftward as it should.
+    const sample = Math.max(frameTs - nowMs, -CLOCK_MAX_LAG_MS);
     this.offset = this.offset === null ? sample : this.offset + CLOCK_SMOOTHING * (sample - this.offset);
   }
 

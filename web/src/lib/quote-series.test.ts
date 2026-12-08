@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { QuoteSnapshot } from '@shared';
-import { appendQuoteSnapshot, continuousQuoteRuns, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
+import { appendQuoteSnapshot, continuousQuoteRuns, heldAtEdge, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
 
 function snapshot(block: number, ts: number, venues: string[]): QuoteSnapshot {
   return {
@@ -69,6 +69,38 @@ describe('quote chart series', () => {
       .toEqual([[10, 11], [13], [15]]);
     expect(continuousQuoteRuns(points, 'ask', 0).map((run) => run.map((p) => p.block)))
       .toEqual([[10, 11], [13, 14, 15]]);
+  });
+});
+
+describe('window edge', () => {
+  const at = (block: number, ts: number, bid: number | null = 1, ask: number | null = 2): QuotePoint =>
+    ({ block, ts, bid, ask, mid: 1.5 });
+  const blocks = (runs: QuotePoint[][]) => runs.map((run) => run.map((p) => p.block));
+
+  it('anchors a run at the last sample before the window, so the level holds from the edge', () => {
+    const points = [at(10, 1_000), at(11, 1_400)];
+    expect(blocks(continuousQuoteRuns(points, 'both', 1_200))).toEqual([[10, 11]]);
+    expect(blocks(continuousQuoteRuns(points, 'ask', 1_200))).toEqual([[10, 11]]);
+  });
+
+  it('keeps only the latest pre-window anchor', () => {
+    const points = [at(8, 800), at(9, 900), at(10, 1_000), at(11, 1_400)];
+    expect(blocks(continuousQuoteRuns(points, 'both', 1_200))).toEqual([[10, 11]]);
+  });
+
+  it('drops a run that ended before the window opened', () => {
+    const points = [at(10, 1_000), at(11, 1_100, null)];
+    expect(continuousQuoteRuns(points, 'both', 1_200)).toEqual([]);
+  });
+
+  it('keeps a live pre-window-only run so it can hold to the edge', () => {
+    expect(blocks(continuousQuoteRuns([at(10, 1_000)], 'both', 1_200))).toEqual([[10]]);
+  });
+
+  it('finds the level held at the left edge', () => {
+    const points = [at(10, 1_000), at(11, 1_100), at(12, 1_500)];
+    expect(heldAtEdge(points, 1_200)?.block).toBe(11);
+    expect(heldAtEdge([at(12, 1_500)], 1_200)).toBeUndefined();
   });
 });
 

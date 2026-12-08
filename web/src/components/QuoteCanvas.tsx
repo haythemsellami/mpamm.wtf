@@ -3,10 +3,19 @@ import { useEffect, useMemo, useRef } from 'react';
 import { QUOTE_CHART_WINDOW_MS, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
 import { hexA, venueColor, CH } from '../theme';
-import { continuousQuoteRuns, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, type QuotePoint } from '../lib/quote-series';
+import { continuousQuoteRuns, heldAtEdge, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, type QuotePoint } from '../lib/quote-series';
 import { QuoteClock, easeSpan, type Span } from '../lib/quote-viewport';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
+
+/** A run ending at the venue's newest sample holds that level to the right edge
+ *  (a quote holds until replaced). Earlier runs end where their level was
+ *  replaced or lost, so they stop there. */
+function holdToEdge(run: QuotePoint[], points: readonly QuotePoint[], endTs: number): QuotePoint[] {
+  const last = run[run.length - 1];
+  if (!last || last !== points[points.length - 1]) return run;
+  return [...run, { ...last, ts: Math.max(last.ts, endTs) }];
+}
 
 /**
  * Streaming bid/ask QUOTE chart — a STEP (staircase) chart, because quotes are
@@ -77,18 +86,21 @@ export function QuoteCanvas() {
     const offScale = (px: number, mid: number | null) => limit !== null && (quoteDistanceBps(px, mid) ?? 0) > limit;
     const pinned = new Set<string>();
     let mn = Infinity, mx = -Infinity;
+    const scan = (venueId: string, p: QuotePoint) => {
+      for (const px of [p.bid, p.ask]) {
+        if (px === null) continue;
+        if (offScale(px, p.mid)) { pinned.add(venueId); continue; }
+        if (px < mn) mn = px;
+        if (px > mx) mx = px;
+      }
+    };
     for (const v of active) {
       const s = d.series[v.id];
       if (!s) continue;
-      for (const p of s.points) {
-        if (p.ts < startTs) continue;
-        for (const px of [p.bid, p.ask]) {
-          if (px === null) continue;
-          if (offScale(px, p.mid)) { pinned.add(v.id); continue; }
-          if (px < mn) mn = px;
-          if (px > mx) mx = px;
-        }
-      }
+      // the level held across the left edge is drawn there, so it sets the range too
+      const held = heldAtEdge(s.points, startTs);
+      if (held) scan(v.id, held);
+      for (const p of s.points) if (p.ts >= startTs) scan(v.id, p);
     }
     if (!isFinite(mn)) return;
     // one retained price (every in-scale side on the mid, the rest pinned)
@@ -170,11 +182,15 @@ export function QuoteCanvas() {
       return r ? Math.abs(r.spreadBps) : Infinity; // no live quote → treat as widest (underneath)
     };
     const byW = [...active].sort((a, b) => spreadOf(b) - spreadOf(a));
+    // clipped to the plot rect: the held level and any pinned side stay inside the frame
+    ctx.save();
+    ctx.beginPath(); ctx.rect(padL, padT, w - padL - padR, h - padT - padB); ctx.clip();
     for (const v of byW) {
       const s = d.series[v.id];
       // a pinned venue's ribbon would be clamped into a band covering half the plot
       if (!s || pinned.has(v.id)) continue;
-      for (const run of continuousQuoteRuns(s.points, 'both', startTs)) {
+      for (const raw of continuousQuoteRuns(s.points, 'both', startTs)) {
+        const run = holdToEdge(raw, s.points, endTs);
         if (run.length < 2) continue; // need both sides for a ribbon (one-sided venues skip)
         ctx.beginPath();
         ctx.moveTo(X(run[0].ts), Y(run[0].ask!));
@@ -204,12 +220,13 @@ export function QuoteCanvas() {
       ctx.strokeStyle = venueColor(v, d.theme);
       ctx.lineWidth = bench ? 1.9 : 1.5;
       ctx.setLineDash([]);
-      for (const run of continuousQuoteRuns(s.points, 'ask', startTs)) strokeRun(run, 'ask');
+      for (const run of continuousQuoteRuns(s.points, 'ask', startTs)) strokeRun(holdToEdge(run, s.points, endTs), 'ask');
       ctx.lineWidth = bench ? 1.4 : 1.1;
       ctx.setLineDash([3, 3]);
-      for (const run of continuousQuoteRuns(s.points, 'bid', startTs)) strokeRun(run, 'bid');
+      for (const run of continuousQuoteRuns(s.points, 'bid', startTs)) strokeRun(holdToEdge(run, s.points, endTs), 'bid');
       ctx.setLineDash([]);
     }
+    ctx.restore();
 
     // OFF-SCALE labels — one per side whose CURRENT quote is off the plot, on
     // the edge it is pinned to, so the value is never silently clipped away.
