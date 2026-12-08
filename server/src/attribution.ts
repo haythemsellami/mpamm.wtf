@@ -34,8 +34,6 @@ export const KNOWN_ROUTERS: ReadonlyMap<string, string> = new Map([
   // addresses across chains); their solver fills user intents through these.
   ['0xb92fe925dc43a0ecde6c8b1a2709c170ec4fff4f', 'Relay'],
   ['0xccc88a9d1b4ed6b0eaba998850414b24f1c315be', 'Relay'],
-  // Mayan Bridge — monadscan/monadvision deployer label.
-  ['0x9af8dc8846af27146475db6f8d77f70b5eea120b', 'Mayan Bridge'],
   // KyberSwap MetaAggregationRouterV2 — canonical cross-chain address.
   ['0x6131b5fae19ea4f9d964eac0408e4408b66337b5', 'KyberSwap'],
   // 0x (ZeroEx) Settler AllowanceHolder — canonical cross-chain address.
@@ -108,7 +106,6 @@ export const KNOWN_ROUTERS: ReadonlyMap<string, string> = new Map([
   // KyberSwap — executor + DSL operator (router already listed above).
   ['0x8f10b468b06c6fd214b65f87778827f7d113f996', 'KyberSwap'],
   ['0xcab2fa2eeab7065b45cbcf6e3936dde2506b4f6c', 'KyberSwap'],
-  ['0x3bdb21ea8793acbf0ce18954865b7572694d037f', 'KyberSwap'], // ZapRouter v3
   ['0x6352a56caadc4f1e25cd6c75970fa768a3304e64', 'OpenOcean'],
   // SushiSwap — RouteProcessor + RedSnwapper.
   ['0xac4c6e212a361c968f1725b4d055b47e63f80b75', 'SushiSwap'],
@@ -208,10 +205,12 @@ export const KNOWN_ROUTERS: ReadonlyMap<string, string> = new Map([
   ['0x21114915ac6d5a2e156931e20b20b038ded0be7c', 'PancakeSwap'],
   // IgnisForge — aggregator router.
   ['0x2274c38dbbcfe85883cb28deb8c9ee47905dd2bb', 'IgnisForge'],
-  // BTR — current Router (docs "Contract Addresses"; executes a keeper-chosen
+  // BTR — current Router (143-v2.pools.json `router`; executes a keeper-chosen
   // path across pools, BTR's and others') and the superseded core Router
-  // (history only). 0xbbbbbbb0d9… was once a Tycho router; it is now a CoopArb
-  // v2 delegatecall adapter leg, not a router, so it is not listed.
+  // (143-core.pools.json `router`, history only). Not listed: the LeanTychoRouter
+  // 0xbbbbbbb0d9624972f8aee649a55c8a6535edb8d3 (create3-addresses.json, mainnet),
+  // pending a tx.to census; the CoopArb adapter leg 0xbbbbbbb38Bb56E3C5ee4a6742Ef54d658A46a08f
+  // (143-v2.pools.json `coopArbAdapters`) is not an entry point.
   ['0xbbbbbbb17647a22d61e49d62a95445b1284b1296', 'BTR'],
   ['0xbbbbbbbbb9687ae7e49ae486e2e5c6408d2aa7fe', 'BTR'],
 ]);
@@ -332,7 +331,8 @@ export const KNOWN_MEV: ReadonlyMap<string, string> = new Map([
   ['0xbbbbbbb0f8c5d06406a6ff39abe1d514e25ade2e', 'BTR Coop'],
   ['0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf', 'BTR Coop'], // CoopArb V7 (current)
   ['0xbbbbbbb1b6e6e1b035e0f9815c67e2968df8e827', 'BTR Coop'],
-  // 0xbbbbbbb38bb5… is a CoopArb venue adapter leg, not an executor: dropped.
+  // 0xbbbbbbb38Bb56E3C5ee4a6742Ef54d658A46a08f is a CoopArb venue adapter leg
+  // (143-v2.pools.json `coopArbAdapters`), not an executor: not listed.
   ['0xbbbbbbbb4a77ced2902712a5d153da7bcd5942c6', 'BTR Coop'],
 ]);
 

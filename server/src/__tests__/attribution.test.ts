@@ -299,9 +299,9 @@ describe('FillAttributor', () => {
   });
 
   it('registers the full vetted Monad flow set', () => {
-    // 114 router entries (BTR: current Router + superseded core Router), 43 MEV
+    // 112 router entries (BTR: current Router + superseded core Router), 43 MEV
     // entries (7 BTR Coop executors); no duplicate keys. Bump with the maps.
-    expect(KNOWN_ROUTERS.size).toBe(114);
+    expect(KNOWN_ROUTERS.size).toBe(112);
     expect(KNOWN_MEV.size).toBe(43);
     // every representative is on one of the two maps (disjointness is locked above)
     for (const [, entry] of [...FLOW_ROUTERS, ...FLOW_SEARCHERS]) {
