@@ -236,7 +236,13 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     for _ in 0..100 {
         let (s, boot) = get(&router, "/api/bootstrap?volume=1").await;
         assert_eq!(s, 200);
-        served = boot["volume"].as_array().unwrap().iter().find(|d| d["utcDay"] == yesterday.as_str()).cloned().unwrap_or_default();
+        served = boot["volume"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["utcDay"] == yesterday.as_str())
+            .cloned()
+            .unwrap_or_default();
         if !served.is_null() {
             break;
         }

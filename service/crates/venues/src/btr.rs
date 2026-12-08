@@ -52,7 +52,8 @@ use std::{
 use alloy_primitives::{address, Address, U256};
 use async_trait::async_trait;
 use mpamm_core::{
-    ChainCx, DayCx, DecodeCx, EntryPoint, FinalBlock, GasSources, HistoryRevision, QuoteCx, RevisionSource, Venue, VenueError,
+    ChainCx, DayCx, DecodeCx, EntryPoint, FinalBlock, GasSources, HistoryRevision, QuoteCx, RevisionSource, Venue,
+    VenueError,
 };
 use mpamm_registry::{parse_address, Pair, Registry};
 use mpamm_ring::{Addr, TopicFilter, WatchSet};
@@ -706,7 +707,8 @@ impl Venue for Btr {
             } else {
                 call(cx.rpc, lp, &totalSupplyCall {}, At::Number(cx.open)).await?
             };
-            let token_key = cx.registry.tokens.iter().find(|(_, t)| t.address_bytes() == to_addr(*tk)).map(|(k, _)| k.clone());
+            let token_key =
+                cx.registry.tokens.iter().find(|(_, t)| t.address_bytes() == to_addr(*tk)).map(|(k, _)| k.clone());
             out.push(LegDay {
                 token_key,
                 decimals: c.decimals,

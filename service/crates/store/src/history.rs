@@ -121,7 +121,10 @@ fn set_volume(tx: &Transaction<'_>, day: &str, venue: &str, v: VenueDaily) -> Re
             "DELETE FROM daily_volume WHERE utc_day = ?1 AND venue_id = ?2 AND lp_pnl_usd IS NULL",
             params![day, venue],
         )?;
-        tx.execute("UPDATE daily_volume SET usd = 0, swaps = 0 WHERE utc_day = ?1 AND venue_id = ?2", params![day, venue])?;
+        tx.execute(
+            "UPDATE daily_volume SET usd = 0, swaps = 0 WHERE utc_day = ?1 AND venue_id = ?2",
+            params![day, venue],
+        )?;
     } else {
         tx.execute(
             "INSERT INTO daily_volume (utc_day, venue_id, usd, swaps) VALUES (?1, ?2, ?3, ?4)
