@@ -707,7 +707,9 @@ production for a while; `mpamm.wtf` moves to it after.
 
 - [ ] `beta.mpamm.wtf` served by the host: ports 80 and 443 open and a TLS proxy in front
       of `127.0.0.1:8787` that passes the stream's WebSocket upgrade *(DevOps)*; the DNS
-      record at the registrar
+      record at the registrar (in place 2026-12-08). Neither can be done from our side: the
+      host's firewall refuses every port but the node's and ssh, ports below 1024 need
+      root to bind, and our sudo covers only running as `mpamm` and restarting the unit
 - [ ] Both in production for a while: today's system at `mpamm.wtf`, the service at
       `beta.mpamm.wtf`, with `service/scripts/parity-loop.sh` diffing them every 4 hours
       over the last 16 (6 over 30 until 2026-12-04, when trading outgrew production's
