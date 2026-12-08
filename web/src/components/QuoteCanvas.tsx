@@ -1,32 +1,42 @@
 import { recordCanvasDraw } from '../lib/frame-timing';
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { QUOTE_CHART_WINDOW_MS, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
 import { hexA, venueColor, CH } from '../theme';
 import { continuousQuoteRuns, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, type QuotePoint } from '../lib/quote-series';
+import { QuoteClock, easeSpan, type Span } from '../lib/quote-viewport';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
 
 /**
  * Streaming bid/ask QUOTE chart — a STEP (staircase) chart, because quotes are
- * discrete events (one sample per poll/block): hold each sample flat until the
- * next, then step. No smoothing / linear interpolation. Per venue: solid ask +
- * dashed bid step lines and a translucent stepped ribbon between them; the
- * widest-spread venues' fills paint first (underneath) so tighter venues stay
- * legible, then all strokes on top. Port of the design's draw() (data-quote).
+ * discrete events: each sample holds flat until the next one replaces it. Per
+ * venue: solid ask + dashed bid step lines and a translucent stepped ribbon
+ * between them; the widest-spread venues' fills paint first (underneath) so
+ * tighter venues stay legible, then all strokes on top. Port of the design's
+ * draw() (data-quote).
  *
- * Reliability (design parity): repaint is driven by the data cadence (`d.frame`)
- * — which survives tab unmount/remount — plus a mount rAF + setTimeout backup for
- * late layout and a resize handler; the canvas ref self-heals via the
- * `data-quote` marker if it's missing or detached.
+ * Motion (pamm.wtf technique, step geometry kept): the canvas repaints on every
+ * animation frame. The time window is anchored to wall time through a
+ * `QuoteClock` offset, so the traces glide left continuously instead of stepping
+ * once per data frame; the value axis eases inward and grows outward at once
+ * (`easeSpan`). Canvas size and devicePixelRatio are re-read each frame, so
+ * resize and monitor moves need no listeners. Browsers pause rAF in hidden tabs.
+ *
+ * The canvas ref self-heals via the `data-quote` marker if it's missing or detached.
  */
 export function QuoteCanvas() {
   const d = useDashboard();
   const ref = useRef<HTMLCanvasElement | null>(null);
   const paintRef = useRef<() => void>(() => {});
+  const clock = useMemo(() => new QuoteClock(), []);
+  const spanRef = useRef<{ key: string; span: Span; at: number } | null>(null);
 
   // rebuilt every render so it closes over the latest series / selection
   paintRef.current = () => {
+    // observed before any early return, so the clock offset tracks every frame
+    const now = Date.now();
+    if (d.quotes) clock.observe(quoteFrameTime(d.quotes), now);
     // self-heal a missing/detached ref (racy mount, or a stale node after a
     // tab-away-and-back) by re-acquiring the marked canvas.
     let cv = ref.current;
@@ -52,9 +62,10 @@ export function QuoteCanvas() {
     const active = chips.filter((v) => d.venueToggles[v.id]);
     if (!active.length) return;
 
-    // Keep the window attached to wall time. If the stream stalls, the last
-    // observed quote visibly ages leftward instead of remaining pinned at NOW.
-    const endTs = Math.max(Date.now(), d.quotes ? quoteFrameTime(d.quotes) : 0);
+    // Keep the window attached to wall time (on the frame timeline, see QuoteClock).
+    // If the stream stalls, the last observed quote visibly ages leftward instead
+    // of remaining pinned at NOW.
+    const endTs = clock.endAt(now);
     const startTs = endTs - QUOTE_WINDOW_MS;
 
     // off-scale sides (lib/quote-series: OFF_SCALE_FACTOR) stay out of the
@@ -84,6 +95,13 @@ export function QuoteCanvas() {
     // still needs a span — returning here would blank the pinned lines too
     if (mn === mx) { const half = Math.abs(mn) * 1e-4 || 1e-9; mn -= half; mx += half; }
     const pad = (mx - mn) * 0.12; mn -= pad; mx += pad;
+    // value axis eases toward this window's range; growth snaps, shrink eases.
+    // Reset on pair/size change so the axis never glides between two markets.
+    const key = `${d.pair}|${d.size}`;
+    const prev = spanRef.current?.key === key ? spanRef.current : null;
+    const eased = easeSpan(prev?.span ?? null, { mn, mx }, prev ? now - prev.at : 0);
+    spanRef.current = { key, span: eased, at: now };
+    mn = eased.mn; mx = eased.mx;
 
     ctx.font = '9px "JetBrains Mono", monospace';
     // Tick precision comes from the STEP BETWEEN GRIDLINES, never the absolute
@@ -216,15 +234,16 @@ export function QuoteCanvas() {
   // repaint on the data cadence + on venue/pair/size/theme changes (survives remount)
   useEffect(() => { paintRef.current(); recordCanvasDraw(d.quotes); }, [d.frame, d.venueToggles, d.venues, d.pair, d.size, d.series, d.theme]);
 
-  // mount: paint now + backups for late layout, and repaint on resize
+  // per-frame repaint: the window is a function of wall time, so the traces move
+  // every frame. Next frame is requested before painting so a throw cannot stop the loop.
   useEffect(() => {
-    const p = () => paintRef.current();
-    p();
-    const raf = requestAnimationFrame(p);
-    const t = setTimeout(p, 80);
-    const clock = setInterval(p, 1_000);
-    window.addEventListener('resize', p);
-    return () => { cancelAnimationFrame(raf); clearTimeout(t); clearInterval(clock); window.removeEventListener('resize', p); };
+    let raf = 0;
+    const loop = () => {
+      raf = requestAnimationFrame(loop);
+      paintRef.current();
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
   }, []);
 
   return <canvas ref={ref} data-quote="1" style={{ display: 'block', width: '100%', height: 360 }} />;
