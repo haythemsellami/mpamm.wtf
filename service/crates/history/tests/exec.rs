@@ -315,7 +315,7 @@ struct World {
 async fn world() -> World {
     let mut store = Store::memory().unwrap();
     // Day 0 is older than the stored trades: only its volume row exists.
-    store.set_volume(DAY0, "fake", VenueDaily { usd: 999.0, swaps: 9 }).unwrap();
+    store.set_volume(DAY0, "fake", VenueDaily { usd: 999.0, swaps: 9, lp_pnl_usd: None }).unwrap();
     // Day 1 holds the trade at block 150 (with markouts, mispriced by the
     // older build) and one at block 155 that the venue no longer decodes;
     // day 2 a live trade after b0.
@@ -385,13 +385,13 @@ async fn a_replay_writes_day_by_day_and_resumes_after_a_failure() {
     assert_eq!(w.sink.done.load(Ordering::SeqCst), 0, "a held job hasn't finished");
     let j = w.writer.run(|s| s.history_job("fake", "fake#r:2026-11-20")).await.unwrap().unwrap();
     assert_eq!((j.b0, j.cursor), (B0, Some(288)), "through day 1's last block");
-    assert_eq!(volume(&w.writer, "2026-11-20").await, VenueDaily { usd: 10.0, swaps: 1 }, "set from the replay");
+    assert_eq!(volume(&w.writer, "2026-11-20").await, VenueDaily { usd: 10.0, swaps: 1, lp_pnl_usd: None }, "set from the replay");
     assert_eq!(
         volume(&w.writer, "2026-11-21").await,
-        VenueDaily { usd: 45.0, swaps: 2 },
+        VenueDaily { usd: 45.0, swaps: 2, lp_pnl_usd: None },
         "re-priced, the vanished trade gone, BTC found"
     );
-    assert_eq!(volume(&w.writer, "2026-11-22").await, VenueDaily { usd: 100.0, swaps: 1 }, "day 2 untouched");
+    assert_eq!(volume(&w.writer, "2026-11-22").await, VenueDaily { usd: 100.0, swaps: 1, lp_pnl_usd: None }, "day 2 untouched");
 
     // A later attempt (another boot: b0 passed again is ignored) resumes.
     w.archive.fail.store(false, Ordering::SeqCst);
@@ -399,7 +399,7 @@ async fn a_replay_writes_day_by_day_and_resumes_after_a_failure() {
     assert_eq!(w.sink.done.load(Ordering::SeqCst), 1, "one resync, at the end");
     assert_eq!(
         volume(&w.writer, "2026-11-22").await,
-        VenueDaily { usd: 107.0, swaps: 2 },
+        VenueDaily { usd: 107.0, swaps: 2, lp_pnl_usd: None },
         "block 300 plus the live trade"
     );
     assert!(w.writer.run(|s| s.history_job("fake", "fake#r:2026-11-20")).await.unwrap().is_none());
@@ -439,9 +439,9 @@ async fn a_listed_market_adds_only_its_trades() {
     let mut j = job(Kind::Markets(vec!["BTC/USDC".into()]));
     j.spec = "fake#m:markets:2026-11-20:BTC/USDC".into();
     w.exec.run(&j, 400).await.unwrap();
-    assert_eq!(volume(&w.writer, "2026-11-20").await, VenueDaily { usd: 999.0, swaps: 9 }, "no BTC trade on day 0");
+    assert_eq!(volume(&w.writer, "2026-11-20").await, VenueDaily { usd: 999.0, swaps: 9, lp_pnl_usd: None }, "no BTC trade on day 0");
     // Day 1 gains the BTC trade only; the mispriced MON trade stays as stored.
-    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 12.0, swaps: 3 });
+    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 12.0, swaps: 3, lp_pnl_usd: None });
     let i = id(151, 3);
     assert_eq!(w.writer.run(move |s| s.trade(&i)).await.unwrap().unwrap().market, "BTC/USDC");
 }
@@ -453,8 +453,8 @@ async fn a_markets_repair_stops_at_its_until_day() {
     j.until = Some("2026-11-21".into());
     w.exec.run(&j, 400).await.unwrap();
     // Only day 0 (before the replay that owns day 1 on): its MON trade added.
-    assert_eq!(volume(&w.writer, "2026-11-20").await, VenueDaily { usd: 1009.0, swaps: 10 });
-    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 7.0, swaps: 2 }, "untouched");
+    assert_eq!(volume(&w.writer, "2026-11-20").await, VenueDaily { usd: 1009.0, swaps: 10, lp_pnl_usd: None });
+    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 7.0, swaps: 2, lp_pnl_usd: None }, "untouched");
 }
 
 #[tokio::test]
@@ -463,9 +463,9 @@ async fn a_fills_revision_resums_stored_trades() {
     let mut j = job(Kind::Fills { until: "2026-11-22".into() });
     j.from = "2026-11-21".into();
     j.spec = "fake#f:fills:2026-11-21..2026-11-22".into();
-    w.writer.run(|s| s.set_volume("2026-11-21", "fake", VenueDaily { usd: 1.0, swaps: 1 })).await.unwrap();
+    w.writer.run(|s| s.set_volume("2026-11-21", "fake", VenueDaily { usd: 1.0, swaps: 1, lp_pnl_usd: None })).await.unwrap();
     w.exec.run(&j, 400).await.unwrap();
-    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 7.0, swaps: 2 });
+    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 7.0, swaps: 2, lp_pnl_usd: None });
     assert!(w.writer.run(|s| s.history_applied("fake", "fake#f:fills:2026-11-21..2026-11-22")).await.unwrap());
     assert!(w.sink.notes.lock()[0].2.contains("2026-11-21 $1.00/1 → $7.00/2"));
     assert_eq!(w.sink.days.lock()[0].0, "2026-11-21");
@@ -479,8 +479,8 @@ async fn a_node_without_early_blocks_is_never_asked_for_them() {
     let mut j = job(Kind::Replay);
     j.from = "2026-11-22".into();
     w.exec.run(&j, 400).await.unwrap();
-    assert_eq!(volume(&w.writer, "2026-11-22").await, VenueDaily { usd: 107.0, swaps: 2 });
-    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 7.0, swaps: 2 }, "untouched");
+    assert_eq!(volume(&w.writer, "2026-11-22").await, VenueDaily { usd: 107.0, swaps: 2, lp_pnl_usd: None });
+    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 7.0, swaps: 2, lp_pnl_usd: None }, "untouched");
 }
 
 #[tokio::test]
@@ -492,7 +492,7 @@ async fn todays_blocks_never_wait_for_an_exchange_archive() {
     let mut j = job(Kind::Replay);
     j.from = "2026-11-22".into();
     w.exec.run(&j, 400).await.unwrap();
-    assert_eq!(volume(&w.writer, "2026-11-22").await, VenueDaily { usd: 107.0, swaps: 2 });
+    assert_eq!(volume(&w.writer, "2026-11-22").await, VenueDaily { usd: 107.0, swaps: 2, lp_pnl_usd: None });
     let mut j = job(Kind::Replay);
     j.spec = "fake#closed:2026-11-21".into();
     j.from = "2026-11-21".into();
@@ -568,8 +568,8 @@ async fn gas_is_re_costed_day_by_day_from_its_logs_and_resumes_after_a_failure()
     full.dedup();
     assert_eq!(full, [20, 160, 350]);
     // Volume and trades untouched.
-    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 7.0, swaps: 2 });
-    assert_eq!(volume(&w.writer, DAY0).await, VenueDaily { usd: 999.0, swaps: 9 });
+    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 7.0, swaps: 2, lp_pnl_usd: None });
+    assert_eq!(volume(&w.writer, DAY0).await, VenueDaily { usd: 999.0, swaps: 9, lp_pnl_usd: None });
     let notes = w.sink.notes.lock().clone();
     assert_eq!(notes.iter().filter(|(_, c, _)| c == "history.start").count(), 1, "{notes:?}");
     assert!(notes.iter().any(|(_, c, m)| c == "history.done" && m.contains("through 2026-11-22")), "{notes:?}");

@@ -182,6 +182,9 @@ pub struct QuoteRow {
 pub struct VenueDaily {
     pub usd: f64,
     pub swaps: u64,
+    /// The day's LP PnL in USD, for venues that report it (`Venue::lp_pnl_usd`).
+    #[serde(rename = "lpPnlUsd", default, skip_serializing_if = "Option::is_none")]
+    pub lp_pnl_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

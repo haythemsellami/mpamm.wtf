@@ -90,7 +90,7 @@ pub fn migrate(from: &Path, to: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?
     {
         let (day, venue, usd, swaps) = r.map_err(|e| e.to_string())?;
-        store.set_volume(&day, &venue, VenueDaily { usd, swaps: swaps as u64 }).map_err(|e| e.to_string())?;
+        store.set_volume(&day, &venue, VenueDaily { usd, swaps: swaps as u64, lp_pnl_usd: None }).map_err(|e| e.to_string())?;
         n_vol += 1;
     }
     let mut stmt = v1.prepare("SELECT utc_day, partial FROM day_meta").map_err(|e| e.to_string())?;

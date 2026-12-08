@@ -6,6 +6,6 @@ pub mod venue;
 
 pub use block::{FinalBlock, FinalLog, FinalTxn, Origin};
 pub use venue::{
-    BlockRef, ChainCx, DecodeCx, EntryPoint, GasRelay, GasRevision, GasSources, HistoryRevision, NoPrices, Pricer,
+    BlockRef, ChainCx, DayCx, DecodeCx, EntryPoint, GasRelay, GasRevision, GasSources, HistoryRevision, NoPrices, Pricer,
     QuoteCx, RevisionSource, Venue, VenueError, VenueState,
 };

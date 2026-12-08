@@ -64,8 +64,8 @@ fn volume_grows_only_by_new_trades() {
     assert_eq!((c.inserted, c.duplicates), (vec!["d".to_string()], 1));
     let days = s.volume_days("2026-11-27").unwrap();
     assert_eq!(days.len(), 1);
-    assert_eq!(days[0].by_venue["metric"], VenueDaily { usd: 16.0, swaps: 3 });
-    assert_eq!(days[0].by_venue["poe"], VenueDaily { usd: 2.0, swaps: 1 });
+    assert_eq!(days[0].by_venue["metric"], VenueDaily { usd: 16.0, swaps: 3, lp_pnl_usd: None });
+    assert_eq!(days[0].by_venue["poe"], VenueDaily { usd: 2.0, swaps: 1, lp_pnl_usd: None });
     assert!(days[0].partial, "today is partial");
     // The next block lands on the next UTC day by its block timestamp.
     s.commit_block(&block(3, DAY2, vec![fill("e", "metric", 4.0, 3)])).unwrap();
@@ -74,6 +74,20 @@ fn volume_grows_only_by_new_trades() {
         days.iter().map(|d| (d.utc_day.as_str(), d.partial)).collect::<Vec<_>>(),
         [("2026-11-27", false), ("2026-11-28", true)]
     );
+}
+
+#[test]
+fn lp_pnl_survives_volume_and_needs_no_trades() {
+    let mut s = Store::memory().unwrap();
+    s.set_lp_pnl("2026-11-27", "metric", -12.5).unwrap();
+    s.commit_block(&block(1, DAY1, vec![fill("a", "metric", 10.0, 1)])).unwrap();
+    s.set_lp_pnl("2026-11-26", "poe", 3.0).unwrap();
+    let days = s.volume_days("2026-11-28").unwrap();
+    assert_eq!(days[0].by_venue["poe"], VenueDaily { usd: 0.0, swaps: 0, lp_pnl_usd: Some(3.0) });
+    assert_eq!(days[1].by_venue["metric"], VenueDaily { usd: 10.0, swaps: 1, lp_pnl_usd: Some(-12.5) });
+    // Migrating again (a restart) keeps the column and its values.
+    s.migrate().unwrap();
+    assert_eq!(s.volume_days("2026-11-28").unwrap(), days);
 }
 
 #[test]
@@ -186,7 +200,7 @@ async fn the_writer_thread_commits_in_order() {
         .await
         .unwrap();
     assert_eq!(cur, 50);
-    assert_eq!(vol, VenueDaily { usd: 50.0, swaps: 50 });
+    assert_eq!(vol, VenueDaily { usd: 50.0, swaps: 50, lp_pnl_usd: None });
     assert!(matches!(w.commit(block(52, DAY1, vec![])).await, Err(StoreError::OutOfOrder { .. })));
 }
 

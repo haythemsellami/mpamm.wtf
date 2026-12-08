@@ -127,8 +127,8 @@ fn a_covered_day_is_replaced_through_its_trades() {
         )
         .unwrap();
     assert!(out.through_trades);
-    assert_eq!(out.before, VenueDaily { usd: 158.0, swaps: 4 });
-    assert_eq!(out.after, VenueDaily { usd: 181.0, swaps: 4 }, "a, b, d and the live trade");
+    assert_eq!(out.before, VenueDaily { usd: 158.0, swaps: 4, lp_pnl_usd: None });
+    assert_eq!(out.after, VenueDaily { usd: 181.0, swaps: 4, lp_pnl_usd: None }, "a, b, d and the live trade");
     assert_eq!(out.inserted, vec!["hanji-d".to_string()]);
     assert_eq!(out.removed, 1);
     assert_eq!(volume(&s, &d, "hanji"), out.after);
@@ -140,7 +140,7 @@ fn a_covered_day_is_replaced_through_its_trades() {
     let curves = s.trades_with_curves(NOV20, NOV20 + DAY_MS).unwrap();
     assert_eq!(curves.iter().find(|(f, _)| f.id == "hanji-a").unwrap().1, Some(vec![Some(0.5), Some(0.6)]));
     // Other venues, the live trade after the range, gas and the cursor stand.
-    assert_eq!(volume(&s, &d, "poe"), VenueDaily { usd: 3.0, swaps: 1 });
+    assert_eq!(volume(&s, &d, "poe"), VenueDaily { usd: 3.0, swaps: 1, lp_pnl_usd: None });
     assert!(s.trade("hanji-live").unwrap().is_some());
     let (gas, _) = s.gas_days("2030-01-01").unwrap();
     assert_eq!(gas[0].by_venue["hanji"], VenueGasDaily { mon: 2.0, txs: 4 });
@@ -151,7 +151,7 @@ fn a_covered_day_is_replaced_through_its_trades() {
 #[test]
 fn an_older_day_gets_the_replays_volume_and_no_trades() {
     let mut s = seeded();
-    s.set_volume("2026-09-01", "hanji", VenueDaily { usd: 999.0, swaps: 9 }).unwrap();
+    s.set_volume("2026-09-01", "hanji", VenueDaily { usd: 999.0, swaps: 9, lp_pnl_usd: None }).unwrap();
     s.start_history_job("hanji", "spec", "replay", 199, 0).unwrap();
     let t = NOV20 - 80.0 * DAY_MS;
     let r = |trades| DayRepair {
@@ -164,7 +164,7 @@ fn an_older_day_gets_the_replays_volume_and_no_trades() {
     };
     let out = s.replace_history_day(&r(vec![fill("hanji-old", "hanji", 5.0, 10, t)]), "2026-11-01").unwrap();
     assert!(!out.through_trades);
-    assert_eq!(out.after, VenueDaily { usd: 5.0, swaps: 1 });
+    assert_eq!(out.after, VenueDaily { usd: 5.0, swaps: 1, lp_pnl_usd: None });
     assert_eq!(volume(&s, "2026-09-01", "hanji"), out.after);
     assert!(s.trade("hanji-old").unwrap().is_none(), "no trades before trades_from");
     // A day the replay finds empty loses its row.
@@ -189,12 +189,12 @@ fn a_listed_market_adds_only_what_is_new() {
     };
     let out = s.add_history_day(&r, "2026-11-01").unwrap();
     assert_eq!(out.inserted, vec!["hanji-e".to_string()]);
-    assert_eq!(out.after, VenueDaily { usd: 162.0, swaps: 5 });
+    assert_eq!(out.after, VenueDaily { usd: 162.0, swaps: 5, lp_pnl_usd: None });
     // Before trades_from the day only grows by the replay's totals.
-    s.set_volume("2026-09-01", "hanji", VenueDaily { usd: 10.0, swaps: 1 }).unwrap();
+    s.set_volume("2026-09-01", "hanji", VenueDaily { usd: 10.0, swaps: 1, lp_pnl_usd: None }).unwrap();
     let old = DayRepair { day: "2026-09-01".into(), trades: vec![fill("hanji-f", "hanji", 4.0, 5, t)], ..r };
     let out = s.add_history_day(&old, "2026-11-01").unwrap();
-    assert_eq!(out.after, VenueDaily { usd: 14.0, swaps: 2 });
+    assert_eq!(out.after, VenueDaily { usd: 14.0, swaps: 2, lp_pnl_usd: None });
     assert!(s.trade("hanji-f").unwrap().is_none());
 }
 
@@ -202,11 +202,11 @@ fn a_listed_market_adds_only_what_is_new() {
 fn a_fills_revision_resums_from_stored_trades() {
     let mut s = seeded();
     let d = utc_day(NOV20);
-    s.set_volume(&d, "hanji", VenueDaily { usd: 1.0, swaps: 1 }).unwrap();
+    s.set_volume(&d, "hanji", VenueDaily { usd: 1.0, swaps: 1, lp_pnl_usd: None }).unwrap();
     let out = s.resum_history_days("hanji", std::slice::from_ref(&d), "hanji#f:fills:a..b", 9).unwrap();
-    assert_eq!(out[0].1, VenueDaily { usd: 1.0, swaps: 1 });
-    assert_eq!(out[0].2, VenueDaily { usd: 158.0, swaps: 4 });
-    assert_eq!(volume(&s, &d, "hanji"), VenueDaily { usd: 158.0, swaps: 4 });
+    assert_eq!(out[0].1, VenueDaily { usd: 1.0, swaps: 1, lp_pnl_usd: None });
+    assert_eq!(out[0].2, VenueDaily { usd: 158.0, swaps: 4, lp_pnl_usd: None });
+    assert_eq!(volume(&s, &d, "hanji"), VenueDaily { usd: 158.0, swaps: 4, lp_pnl_usd: None });
     assert!(s.history_applied("hanji", "hanji#f:fills:a..b").unwrap());
     assert!(s.has_volume("hanji").unwrap() && !s.has_volume("btr").unwrap());
 }

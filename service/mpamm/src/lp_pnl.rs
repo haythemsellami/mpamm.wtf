@@ -1,0 +1,89 @@
+//! LP PnL of closed UTC days: after each midnight, every venue that reports
+//! it (`Venue::lp_pnl_usd`) is asked for the day just closed, read at the
+//! first block of that day's midnight and of the next, and priced as of the
+//! close. The answer is stored beside the day's volume. A day the service
+//! was down over is not filled in later.
+
+use std::{collections::HashSet, sync::Arc, time::Duration};
+
+use mpamm_chain::Rpc;
+use mpamm_core::{DayCx, Venue};
+use mpamm_history::exec::{day_start_s, first_block_at};
+use mpamm_pricing::Prices;
+use mpamm_registry::Registry;
+use mpamm_store::writer::Writer;
+use mpamm_types::utc_day;
+
+/// Between checks for a newly closed day.
+pub const EVERY: Duration = Duration::from_secs(600);
+
+pub async fn run(
+    venues: Vec<Arc<dyn Venue>>,
+    rpc: Rpc,
+    registry: &'static Registry,
+    prices: Arc<Prices>,
+    writer: Writer,
+    on_changed: impl Fn() + Send + 'static,
+) {
+    let mut done: HashSet<String> = HashSet::new();
+    let mut every = tokio::time::interval(EVERY);
+    loop {
+        every.tick().await;
+        let today = utc_day(mpamm_ring::live::now_ms() as f64);
+        if done.contains(&today) {
+            continue;
+        }
+        let Some(close_s) = day_start_s(&today) else { continue };
+        let day = utc_day((close_s - 86_400) as f64 * 1000.0);
+        match day_pnl(&venues, &rpc, registry, &prices, &writer, &day, close_s).await {
+            Ok(n) => {
+                done.insert(today);
+                if n > 0 {
+                    on_changed();
+                }
+            }
+            Err(e) => tracing::warn!("LP PnL {day}: {e}"),
+        }
+    }
+}
+
+/// Stores `day`'s LP PnL for every venue that reports it; how many did.
+async fn day_pnl(
+    venues: &[Arc<dyn Venue>],
+    rpc: &Rpc,
+    registry: &'static Registry,
+    prices: &Prices,
+    writer: &Writer,
+    day: &str,
+    close_s: u64,
+) -> Result<usize, String> {
+    let head = rpc.block_number().await.map_err(|e| e.to_string())?;
+    let at = |n: u64| async move {
+        match rpc.block_header(n).await {
+            Ok(Some(h)) => Ok(h.timestamp),
+            Ok(None) => Err(format!("no block {n}")),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    let close = first_block_at(at, close_s, 0, head).await?;
+    if close > head {
+        return Err("the close block is not out yet".into());
+    }
+    let open = first_block_at(at, close_s - 86_400, 0, close).await?;
+    let pricer = prices.at(close_s as f64 * 1000.0);
+    let cx = DayCx { rpc, registry, pricer: &pricer, open, close };
+    let mut n = 0;
+    for v in venues {
+        match v.lp_pnl_usd(&cx).await {
+            Ok(Some(usd)) if usd.is_finite() => {
+                let (day, id) = (day.to_string(), v.id().to_string());
+                writer.run(move |s| s.set_lp_pnl(&day, &id, usd)).await.map_err(|e| e.to_string())?;
+                n += 1;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("LP PnL {day} {}: {e}", v.id()),
+        }
+    }
+    tracing::info!("LP PnL {day}: {n} venue(s), blocks {open}..{close}");
+    Ok(n)
+}

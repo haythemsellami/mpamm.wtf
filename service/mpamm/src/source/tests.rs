@@ -227,6 +227,23 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     let (s, volume) = get(&router, "/api/volume").await;
     assert_eq!(s, 200);
     assert_eq!(volume.as_array().unwrap().last().unwrap()["byVenue"]["poe"]["swaps"], 2);
+    // A closed day's LP PnL, as the lp_pnl job stores it: the volume is read
+    // again and the bootstrap serves it beside the day's trades.
+    let yesterday = utc_day(now - 86_400_000.0);
+    store.set_lp_pnl(&yesterday, "poe", -4.5).unwrap();
+    source.volume_changed();
+    let mut served = Value::Null;
+    for _ in 0..100 {
+        let (s, boot) = get(&router, "/api/bootstrap?volume=1").await;
+        assert_eq!(s, 200);
+        served = boot["volume"].as_array().unwrap().iter().find(|d| d["utcDay"] == yesterday.as_str()).cloned().unwrap_or_default();
+        if !served.is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(served["byVenue"]["poe"], serde_json::json!({ "usd": 0.0, "swaps": 0, "lpPnlUsd": -4.5 }));
+
     let (s, gas) = get(&router, "/api/gas").await;
     assert_eq!(s, 200);
     assert_eq!(gas["days"][0]["byVenue"]["poe"]["txs"], 3);

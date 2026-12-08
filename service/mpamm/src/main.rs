@@ -11,6 +11,7 @@
 mod fallback;
 mod health;
 mod history;
+mod lp_pnl;
 mod marks;
 mod notes;
 mod reference_notes;
