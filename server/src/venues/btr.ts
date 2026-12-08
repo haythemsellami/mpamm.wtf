@@ -314,7 +314,14 @@ export function createBtrAdapter(): VenueAdapter {
     // now prices a closed day as of its own blocks (closed-day-prices.ts), so
     // re-run it from the first affected day. Swap counts and stable-quoted
     // days come back unchanged.
-    historyRevisions: [{ id: 'fill-time-usd', from: '2026-10-13' }],
+    // 'stable-crosses' lists a market BTR was already trading (its stable/stable
+    // swaps were dropped at decode before this build). A 'markets' revision adds
+    // only those fills; a lifetime replay would re-price the cross-quoted days and
+    // drop every closed-day markout curve (docs/adapters.md, listing a market).
+    historyRevisions: [
+      { id: 'fill-time-usd', from: '2026-10-13' },
+      { id: 'stable-crosses', source: 'markets', from: '2026-10-01', markets: ['USDC/USDT0', 'USDC/AUSD', 'USDT0/AUSD'] },
+    ],
 
     discover: refresh,
 

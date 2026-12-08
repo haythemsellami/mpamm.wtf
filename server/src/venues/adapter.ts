@@ -341,6 +341,10 @@ export interface ReferenceRegistry {
    *  the quote asset or stable cross. This is the bps anchor + markout mark —
    *  like-for-like with what actually trades on-chain (docs/architecture.md: pair-terms reference). */
   midForPair(market: string): number;
+  /** A stable's USDT-terms price, the leg of a stable/stable cross (USDC from
+   *  Binance USDCUSDT, USDT0 exactly 1, AUSD from Kraken AUSD/USD over
+   *  USDT/USD). 0 while its book is down: the cross is then unmarked. */
+  stableUsdt(token: string): number;
   /** 24h change % for a base asset. */
   changePctFor(base: string): number;
   /** taker-walk benchmark rows for every tracked pair, each routed to and tagged

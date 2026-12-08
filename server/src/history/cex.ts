@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pairOf, assetOf, TOKENS, wrapBasisFor } from '@shared';
+import { pairOf, assetOf, TOKENS, wrapBasisFor, isStableCross, type Pair } from '@shared';
 import { config } from '../config.js';
 
 /**
@@ -443,8 +443,39 @@ export async function assetUsdDay(assetKey: string, day: string, nowMs = Date.no
  * underlying equity prices cannot reconstruct these live token-book marks. */
 export function supportsHistoricalReference(market: string): boolean {
   const p = pairOf(market);
+  if (p && isStableCross(p)) return stableLegHasHistory(p.base) && stableLegHasHistory(p.quote);
   return !!p && assetOf(p.base)?.cex !== 'kraken'
     && !(p.quoteKind === 'asset' && assetOf(p.quote)?.cex === 'kraken');
+}
+
+/** A stable leg's USDT-terms price has a keyless history: Binance's USDT book
+ *  (USDC, USD1), or Tether's own USDT (USDT0, exactly 1). AUSD has none: Kraken
+ *  keeps no keyless archive of AUSD/USD, so its stable crosses are live-only. */
+function stableLegHasHistory(token: string): boolean {
+  const t = TOKENS[token];
+  return !!t && (!!t.usdtCross || t.usdCross === 'USDT/USD');
+}
+
+/** A stable leg's USDT-terms series over [fromMs, toMs), 1m closes like the
+ *  live cross. Mirrors reference.ts usdtPerStable. */
+async function stableUsdtSeries(token: string, fromMs: number, toMs: number): Promise<StepSeries | null> {
+  const t = TOKENS[token];
+  if (!t) return null;
+  if (t.usdtCross) return binanceKlineSeries(t.usdtCross, '1m', fromMs - STALE_SLOW_MS, toMs);
+  return t.usdCross === 'USDT/USD' ? { at: () => 1 } : null;
+}
+
+/** A stable/stable market's mid: usdtPer(base) ÷ usdtPer(quote), like the live reference. */
+async function stableCrossMidSeries(pair: Pair, fromMs: number, toMs: number): Promise<StepSeries | null> {
+  const base = await stableUsdtSeries(pair.base, fromMs, toMs);
+  const quote = base ? await stableUsdtSeries(pair.quote, fromMs, toMs) : null;
+  if (!base || !quote) return null;
+  return {
+    at(t: number): number | null {
+      const b = base.at(t), q = quote.at(t);
+      return b == null || q == null || !(q > 0) ? null : b / q;
+    },
+  };
 }
 
 /**
@@ -464,6 +495,7 @@ export function supportsHistoricalReference(market: string): boolean {
  */
 export async function pairMidSeries(market: string, fromMs: number, toMs: number): Promise<StepSeries | null> {
   const pair = pairOf(market);
+  if (pair && isStableCross(pair)) return supportsHistoricalReference(market) ? stableCrossMidSeries(pair, fromMs, toMs) : null;
   const asset = pair ? assetOf(pair.base) : undefined;
   if (!pair || !asset || !supportsHistoricalReference(market)) return null;
   const pad = STALE_SLOW_MS; // lead-in so carry-forward has a value at fromMs

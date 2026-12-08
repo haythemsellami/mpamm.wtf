@@ -1,6 +1,6 @@
 import { parseAbi } from 'viem';
 import type { Fill, QuoteRow, Side, TokenInfo, VenueMeta } from '@shared';
-import { PAIRS, TOKENS } from '@shared';
+import { PAIRS, TOKENS, isStableCross } from '@shared';
 import { fromUnits, shortHex, toUnits } from '../util.js';
 import type { AdapterContext, LogBundle, VenueAdapter } from './adapter.js';
 import { tokenKeysForPair } from './pair-tokens.js';
@@ -87,6 +87,8 @@ export function thogammMarketsForTokens(addresses: readonly string[]): ThogammMa
   const out: ThogammMarket[] = [];
   const seen = new Set<string>();
   for (const pair of PAIRS) {
+    // Stable crosses are excluded by design (see woofi.ts): no backfilled history.
+    if (isStableCross(pair)) continue;
     const keys = tokenKeysForPair(pair);
     if (!keys) continue;
     const [baseKey, quoteKey] = keys;

@@ -45,6 +45,8 @@ async function setup(opts: { reset?: string; withAdapter?: boolean; withQuotes?:
     assetUsd: vi.fn(() => 1),
     changePctFor: vi.fn(() => 0),
     midForPair: vi.fn(() => 1),
+    // healthy stable legs (USDC/USDT0/AUSD books up): no leg starvation note
+    stableUsdt: vi.fn(() => 1),
     quote: vi.fn((_sizes: readonly number[]): QuoteRow[] => []),
     metas: vi.fn(() => []),
   };

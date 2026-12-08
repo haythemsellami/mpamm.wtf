@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { MarketState, StreamState, QuoteSnapshot, QuoteStatsResponse, Fill, DailyVolume, VenueMeta, LeaderboardResponse, GasResponse, MarkoutCurvesResponse } from '@shared';
-import { pairOf, cexForBase, QUOTE_CHART_WINDOW_MS, QUOTE_STATS_REFRESH_MS } from '@shared';
+import { pairOf, refCexOf, QUOTE_CHART_WINDOW_MS, QUOTE_STATS_REFRESH_MS } from '@shared';
 import { fetchMarkets, fetchFills, fetchLeaderboard, fetchMarkoutCurves, fetchGas, fetchQuoteHistory, fetchQuoteStats, connectDashboardStream } from './lib/api';
 import { pathForTab, tabFromPath, urlForTab, type Tab } from './lib/tab-route';
 import { appendQuoteSnapshot, quoteFrameTime, type QuoteSeries } from './lib/quote-series';
@@ -477,10 +477,10 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       venuesById: byId,
     };
   }, [venues]);
-  // the CEX benchmark for a market, routed by base asset (Bybit for MON, Binance for BTC/ETH).
+  // the CEX benchmark for a market, routed by base asset (Bybit for MON, Binance for BTC/ETH and stable crosses).
   const referenceFor = useMemo(() => (market: string): VenueMeta | undefined => {
-    const base = pairOf(market)?.base;
-    return base ? venuesById[cexForBase(base)] : reference;
+    const pair = pairOf(market);
+    return pair ? venuesById[refCexOf(pair)] : reference;
   }, [venuesById, reference]);
 
   const api = useMemo<Dashboard>(() => ({

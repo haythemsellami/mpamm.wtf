@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { SIZES_USD, TOKENS, baseTokenOf, cexForBase, pairOf, wrapBasisFor, type DepthSnapshot, type VenueMeta, type QuoteRow } from '@shared';
+import { SIZES_USD, TOKENS, baseTokenOf, cexForBase, isStableCross, pairOf, wrapBasisFor, type DepthSnapshot, type VenueMeta, type QuoteRow } from '@shared';
 import { useDashboard } from '../store';
 import { connectLiveDepth } from '../lib/api';
 import { useViewport } from '../lib/viewport';
@@ -159,6 +159,11 @@ export function ExecutionTab() {
     const p = pairOf(pair);
     if (!p) return [];
     const notes: string[] = [];
+    if (isStableCross(p)) {
+      // no base-asset book and no CEX walk: the mid is the USDT-terms ratio of the two legs
+      notes.push(`${pair} is a stable/stable cross. Its reference is the USDT-terms ratio of its two legs: Binance USDT books for USDC, Tether’s USDT for USDT0 (1), and Kraken AUSD/USD ÷ USDT/USD for AUSD. Historical markouts need an archive for both legs, so AUSD crosses are marked live only.`);
+      return notes;
+    }
     const wrapSym = wrapBasisFor(p); // per-pair: WBTC pairs adjust, cbBTC pairs are parity
     const baseSym = p.symbol.split('/')[0];
     const underlying = baseTokenOf(p.base)?.underlyingXStock;

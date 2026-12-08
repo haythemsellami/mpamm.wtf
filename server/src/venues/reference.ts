@@ -1,5 +1,5 @@
 import type { CexId, QuoteRow, VenueMeta, Pair } from '@shared';
-import { PAIRS, TOKENS, ASSETS, assetOf, pairOf, cexForBase, wrapBasisFor } from '@shared';
+import { PAIRS, TOKENS, ASSETS, assetOf, pairOf, cexForBase, isStableCross, wrapBasisFor } from '@shared';
 import { config } from '../config.js';
 import { BybitFeed, type WalkResult } from '../bybit.js';
 import { BinanceFeed } from '../binance.js';
@@ -33,16 +33,22 @@ const KRAKEN_VENUE: VenueMeta = { id: 'kraken', name: 'Kraken Pro xStocks ($1B+)
  * remain in underlying units when the reference is walked for a USD notional.
  */
 export function createReferenceRegistry(rates: Pick<WrapperRates, 'rate'> = WRAPPER_RATES): ReferenceRegistry {
-  const stableQuoted = PAIRS.filter((p) => p.quoteKind !== 'asset');
+  // A stable cross has no base-asset book: it is priced by usdtPerStable below,
+  // never by a CEX walk, so it stays out of every per-CEX subscription list.
+  const stableQuoted = PAIRS.filter((p) => p.quoteKind !== 'asset' && !isStableCross(p));
+  const stableLegs = PAIRS.filter(isStableCross).flatMap((p) => [TOKENS[p.base], TOKENS[p.quote]]).filter((t): t is NonNullable<typeof t> => !!t);
   const crosses = (cex: 'bybit' | 'binance') => [...new Set(stableQuoted
     .filter((p) => cexForBase(p.base) === cex).map((p) => TOKENS[p.quote]?.usdtCross)
     .filter((s): s is string => !!s))];
   const wrapSymbols = [...new Set(PAIRS.flatMap((p) => [wrapBasisFor(p), p.quoteWrapBasisSymbol]).filter((s): s is string => !!s))];
   const symbols = (cex: 'binance' | 'kraken') => Object.values(ASSETS).filter((a) => a.cex === cex).map((a) => a.cexSymbol);
   const bybit = new BybitFeed(crosses('bybit'));
-  const binance = new BinanceFeed([...new Set([...symbols('binance'), ...crosses('binance'), ...wrapSymbols])]);
+  const binance = new BinanceFeed([...new Set([...symbols('binance'), ...crosses('binance'), ...wrapSymbols,
+    ...stableLegs.map((t) => t.usdtCross).filter((s): s is string => !!s)])]);
   const kraken = new KrakenFeed([...new Set([...symbols('kraken'), 'USDT/USD',
-    ...stableQuoted.filter((p) => cexForBase(p.base) === 'kraken').map((p) => TOKENS[p.quote]?.usdCross).filter((s): s is string => !!s)])]);
+    ...stableQuoted.filter((p) => cexForBase(p.base) === 'kraken').map((p) => TOKENS[p.quote]?.usdCross).filter((s): s is string => !!s),
+    // a stable leg with no Binance USDT book is converted from its Kraken USD book
+    ...stableLegs.filter((t) => !t.usdtCross).map((t) => t.usdCross).filter((s): s is string => !!s)])]);
 
   /** One row per CEX: a base asset's book, walk, 24h change and taker fee are
    *  a lookup by its `cex`. Adding a CEX adds a row here instead of a branch
@@ -103,6 +109,19 @@ export function createReferenceRegistry(rates: Pick<WrapperRates, 'rate'> = WRAP
     const q = quoteLeg(pair);
     return q > 0 ? shareRate(pair.base) * wrapFactor(pair) / q : 0;
   };
+  /** A stable's price in USDT terms, for a stable cross's legs. USDC and USD1
+   *  have Binance USDT books. Tether's own USDT (USDT0) is 1 exactly. AUSD has no
+   *  Binance USDT book, so its Kraken AUSD/USD is converted by Kraken's USDT/USD.
+   *  Zero while a book is down: a stable cross is unmarked then, not parity-pegged. */
+  const usdtPerStable = (key: string): number => {
+    const t = TOKENS[key];
+    if (!t) return 0;
+    if (t.usdtCross) return binance.mid(t.usdtCross);
+    if (t.usdCross === 'USDT/USD') return 1;
+    if (!t.usdCross) return 0;
+    const usd = kraken.mid(t.usdCross), usdt = kraken.mid('USDT/USD');
+    return usd > 0 && usdt > 0 ? usd / usdt : 0;
+  };
 
   return {
     async start() { await Promise.all([bybit.start(), binance.start(), kraken.start()]); },
@@ -118,9 +137,16 @@ export function createReferenceRegistry(rates: Pick<WrapperRates, 'rate'> = WRAP
       const a = assetOf(base);
       return a?.cex === 'kraken' ? kraken.settledMid(a.cexSymbol) * shareRate(base) : rawMid(base);
     },
+    stableUsdt(token) {
+      return usdtPerStable(token);
+    },
     midForPair(market) {
       const pair = pairOf(market);
       if (!pair) return 0;
+      if (isStableCross(pair)) {
+        const b = usdtPerStable(pair.base), q = usdtPerStable(pair.quote);
+        return b > 0 && q > 0 ? b / q : 0;
+      }
       const mid = rawMid(pair.base), factor = pairFactor(pair);
       return mid > 0 && factor > 0 ? mid * factor : 0;
     },
@@ -139,7 +165,7 @@ export function createReferenceRegistry(rates: Pick<WrapperRates, 'rate'> = WRAP
       for (const pair of PAIRS) {
         if (markets && !markets.has(pair.symbol)) continue;
         const a = assetOf(pair.base);
-        if (!a) continue;
+        if (!a) continue; // a stable cross: no CEX walk, priced by midForPair
         const mid = rawMid(pair.base), factor = pairFactor(pair);
         if (mid <= 0 || factor <= 0) continue;
         const pxMid = mid * factor;

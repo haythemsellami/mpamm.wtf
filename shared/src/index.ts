@@ -261,6 +261,11 @@ export interface Pair {
    *  quote asset's own CEX mid replaces the stable's USDT cross). USD sizing
    *  uses the quote asset's live USD price instead of ≡$1. */
   quoteKind?: 'asset';
+  /** 'stable cross' = a stable/stable market (USDC/USDT0): `base` and `quote`
+   *  are TOKENS keys (both USD stables), not ASSETS keys, and there is no base
+   *  asset book. Its reference is the ratio of the two legs' USDT-terms prices
+   *  (see isStableCross and the reference registry). */
+  stableCross?: true;
   /** override the BASE asset's wrap-basis CEX symbol for THIS pair — different
    *  venues trade different wrappers of one asset (Metric/Clober BTC = WBTC,
    *  live 'WBTCBTC' basis; Hanji BTC = cbBTC, no CEX basis pair → '' = parity).
@@ -302,7 +307,12 @@ export const PAIRS: Pair[] = [
   // uses native BTC for the cbBTC quote leg, so cbBTC parity is implicit rather
   // than a wrap-basis override.
   { symbol: 'WBTC/cbBTC', base: 'BTC', quote: 'BTC', quoteKind: 'asset' },
-  // Stable/stable crosses have no base-asset benchmark and remain unlisted.
+  // Stable/stable crosses: both legs are USD stables, so there is no base-asset
+  // book. The reference is the USDT-terms ratio (reference registry). Only the
+  // three stables BTR quotes against each other are listed; USD1 has no cross yet.
+  { symbol: 'USDC/USDT0', base: 'USDC', quote: 'USDT0', stableCross: true },
+  { symbol: 'USDC/AUSD', base: 'USDC', quote: 'AUSD', stableCross: true },
+  { symbol: 'USDT0/AUSD', base: 'USDT0', quote: 'AUSD', stableCross: true },
   { symbol: 'XAUt/USDC', base: 'XAUt', quote: 'USDC' },
   { symbol: 'XAUt/USDT0', base: 'XAUt', quote: 'USDT0' },
   { symbol: 'XAUt/AUSD', base: 'XAUt', quote: 'AUSD' },
@@ -368,6 +378,16 @@ export function wrapBasisFor(pair: Pair): string | undefined {
 /** Which CEX benchmarks a base asset (default Bybit). */
 export function cexForBase(baseKey: string): CexId {
   return ASSETS[baseKey]?.cex ?? 'bybit';
+}
+/** True for a stable/stable market (`Pair.stableCross`). Its legs are TOKENS keys. */
+export function isStableCross(pair: Pair): boolean {
+  return pair.stableCross === true;
+}
+/** The CEX a market's reference is read from. A stable cross has no base-asset
+ *  book, so it is benchmarked on Binance's USDT books (AUSD's leg is Kraken's
+ *  AUSD/USD, see the reference registry). Every other market: its base asset's CEX. */
+export function refCexOf(pair: Pair): CexId {
+  return isStableCross(pair) ? 'binance' : cexForBase(pair.base);
 }
 
 /** Notional sizes (USD) probed per pair×side in the exec matrix. */

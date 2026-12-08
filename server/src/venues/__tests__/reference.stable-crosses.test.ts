@@ -1,0 +1,70 @@
+// Stable/stable reference: each leg's USDT-terms price, ratio = the pair's mid.
+// USDC from Binance USDCUSDT, USDT0 is Tether's USDT (1), AUSD from Kraken's
+// AUSD/USD over USDT/USD (no Binance book). A leg whose book is down makes the
+// cross unmarked (0), never parity-pegged. No CEX walk rows are produced.
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+const mids = vi.hoisted(() => new Map<string, number>());
+vi.mock('../../kraken.js', () => ({ KrakenFeed: class { mid(s: string) { return mids.get(s) ?? 0; } settledMid(s: string) { return mids.get(s) ?? 0; } walk() { return { price: 0, filledBase: 0, filledFull: false }; } changePct() { return 0; } } }));
+vi.mock('../../binance.js', () => ({ BinanceFeed: class { mid(s: string) { return mids.get(s) ?? 0; } walk() { return { price: 0, filledBase: 0, filledFull: false }; } changePct() { return 0; } } }));
+vi.mock('../../bybit.js', () => ({ BybitFeed: class { mid() { return mids.get('MONUSDT') ?? 0; } crossMid(s: string) { return mids.get(s) ?? 0; } walk() { return { price: 0, filledBase: 0, filledFull: false }; } changePct() { return 0; } } }));
+import { createReferenceRegistry } from '../reference.js';
+
+const USDC_USDT = 1.0002;
+const AUSD_USD = 1.003, USDT_USD = 0.998;
+const AUSD_IN_USDT = AUSD_USD / USDT_USD;
+
+beforeEach(() => {
+  mids.clear();
+  for (const [s, p] of Object.entries({ USDCUSDT: USDC_USDT, 'AUSD/USD': AUSD_USD, 'USDT/USD': USDT_USD })) mids.set(s, p);
+});
+
+describe('stable/stable mid', () => {
+  it('USDC/USDT0 is the USDCUSDT book (USDT0 is USDT, exact 1)', () => {
+    expect(createReferenceRegistry().midForPair('USDC/USDT0')).toBeCloseTo(USDC_USDT, 12);
+  });
+
+  it('a Kraken-only leg (AUSD) is its AUSD/USD over USDT/USD', () => {
+    const r = createReferenceRegistry();
+    expect(r.midForPair('USDC/AUSD')).toBeCloseTo(USDC_USDT / AUSD_IN_USDT, 12);
+    expect(r.midForPair('USDT0/AUSD')).toBeCloseTo(1 / AUSD_IN_USDT, 12);
+  });
+
+  it('is zero while a leg book is down: no parity fallback', () => {
+    const r = createReferenceRegistry();
+    mids.delete('USDCUSDT');
+    expect(r.midForPair('USDC/USDT0')).toBe(0);
+    expect(r.midForPair('USDC/AUSD')).toBe(0);
+    mids.set('USDCUSDT', USDC_USDT);
+    mids.delete('AUSD/USD');
+    expect(r.midForPair('USDC/AUSD')).toBe(0);
+    expect(r.midForPair('USDT0/AUSD')).toBe(0);
+    expect(r.midForPair('USDC/USDT0')).toBeCloseTo(USDC_USDT, 12);
+  });
+
+  it('is zero for a market that is not registered', () => {
+    expect(createReferenceRegistry().midForPair('USDC/USD1')).toBe(0);
+  });
+
+  it('a crypto market keeps its CEX mid (unchanged by the stable branch)', () => {
+    mids.set('MONUSDT', 0.03);
+    expect(createReferenceRegistry().midForPair('MON/USDC')).toBeCloseTo(0.03 / USDC_USDT, 12);
+  });
+});
+
+describe('stable/stable quotes', () => {
+  it('produce no CEX walk rows: there is no base-asset book to walk', () => {
+    const rows = createReferenceRegistry().quote([100, 1000], new Set(['USDC/USDT0', 'USDC/AUSD', 'USDT0/AUSD']));
+    expect(rows).toEqual([]);
+  });
+});
+
+describe('stable legs (stableUsdt)', () => {
+  it('prices USDT0 at 1, USDC on Binance, AUSD via Kraken over USDT/USD', () => {
+    const r = createReferenceRegistry();
+    expect(r.stableUsdt('USDT0')).toBe(1);
+    expect(r.stableUsdt('USDC')).toBeCloseTo(USDC_USDT, 12);
+    expect(r.stableUsdt('AUSD')).toBeCloseTo(AUSD_IN_USDT, 12);
+    mids.delete('AUSD/USD');
+    expect(r.stableUsdt('AUSD')).toBe(0);
+  });
+});

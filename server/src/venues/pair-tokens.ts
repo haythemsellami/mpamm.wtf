@@ -1,5 +1,5 @@
 import type { Pair } from '@shared';
-import { ASSETS } from '@shared';
+import { ASSETS, isStableCross } from '@shared';
 
 /**
  * Which on-chain tokens a registered pair trades.
@@ -16,7 +16,10 @@ import { ASSETS } from '@shared';
 export function tokenKeysForPair(pair: Pair): readonly [string, string] | undefined {
   // cbBTC is an alternative BTC wrapper, so its market symbol—not Pair.base—
   // selects the on-chain token. The same rule handles the WBTC/cbBTC cross.
-  const baseKey = pair.symbol.startsWith('cbBTC/') ? 'CBBTC' : ASSETS[pair.base]?.token;
+  // A stable cross's legs are already TOKENS keys (no asset behind them).
+  const baseKey = pair.symbol.startsWith('cbBTC/') ? 'CBBTC'
+    : isStableCross(pair) ? pair.base
+      : ASSETS[pair.base]?.token;
   const quoteKey = pair.symbol.endsWith('/cbBTC')
     ? 'CBBTC'
     : pair.quoteKind === 'asset'
