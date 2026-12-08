@@ -25,6 +25,10 @@
    "0x"
   ],
   [
+   "0x05b108fd88d042ef0145dccd564dcd6471852fc2",
+   "Bungee"
+  ],
+  [
    "0x073e81d92bd8b39562106819d12346240606f04a",
    "Squid"
   ],
@@ -34,6 +38,10 @@
   ],
   [
    "0x09b043840cd2f32687ec6b63fb0412585de39822",
+   "Bungee"
+  ],
+  [
+   "0x0cb0552405846a4fcd83fbd791ef4a1f43ab3d94",
    "Bungee"
   ],
   [
@@ -69,6 +77,10 @@
    "0x"
   ],
   [
+   "0x13f4ea83d0bd40e75c8222255bc855a974568dd4",
+   "PancakeSwap"
+  ],
+  [
    "0x18556da13313f3532c54711497a8fedac273220e",
    "LFJ"
   ],
@@ -77,8 +89,20 @@
    "Bungee"
   ],
   [
+   "0x1b81d678ffb9c0263b24a97847620c99d213eb14",
+   "PancakeSwap"
+  ],
+  [
    "0x20f6ee51340adeed01a59b0e65cb3703f3dc860c",
    "Fly"
+  ],
+  [
+   "0x21114915ac6d5a2e156931e20b20b038ded0be7c",
+   "PancakeSwap"
+  ],
+  [
+   "0x2274c38dbbcfe85883cb28deb8c9ee47905dd2bb",
+   "IgnisForge"
   ],
   [
    "0x274602a953847d807231d2370072f5f4e4594b44",
@@ -133,6 +157,10 @@
    "deBridge"
   ],
   [
+   "0x4682e8315b80cf757e2077280e0471729c992ed3",
+   "Bungee"
+  ],
+  [
    "0x478cf28fd1ba92a6afd04f44b05833f6df7f1486",
    "0x"
   ],
@@ -171,6 +199,10 @@
   [
    "0x6131b5fae19ea4f9d964eac0408e4408b66337b5",
    "KyberSwap"
+  ],
+  [
+   "0x614595189d16995fe22a5c267b220c803e50966f",
+   "Bungee"
   ],
   [
    "0x6352a56caadc4f1e25cd6c75970fa768a3304e64",
@@ -223,6 +255,10 @@
   [
    "0x87a26566dbb3bf206634c1792a96ff4989e3f56e",
    "Mayan"
+  ],
+  [
+   "0x88a8596e2b51512aab3867cc895d7047e1d9ef7b",
+   "Bungee"
   ],
   [
    "0x8f10b468b06c6fd214b65f87778827f7d113f996",
@@ -293,6 +329,14 @@
    "Symbiosis"
   ],
   [
+   "0xbbbbbbb17647a22d61e49d62a95445b1284b1296",
+   "BTR"
+  ],
+  [
+   "0xbbbbbbbbb9687ae7e49ae486e2e5c6408d2aa7fe",
+   "BTR"
+  ],
+  [
    "0xbd267094d3b410b33f49e8f6ba8b106672746490",
    "Moose Trade"
   ],
@@ -311,6 +355,10 @@
   [
    "0xc1c76e784db8d68585fb608ce68fc5dcff14000e",
    "OKX"
+  ],
+  [
+   "0xc8e67b4d14a84d3408932a7ed01789d20864b624",
+   "Bungee"
   ],
   [
    "0xc9ca80b5ea956afa98627963d1880033545d108e",
@@ -373,11 +421,23 @@
    "deBridge"
   ],
   [
+   "0xefb37bd3a9ed2f768bf6f79d0379fe7f9be50f49",
+   "Bungee"
+  ],
+  [
    "0xf17902d51fdff7bf50aacc78d6bb399baf88b479",
    "Relay"
   ],
   [
+   "0xf20b3cb7508c519296556c1caa9db6f210e0232a",
+   "Bungee"
+  ],
+  [
    "0xfb36b62145a4b272bc804e5e1b41ddbf4bff4cf4",
+   "0x"
+  ],
+  [
+   "0xfb78fcae443eb423b59b8c186518c5df94416344",
    "0x"
   ],
   [
@@ -497,6 +557,34 @@
   [
    "0xb61e5b77cb96d93075d0779ea1e7c9f988d1490a",
    "Searcher 0xb61e"
+  ],
+  [
+   "0xbbbbbbb0d5cfe5bc7939ae0fce2cf21b95e806a7",
+   "BTR Coop"
+  ],
+  [
+   "0xbbbbbbb0f219f537a64d41a907192ba41b5225be",
+   "BTR Coop"
+  ],
+  [
+   "0xbbbbbbb0f8c5d06406a6ff39abe1d514e25ade2e",
+   "BTR Coop"
+  ],
+  [
+   "0xbbbbbbb1b6e6e1b035e0f9815c67e2968df8e827",
+   "BTR Coop"
+  ],
+  [
+   "0xbbbbbbb1e1dabc155c79f4688cdb462a462f4040",
+   "BTR Coop"
+  ],
+  [
+   "0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf",
+   "BTR Coop"
+  ],
+  [
+   "0xbbbbbbbb4a77ced2902712a5d153da7bcd5942c6",
+   "BTR Coop"
   ],
   [
    "0xc44bc3187cd5084bac87af0710ccb3e52041a70d",
