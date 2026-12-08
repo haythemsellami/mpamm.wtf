@@ -131,13 +131,19 @@ export interface EntryPoint {
  *              `relays` additionally counts updates that reach `address`
  *              THROUGH a shared forwarder (see GasRelay).
  *
+ *              `selector` (blocks only) counts only txs whose calldata opens
+ *              with it, for a destination that also takes non-update txs (a
+ *              proxy's swaps and admin calls). It applies to every address of
+ *              the source, so such a destination must not share a source with
+ *              one that only ever takes updates.
+ *
  * A venue whose quoting cost is NOT self-funded (external oracle, taker-paid
  * JIT repricing) simply doesn't implement gasSources — absence is the honest
  * value, not zero.
  */
 export type GasSource =
   | { mode: 'logs'; address: `0x${string}` | `0x${string}`[]; events?: readonly unknown[]; topic0?: `0x${string}` }
-  | { mode: 'blocks'; address: `0x${string}` | `0x${string}`[]; relays?: readonly GasRelay[] };
+  | { mode: 'blocks'; address: `0x${string}` | `0x${string}`[]; relays?: readonly GasRelay[]; selector?: `0x${string}` };
 
 /**
  * A SHARED contract some of a venue's update txs are sent to instead of the

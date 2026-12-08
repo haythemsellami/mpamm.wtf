@@ -881,7 +881,7 @@ export type NoteCode =
   | 'venue.discovery' | 'venue.discovery.degraded' | 'venue.discovery.failed'
   | 'venue.market.unlisted' | 'venue.upgraded' | 'venue.quarantined'
   | 'venue.quote.unavailable' | 'venue.quote.recovered' | 'venue.gas.suspect'
-  | 'venue.source.failed' | 'venue.decode.failed' | 'venue.foreign'
+  | 'venue.source.failed' | 'venue.decode.failed' | 'venue.decode.skipped' | 'venue.foreign'
   // the live fill tail and its resume point; `held` = stuck behind the head
   | 'tail.resume' | 'tail.caughtup' | 'tail.gap.skipped' | 'tail.failed' | 'tail.timestamps.failed' | 'tail.archive'
   | 'tail.held'
@@ -918,7 +918,7 @@ export const NOTE_LEVEL: Record<NoteCode, NoteLevel> = {
   'venue.discovery': 'info', 'venue.discovery.degraded': 'warn', 'venue.discovery.failed': 'warn',
   'venue.market.unlisted': 'warn', 'venue.upgraded': 'warn', 'venue.quarantined': 'warn',
   'venue.quote.unavailable': 'warn', 'venue.quote.recovered': 'info', 'venue.gas.suspect': 'warn',
-  'venue.source.failed': 'warn', 'venue.decode.failed': 'warn', 'venue.foreign': 'warn',
+  'venue.source.failed': 'warn', 'venue.decode.failed': 'warn', 'venue.decode.skipped': 'warn', 'venue.foreign': 'warn',
   'tail.resume': 'info', 'tail.caughtup': 'info', 'tail.gap.skipped': 'warn', 'tail.failed': 'warn', 'tail.timestamps.failed': 'warn', 'tail.archive': 'info',
   'tail.held': 'warn',
   'backfill.start': 'info', 'backfill.done': 'info', 'backfill.deferred': 'info', 'backfill.held': 'info',

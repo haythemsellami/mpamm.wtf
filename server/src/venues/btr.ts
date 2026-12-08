@@ -5,6 +5,7 @@ import { fromUnits, shortHex, toUnits } from '../util.js';
 import type { AdapterContext, LogBundle, VenueAdapter } from './adapter.js';
 import { pairKey, tokenKeysForPair } from './pair-tokens.js';
 import { createQuoteOutageReporter } from './quote-health.js';
+import { BtrLegPermanent, BtrLegResolver } from './btr-legs.js';
 
 /**
  * BTR pool v2 — an oracle-priced, multi-asset AMM (BTR's "AIMM") on Monad.
@@ -77,15 +78,9 @@ export const BTR_POOL = '0xbbbbbbbd7060b1ced79c381ead40d73fcb9ae0c6' as const;
  *  Decode-only — its fills are the venue's history. */
 export const BTR_RETIRED_POOL = '0xbbbbbbb04f5b762a4cdd1d89e341e2537e3267e4' as const;
 
-/** BTR's Router (docs "Contract Addresses"): executes an off-chain keeper-
- *  chosen path across the pools in one transaction. Its own periphery, so a
- *  direct tx.to to it is this venue's routed flow, not an unknown aggregator. */
-export const BTR_ROUTER = '0xbbbbbbb17647a22d61e49d62a95445b1284b1296' as const;
-
-/** CoopArb v1 (the pool record's `coopArb`): the executor that swapped through
- *  pool v2. Named on the tape so its flow stays separable from BTR's other
- *  executors. */
-const BTR_COOP_ARB = '0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf' as const;
+/** Depth pass only: 4096 bytes of inner calldata = 40 getSwapQuote calls
+ *  (100 bytes each) per multicall request. Live quotes keep viem's default. */
+const DEPTH_BATCH_BYTES = 4096;
 
 const BTR_POOLS: ReadonlySet<string> = new Set([BTR_POOL, BTR_RETIRED_POOL]);
 
@@ -96,49 +91,52 @@ const BTR_POOLS: ReadonlySet<string> = new Set([BTR_POOL, BTR_RETIRED_POOL]);
  *    one is announced for them to be re-checked;
  *  - it is a quote-update destination (see gasSources). Dropping one rescans
  *    the venue's whole gas series, so a replaced implementation stays listed.
- * Pool v2's only `Upgraded` is in its creation block; the retired proxy read
- * the same implementation from creation to its last swap.
+ * Pool v2 ran 0xf1dd from creation, 0x997d from block 125,364,882 and 0x65c69e
+ * from block 128,886,293 (v14); the retired proxy read 0x154be from creation
+ * to its last swap.
  */
 const IMPLEMENTATIONS: readonly `0x${string}`[] = [
   '0x154be75fff18c9dfdd15d7f902b64a7b93b2a638', // retired pool
-  '0xf1dd174b3540f298809d51e06ffc9f7f05b161f5', // pool v2
+  '0xf1dd174b3540f298809d51e06ffc9f7f05b161f5', // pool v2, from creation
+  '0x997d371684ccd06a28b3ba51baa0e8fec8f37063', // pool v2, from block 125,364,882
+  '0x65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed', // pool v2, v14 from block 128,886,293
 ];
 
-/**
- * BTR's own executors: contracts the pools' deployer (0x0a37aec2…) created
- * through its vanity factory — each is both tx.to and the event's `sender`,
- * and one EOA (0xd1b33b54…) drives them all: 612 of the retired pool's 1,731
- * swaps, about 44% of its USD (the sampled ones are atomic arbitrage against
- * other venues). The first four fronted the retired pool; the last is the
- * only one that has swapped through pool v2 (from 2026-11-16), whose other
- * flow comes through aggregators the core's registry already names.
- *
- * Found by tallying tx.to over every Swapped, not from BTR's docs: a new
- * executor shows up as a `0xbbbbbbb…` tx.to the attributor leaves UNKNOWN.
- *
- * Listing one labels the fills the tail (or a re-read) decodes from then on.
- * It does not re-label history: the volume replay and the onboarding fill
- * scan never ask the core attributor, so every fill they store keeps the
- * adapter's UNKNOWN (all 1,143 did in a rehearsal of the scan, 2026-11-17).
- */
-const BTR_EXECUTORS = [
-  '0xbbbbbbb0d5cfe5bc7939ae0fce2cf21b95e806a7',
-  '0xbbbbbbb0f219f537a64d41a907192ba41b5225be',
-  '0xbbbbbbb1e1dabc155c79f4688cdb462a462f4040',
-  '0xbbbbbbb0f8c5d06406a6ff39abe1d514e25ade2e', // 151 swaps, 2026-10-15 → 10-29
-  BTR_COOP_ARB, // pool v2 (CoopArb v1)
-] as const;
+/** `publishMarks` (dex-evm OracleTobRelay): the keeper's mark push. The proxy
+ *  also takes swaps and admin calls, which are not this venue's keeper cost,
+ *  so only txs opening with this selector count there. */
+const BTR_PUSH_SELECTOR = '0x013b6436';
 
-/** Pool risk-flag bit: the leg may be swapped at all. */
-const SWAP_ENABLED_BIT = 16;
+/**
+ * Reads a leg's raw risk-flag word as "may be swapped", in the layout of the
+ * pool's `storageVersion()`:
+ *  - 5..12: the v12 word, SWAP_ENABLED at bit 4 (value 16), as before v14;
+ *  - 14: the v13 numbering (dex-evm PoolConstantsLib.sol:34-36): HALT at bit 0
+ *    (value 1), SWAP_ENABLED at bit 1 (value 2). A halted leg is excluded: its
+ *    quote view still answers, but the swap reverts, so it is not depth.
+ * Any other version (13, or a layout this adapter has not read) throws. A
+ * wrong bit reads exactly like a quiet venue, so an unknown layout must not
+ * fall back to a guess.
+ */
+export function swapOpenLayout(storageVersion: number): (flags: number) => boolean {
+  if (storageVersion >= 5 && storageVersion <= 12) return (flags) => (flags & 16) !== 0;
+  if (storageVersion === 14) return (flags) => (flags & 2) !== 0 && (flags & 1) === 0;
+  throw new Error(`BTR pool storageVersion ${storageVersion} has no known Asset.flags layout (known: 5..12, 14)`);
+}
 
 const poolAbi = parseAbi([
+  'function storageVersion() view returns (uint256)',
   'function getAsset(address tk) view returns ((uint128 reserves, uint128 liabilities, address anchor, uint96 minLiquidity, uint72 liquidityIndexWad, uint32 minDispersionPbps, uint16 curveId, uint16 minFeePbps, uint16 vegaBps, uint16 depositCapCode, uint8 decimals, uint8 deadSeedPow10, uint16 flags, uint16 maxLiabWeightBps, uint8 oracleBits, uint32 covBits, uint16 kneeBits))',
   'function getRiskFlags(address tk) view returns (uint16)',
   'function getSwapQuote(address tokenIn, address tokenOut, uint256 amountIn) view returns ((uint256 amountOut, uint256 amountIn, uint16 spreadPbps, uint256 protoFee, uint256 lpFee, int8 skewIn, int8 skewOut, uint256 markPrice, uint256 midPrice, uint256 covToll, address[] routeHops, uint256[] hopAmounts, uint256[] hopPrices))',
   // amounts = amountIn | amountOut << 128 (raw token units).
   'event Swapped(address indexed sender, address indexed recipient, address indexed tokenIn, address tokenOut, uint256 amounts, uint256 fees, uint256 prices, uint256 outBook, uint256 outState)',
   'event Upgraded(address indexed implementation)',
+  // v14: legs by id, amounts/fees/prices/cov packed in w2..w5 (back/crates/indexer decode.rs).
+  'event Swap14(uint256 w0, uint256 w1, uint256 w2, uint256 w3, uint256 w4, uint256 w5)',
+  // v14: a leg id moves only at LegsRetiered (applied in log order, see decode); the layout is re-read from storage each block.
+  'event LegsRetiered(uint8 indexed idA, uint8 indexed idB, address tokenA, address tokenB)',
+  'event StorageMigrated(uint256 indexed version, bytes32 checksum)',
 ]);
 const event = (name: string) => poolAbi.find((x: any) => x.type === 'event' && x.name === name)!;
 
@@ -180,6 +178,7 @@ export function btrMarketFor(tokenA: string, tokenB: string): BtrMarket | undefi
 }
 
 const MASK128 = (1n << 128n) - 1n;
+const ADDR_MASK = (1n << 160n) - 1n;
 
 /**
  * One `Swapped` log → a Fill, or null when it is not a priceable trade on a
@@ -190,25 +189,93 @@ const MASK128 = (1n << 128n) - 1n;
  * venue; a crypto-quoted pair is valued off the pricer's last good price of
  * its quote leg (the pool settles in the assets themselves, with no USD leg).
  */
+/** The words of one swap, whichever event carried them. */
+interface SwapWords {
+  tokenIn: string;
+  tokenOut: string;
+  amountIn: bigint;
+  amountOut: bigint;
+  recipient: string;
+}
+
 export function decodeBtrSwap(
   log: any,
   ts: number,
   usdForToken: (tokenKey: string, amount: number) => number,
 ): Fill | null {
   const args = log?.args;
+  if (String(log?.eventName ?? '') !== 'Swapped' || !args) return null;
+  let amounts: bigint;
+  try {
+    amounts = BigInt(args.amounts);
+  } catch {
+    return null;
+  }
+  return swapFill(log, ts, {
+    tokenIn: String(args.tokenIn ?? '').toLowerCase(),
+    tokenOut: String(args.tokenOut ?? '').toLowerCase(),
+    amountIn: amounts & MASK128,
+    amountOut: amounts >> 128n,
+    recipient: String(args.recipient ?? '0x'),
+  }, usdForToken);
+}
+
+/** The v14 leg ids a `Swap14` names (w0 = sender | inId<<160 | outId<<168 | spread<<176), or null. */
+export function swap14LegIds(log: any): { inId: number; outId: number } | null {
+  try {
+    const w0 = BigInt(log?.args?.w0);
+    return { inId: Number((w0 >> 160n) & 0xffn), outId: Number((w0 >> 168n) & 0xffn) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A `Swap14` log → a Fill. Its legs are the TOKENS its ids name at the log's
+ * block, which the caller reads from the pool (btr-legs.ts): this function
+ * never guesses a token. Amounts are w2 (in | out << 128), recipient w1.
+ */
+export function decodeBtrSwap14(
+  log: any,
+  ts: number,
+  legs: { tokenIn: string; tokenOut: string },
+  usdForToken: (tokenKey: string, amount: number) => number,
+): Fill | null {
+  const args = log?.args;
+  if (String(log?.eventName ?? '') !== 'Swap14' || !args) return null;
+  let w1: bigint, w2: bigint;
+  try {
+    w1 = BigInt(args.w1);
+    w2 = BigInt(args.w2);
+  } catch {
+    return null;
+  }
+  return swapFill(log, ts, {
+    tokenIn: legs.tokenIn.toLowerCase(),
+    tokenOut: legs.tokenOut.toLowerCase(),
+    amountIn: w2 & MASK128,
+    amountOut: w2 >> 128n,
+    recipient: `0x${(w1 & ADDR_MASK).toString(16).padStart(40, '0')}`,
+  }, usdForToken);
+}
+
+/** The shared pricing of a swap whose words are already read. */
+function swapFill(
+  log: any,
+  ts: number,
+  w: SwapWords,
+  usdForToken: (tokenKey: string, amount: number) => number,
+): Fill | null {
   const txHash = String(log?.transactionHash ?? '');
   const logIndex = Number(log?.logIndex);
   const pool = String(log?.address ?? '').toLowerCase();
   if (!BTR_POOLS.has(pool)
-    || String(log?.eventName ?? '') !== 'Swapped'
-    || !args || !/^0x[0-9a-fA-F]{64}$/.test(txHash)
+    || !/^0x[0-9a-fA-F]{64}$/.test(txHash)
     || !Number.isSafeInteger(logIndex) || logIndex < 0) return null;
 
-  let amountIn: bigint, amountOut: bigint, blockNumber: bigint;
+  const { amountIn, amountOut, tokenIn, tokenOut } = w;
+  let blockNumber: bigint;
   try {
-    const amounts = BigInt(args.amounts);
-    amountIn = amounts & MASK128;
-    amountOut = amounts >> 128n;
     blockNumber = BigInt(log.blockNumber);
   } catch {
     return null;
@@ -216,8 +283,6 @@ export function decodeBtrSwap(
   if (amountIn <= 0n || amountOut <= 0n || blockNumber <= 0n
     || blockNumber > BigInt(Number.MAX_SAFE_INTEGER)) return null;
 
-  const tokenIn = String(args.tokenIn ?? '').toLowerCase();
-  const tokenOut = String(args.tokenOut ?? '').toLowerCase();
   const m = btrMarketFor(tokenIn, tokenOut);
   if (!m) return null;
 
@@ -243,7 +308,7 @@ export function decodeBtrSwap(
     baseAmount,
     execPx: quoteAmount / baseAmount, // realized quote-per-base, fee-inclusive
     txHash,
-    to: shortHex(String(args.recipient ?? '0x')),
+    to: shortHex(w.recipient),
     pool: `btr ${pool.slice(0, 10)}`,
     blockNumber: Number(blockNumber),
     ts,
@@ -260,7 +325,7 @@ interface QuoteLeg {
 }
 
 export function createBtrAdapter(): VenueAdapter {
-  /** markets whose two tokens are both swap-enabled pool assets — merged, never shrunk. */
+  /** markets whose two tokens are both swap-enabled, unhalted pool assets — replaced on every discovery. */
   const quotable = new Map<string, BtrMarket>();
   // Every leg reverting is venue-wide (halted, feed gate, ABI drift), not a
   // thin market — name it instead of vanishing (venues/quote-health.ts).
@@ -272,35 +337,50 @@ export function createBtrAdapter(): VenueAdapter {
     // registered ERC-20: a new listing is picked up with no edit here.
     const tokens = Object.values(TOKENS).filter((t) => t.address !== NATIVE_MON);
     const res = await ctx.client.multicall({
-      contracts: tokens.flatMap((t) => [
-        { address: BTR_POOL, abi: poolAbi, functionName: 'getAsset' as const, args: [t.address as `0x${string}`] as const },
-        { address: BTR_POOL, abi: poolAbi, functionName: 'getRiskFlags' as const, args: [t.address as `0x${string}`] as const },
-      ]),
+      contracts: [
+        ...tokens.flatMap((t) => [
+          { address: BTR_POOL, abi: poolAbi, functionName: 'getAsset' as const, args: [t.address as `0x${string}`] as const },
+          { address: BTR_POOL, abi: poolAbi, functionName: 'getRiskFlags' as const, args: [t.address as `0x${string}`] as const },
+        ]),
+        // read per discovery, so a pool upgrade is picked up on the next pass
+        { address: BTR_POOL, abi: poolAbi, functionName: 'storageVersion' as const },
+      ],
       allowFailure: true,
       blockNumber,
     });
+    const version = res[tokens.length * 2];
+    if (version.status !== 'success') throw new Error('BTR storageVersion() read failed');
+    const storageVersion = Number(version.result);
+    const swapOpen = swapOpenLayout(storageVersion);
     const enabled = new Set<string>();
     for (let i = 0; i < tokens.length; i++) {
       const t = tokens[i];
       const asset = res[i * 2], flags = res[i * 2 + 1];
-      if (asset.status !== 'success' || flags.status !== 'success') throw new Error(`BTR getAsset/getRiskFlags(${t.symbol}) read failed`);
+      if (asset.status !== 'success') throw new Error(`BTR getAsset(${t.symbol}) read failed`);
       const decimals = Number((asset.result as { decimals: number }).decimals);
-      const riskFlags = Number(flags.result);
-      // An asset the pool does not list reads back as a zeroed struct, not a
-      // revert. Skip it: one delisting must not fail discovery for the venue.
-      if (decimals === 0 && riskFlags === 0) continue;
+      // An asset the pool does not list reads back as a zeroed getAsset, and
+      // its getRiskFlags REVERTS on v14 (NotFound) or reads 0 on v12. Skip it
+      // before any flags check: one delisting must not fail discovery for the venue.
+      if (decimals === 0) continue;
+      if (flags.status !== 'success') throw new Error(`BTR getRiskFlags(${t.symbol}) read failed`);
       // decimals are where adapter bugs live: a listed asset's must match the registry's.
       if (decimals !== t.decimals) throw new Error(`BTR ${t.symbol} decimals mismatch (pool ${decimals}, registry ${t.decimals})`);
-      if ((riskFlags & SWAP_ENABLED_BIT) !== 0) enabled.add(t.address.toLowerCase());
+      if (swapOpen(Number(flags.result))) enabled.add(t.address.toLowerCase());
     }
-    let found = 0;
+    // Replace, never merge: a leg halted or delisted since the last pass must
+    // leave the quote set. Built first, so a failed read above keeps the last
+    // good set; a pass that finds nothing empties it before it throws.
+    const next = new Map<string, BtrMarket>();
     for (const m of MARKETS_BY_TOKENS.values()) {
       if (!enabled.has(m.base.address.toLowerCase()) || !enabled.has(m.quote.address.toLowerCase())) continue;
-      quotable.set(m.market, m);
-      found++;
+      next.set(m.market, m);
     }
-    if (!found) throw new Error('BTR discovered no registered markets');
-    ctx.note('venue.discovery', `BTR: ${found} registered market(s) across ${enabled.size} swap-enabled asset(s) at block ${blockNumber}`);
+    quotable.clear();
+    for (const [market, m] of next) quotable.set(market, m);
+    // Thrown, not noted here: the core notes a failed discovery (venue.discovery.failed)
+    // and the depth worker warns on it, so zero markets is never silent.
+    if (!next.size) throw new Error(`BTR discovered no registered markets (storageVersion ${storageVersion}, ${enabled.size} swap-enabled asset(s) at block ${blockNumber})`);
+    ctx.note('venue.discovery', `BTR: ${next.size} registered market(s) across ${enabled.size} swap-enabled asset(s) at block ${blockNumber} (storageVersion ${storageVersion})`);
   };
 
   return {
@@ -314,12 +394,16 @@ export function createBtrAdapter(): VenueAdapter {
     // now prices a closed day as of its own blocks (closed-day-prices.ts), so
     // re-run it from the first affected day. Swap counts and stable-quoted
     // days come back unchanged.
+    // Pool v14 (block 128,886,293, 2026-12-08 02:09:50Z) emits Swap14, not
+    // Swapped: every fill since then was dropped. Re-derive closed days from
+    // 2026-12-08 (today's prefix is re-read as well).
     // 'stable-crosses' lists a market BTR was already trading (its stable/stable
     // swaps were dropped at decode before this build). A 'markets' revision adds
     // only those fills; a lifetime replay would re-price the cross-quoted days and
     // drop every closed-day markout curve (docs/adapters.md, listing a market).
     historyRevisions: [
       { id: 'fill-time-usd', from: '2026-10-13' },
+      { id: 'swap14-fills', from: '2026-12-08' },
       { id: 'stable-crosses', source: 'markets', from: '2026-10-01', markets: ['USDC/USDT0', 'USDC/AUSD', 'USDT0/AUSD'] },
     ],
 
@@ -345,7 +429,9 @@ export function createBtrAdapter(): VenueAdapter {
       }
       if (!calls.length) return [];
 
-      const results = await ctx.client.multicall({ contracts: calls, allowFailure: true, blockNumber });
+      // `markets` is set only by the depth pass (depth/worker-entry.ts); live
+      // single-size quotes pass none and keep viem's 1 KB default lane.
+      const results = await ctx.client.multicall({ contracts: calls, allowFailure: true, batchSize: markets ? DEPTH_BATCH_BYTES : undefined, blockNumber });
       if (reportOutage(ctx, results)) return [];
 
       const rows = new Map<string, QuoteRow & { fees: number[] }>();
@@ -391,35 +477,81 @@ export function createBtrAdapter(): VenueAdapter {
       // One source, one getLogs, both pools: a proxy's Upgraded rides along
       // with the fills so an implementation change is seen in the range it
       // happens. Static, so there is no discovery to wait on.
-      return [{ key: 'pool', address: [BTR_POOL, BTR_RETIRED_POOL], events: [event('Swapped'), event('Upgraded')], kind: 'fills' as const }];
+      return [{
+        key: 'pool',
+        address: [BTR_POOL, BTR_RETIRED_POOL],
+        events: [event('Swapped'), event('Swap14'), event('Upgraded'), event('LegsRetiered'), event('StorageMigrated')],
+        kind: 'fills' as const,
+      }];
     },
 
-    // Takers call a pool directly (swap_qe), or enter through BTR's router or
-    // one of its own executors. An aggregator's router is attributed by the
-    // core, not claimed here.
+    // Takers call a pool directly (swap_qe). BTR's routers (they also route
+    // through other venues) and its coop-arb executors (searchers) are
+    // attributed by the core registries, not claimed here.
     entryPoints: () => [
       { address: BTR_POOL },
       { address: BTR_RETIRED_POOL },
-      { address: BTR_ROUTER, router: 'BTR' },
-      ...BTR_EXECUTORS.map((address) => ({
-        address,
-        router: address === BTR_COOP_ARB ? 'BTR Coop Arb' : 'BTR',
-      })),
     ],
 
-    // QUOTE_UPDATE_BURN: BTR's keeper pays for every mark push. A pool keeps
-    // its marks in its IMPLEMENTATION's own storage — getSwapQuote STATICCALLs
-    // the implementation address, and the pushes (selector 0x013b6436, no
-    // logs) are sent to that address, never to the proxy. So blocks mode on
-    // every implementation — sampled, shown with ≈. At one push per ~10-14
-    // blocks (20-28k a day, measured 2026-11-14..15; the retired pool ran one
-    // per ~11) the default 1000-block stride lands on a push ~25 times a day:
-    // a day's figure carries ~±20% sampling noise.
-    gasSources: () => [{ mode: 'blocks' as const, address: [...IMPLEMENTATIONS] }],
+    // QUOTE_UPDATE_BURN: BTR's keeper pays for every mark push (publishMarks,
+    // selector 0x013b6436, no logs). Pushes went to the implementation that
+    // was live at the block (see IMPLEMENTATIONS) until v14, and to the proxy
+    // since v14. The implementations are counted by destination; the proxy only
+    // by selector, since it also takes swaps and admin calls. A future upgrade
+    // needs no edit while pushes keep going to the proxy; an upgrade to an
+    // implementation not listed here is announced by venue.upgraded in
+    // decode() and must be added to IMPLEMENTATIONS. Blocks mode,
+    // sampled and shown with ≈. At one push per ~10-14 blocks (20-28k a day,
+    // measured 2026-11-14..15) the default 1000-block stride lands on a push
+    // ~25 times a day: a day's figure carries ~±20% sampling noise. Adding a
+    // destination rebuilds the series by sampling from the new contract's
+    // creation day (gas.ts reconcileSourceChange), so rebuilt days carry the
+    // same noise; the exact per-day figures are the HyperSync sums in the PR.
+    gasSources: () => [
+      { mode: 'blocks' as const, address: [...IMPLEMENTATIONS] },
+      { mode: 'blocks' as const, address: BTR_POOL, selector: BTR_PUSH_SELECTOR },
+    ],
 
-    decode(ctx: AdapterContext, logs: LogBundle, tsOf) {
-      const out: Fill[] = [];
-      for (const log of logs.pool ?? []) {
+    async decode(ctx: AdapterContext, logs: LogBundle, tsOf) {
+      // Processed in (block, logIndex) order: a Swap14 reads its legs as they
+      // stood when it executed (btr-legs.ts), so a LegsRetiered logged before it
+      // in the same block must be applied first. Fills come back in input order.
+      // A resolver per call: its reads are keyed by block, and its overlay is
+      // only valid for the block being decoded.
+      const legs = new BtrLegResolver();
+      const out: Array<Fill | undefined> = [];
+      const entries = (logs.pool ?? []).map((log, i) => ({ log, i }));
+      entries.sort((a, b) => Number(a.log?.blockNumber) - Number(b.log?.blockNumber) || Number(a.log?.logIndex) - Number(b.log?.logIndex) || a.i - b.i);
+      const price = (tokenKey: string, amount: number) => ctx.pricer.usdForToken(tokenKey, amount);
+      for (const { log, i } of entries) {
+        const pool = String(log?.address ?? '').toLowerCase();
+        if (log?.eventName === 'LegsRetiered') {
+          legs.retiered(pool, BigInt(log.blockNumber), Number(log.args?.idA), Number(log.args?.idB), String(log.args?.tokenA), String(log.args?.tokenB));
+          continue;
+        }
+        // StorageMigrated needs no state here: reads are pinned to block−1. A
+        // swap in the migration block itself reads a v13 start state, is refused
+        // by btr-legs.ts (layout tag), and is skipped with a note, never guessed.
+        if (log?.eventName === 'StorageMigrated') continue;
+        if (log?.eventName === 'Swap14') {
+          if (!BTR_POOLS.has(pool)) continue;
+          const txHash = String(log?.transactionHash ?? '');
+          try {
+            const ids = swap14LegIds(log);
+            if (!ids) throw new BtrLegPermanent('Swap14 w0 is unreadable');
+            const blockNumber = BigInt(log.blockNumber);
+            const tokenIn = await legs.tokenAt(ctx.client, pool as `0x${string}`, ids.inId, blockNumber);
+            const tokenOut = await legs.tokenAt(ctx.client, pool as `0x${string}`, ids.outId, blockNumber);
+            out[i] = decodeBtrSwap14(log, tsOf(blockNumber), { tokenIn, tokenOut }, price) ?? undefined;
+          } catch (e) {
+            // A permanent leg failure repeats on every retry: skip this log and
+            // name it. A transient RPC error propagates, so the core holds the
+            // cursor and retries.
+            if (!(e instanceof BtrLegPermanent)) throw e;
+            ctx.note('venue.decode.skipped', `BTR ${shortHex(pool)}: Swap14 ${txHash} skipped — ${e.message}`);
+          }
+          continue;
+        }
         if (log?.eventName === 'Upgraded') {
           const impl = String(log?.args?.implementation ?? '').toLowerCase();
           if (IMPLEMENTATIONS.includes(impl as `0x${string}`)) continue;
@@ -429,7 +561,7 @@ export function createBtrAdapter(): VenueAdapter {
           // there is no discovery to redo, and a chain read that failed here
           // would hold the shared cursor for every venue.
           const label = /^0x[0-9a-f]{40}$/.test(impl) ? shortHex(impl) : 'an unreadable implementation';
-          ctx.note('venue.upgraded', `BTR: proxy ${shortHex(String(log?.address ?? '').toLowerCase())} upgraded to ${label} — re-verify quote/fill ABIs against it and add it to IMPLEMENTATIONS (its mark pushes are untracked until then)`);
+          ctx.note('venue.upgraded', `BTR: proxy ${shortHex(String(log?.address ?? '').toLowerCase())} upgraded to ${label} — re-verify quote/fill ABIs against it and add it to IMPLEMENTATIONS (mark pushes sent to it directly are untracked until then)`);
           continue;
         }
         let blockNumber: bigint;
@@ -438,10 +570,9 @@ export function createBtrAdapter(): VenueAdapter {
         } catch {
           continue;
         }
-        const fill = decodeBtrSwap(log, tsOf(blockNumber), (tokenKey, amount) => ctx.pricer.usdForToken(tokenKey, amount));
-        if (fill) out.push(fill);
+        out[i] = decodeBtrSwap(log, tsOf(blockNumber), price) ?? undefined;
       }
-      return out;
+      return out.filter((f): f is Fill => f !== undefined);
     },
   };
 }

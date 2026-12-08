@@ -47,6 +47,7 @@ function stubCtx(seen: Seen): any {
       multicall: async (args: any) => {
         if (args.contracts[0]?.functionName === 'getSwapQuote') seen.quoteCalls.push(args);
         return args.contracts.map((c: any) => {
+          if (c.functionName === 'storageVersion') return { status: 'success', result: 12n }; // the recording is pool v2 at v12
           if (c.functionName !== 'getSwapQuote') {
             // discovery: USDC, WMON and WBTC are listed and swap-enabled, the rest read back zeroed
             const key = Object.keys(TOKENS).find((k) => TOKENS[k].address.toLowerCase() === String(c.args[0]).toLowerCase())!;
@@ -156,5 +157,32 @@ describe('BTR quote (recorded getSwapQuote)', () => {
     expect(row.feeBps).toBeCloseTo(9.16, 3);
     // one refused leg is a thin side, not a venue outage: nothing is announced
     expect(seen.notes).toEqual([]);
+  });
+
+  it('batches the depth pass at 4096 bytes (40 getSwapQuote calls) and leaves live on the default', async () => {
+    const { adapter, ctx, seen } = await discovered();
+    await adapter.quote!(ctx, [100], RECORDED_BLOCK, only('MON/USDC'));
+    expect(seen.quoteCalls[0].batchSize).toBe(4096);
+    await adapter.quote!(ctx, [100], RECORDED_BLOCK);
+    expect(seen.quoteCalls[1].batchSize).toBeUndefined();
+  });
+
+  it('quotes the whole depth grid, $100k included (no hard-coded cut)', async () => {
+    const { adapter, ctx, seen } = await discovered();
+    const real = ctx.client.multicall;
+    // unrecorded legs are refused, not thrown: this test reads the requested calls only
+    ctx.client.multicall = async (args: any) => {
+      if (args.contracts[0]?.functionName !== 'getSwapQuote') return real(args);
+      seen.quoteCalls.push(args);
+      return args.contracts.map(() => ({ status: 'failure', error: new Error('not recorded') }));
+    };
+    await adapter.quote!(ctx, [100, 1_000, 10_000, 100_000], RECORDED_BLOCK, only('MON/USDC'));
+    const [call] = seen.quoteCalls;
+    expect(call.contracts).toHaveLength(8);
+    expect(call.batchSize).toBe(4096);
+    // $100k sell: 6,400,000 WMON in, $100k buy: 100,000 USDC in
+    const amounts = call.contracts.map((c: any) => c.args[2]);
+    expect(amounts).toContain(6_400_000n * 10n ** 18n);
+    expect(amounts).toContain(100_000_000_000n);
   });
 });
