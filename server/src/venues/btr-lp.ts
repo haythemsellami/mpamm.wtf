@@ -25,9 +25,11 @@ import { fromUnits } from '../util.js';
  *
  *   accrual = L_post × (1 − index_pre / index_post)     (tokens, signed)
  *
- * and for a swap the accrual is exactly `lpFee` (checked: over one UTC day
- * the summed per-swap lpFee/L_post matched the chain's index growth within
- * 4e-6 relative on every swapped leg, 2026-12-07).
+ * and for a swap the accrual is `lpFee`. Checked against the chain on
+ * 2026-12-07: the summed per-swap lpFee/L_post is within 2e-4 relative of each
+ * leg's index growth over the day, and within 8e-6 on a 16-swap USDC window.
+ * The residual is not fully explained (not the treasury face alone); it is
+ * far below the fee itself.
  *
  * Index events need the index BEFORE the first event a window sees for each
  * leg. That is a seed read (getAsset at the window's first block). Without a
