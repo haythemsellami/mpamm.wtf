@@ -1,20 +1,23 @@
 // BTR LP accounting on recorded Monad mainnet logs (fixtures/btr-lp.json).
-// The 16 USDC-out swaps are the last 16 of 2026-12-07 UTC; `expected` was
-// summed in python from the raw data words, not from this module. The two
-// IndexUpdated logs were each checked against getAsset at their own block.
+// The 16 USDC-out swaps are the last 16 of 2026-12-07 UTC. `expected` (lpFee,
+// protoFee, covToll sums and the final index) was summed in python from the raw
+// data words, not from this module. The two IndexUpdated logs were each checked
+// against getAsset at their own block.
 import { readFileSync } from 'node:fs';
 import { decodeEventLog, encodeEventTopics } from 'viem';
 import { describe, expect, it } from 'vitest';
 import { createBtrAdapter } from '../btr.js';
 import {
-  BTR_LP_EVENTS, BTR_LP_REASON, aggregateBtrLp, btrIndexAccrual, btrLpPnlUsd, decodeBtrIndexUpdated,
-  decodeBtrSwapLpFee, legKey, stableValuer, utcDayOf,
+  BTR_LP_EVENTS, BTR_LP_REASON, aggregateBtrLp, btrExitKeepAccrual, btrIndexAccrual, btrLpPnlUsd,
+  decodeBtrIndexUpdated, decodeBtrSwapLpFee, legKey, makerMarkoutFromTakerSum, stableValuer, utcDayOf,
+  type BtrLpEvent,
 } from '../btr-lp.js';
 
 const FX = JSON.parse(readFileSync(new URL('./fixtures/btr-lp.json', import.meta.url), 'utf8'));
 const USDC = '0x754704bc059f8c67012fed69bc8a327a5aafb603';
 const WETH = '0xee8c0e9f1bffb4eb878d8f15f368a02a35481242';
 const TOKEN_0BB150 = '0x0bb150dfa86ea5d7742f07fefcd8e8eda81d64ef';
+const WAD = 10n ** 18n;
 
 /** a raw log as the core hands it to decode(): viem-decoded args, bigint block, numeric index. */
 const asCoreLog = (raw: any) => ({
@@ -47,11 +50,12 @@ describe('BTR LP event decode', () => {
     expect(ev!.liabilities).toBe(4822585384n);
   });
 
-  it('decodes a Swapped as the LP fee and post-swap index of its OUT leg', () => {
+  it('decodes a Swapped as the LP fee, protocol fee, coverage toll and post-swap index of its OUT leg', () => {
     const ev = decodeBtrSwapLpFee(asCoreLog(FX.swapsUsdcOut[0]));
     expect(ev).toMatchObject({ kind: 'swap', pool: POOL, token: USDC, blockNumber: 128766470, reason: null });
     expect(ev!.lpFee).toBe(7698n);
     expect(ev!.protoFee).toBeGreaterThan(0n);
+    expect(ev!.covToll).toBeGreaterThan(0n);
   });
 
   it('rejects a log that is not the event it claims to be', () => {
@@ -84,17 +88,27 @@ describe('BTR LP accrual', () => {
     expect(btrIndexAccrual(0n, { index: 5n, liabilities: 10n })).toBe(0n);
     expect(btrIndexAccrual(5n, { index: 0n, liabilities: 10n })).toBe(0n);
   });
+
+  it('EXIT_KEEP accrues the withheld face at the pre-index; the generic form over all liabilities overstates it', () => {
+    // LP-supply face 900, treasury face 100, withheld w = 100 (ColdLP._keep: idx = i0·(lp+w)/lp)
+    expect(btrExitKeepAccrual(WAD, 1000n, 1100n)).toBe(100n);
+    // the generic L_post × (1 − pre/post) spreads the credit over treasury face too: 110 → floor 109
+    expect(btrIndexAccrual(WAD, { index: 1_111_111_111_111_111_111n, liabilities: 1100n })).toBe(109n);
+  });
 });
 
 describe('BTR LP daily aggregation', () => {
   const swaps = FX.swapsUsdcOut.map((l: any) => decodeBtrSwapLpFee(asCoreLog(l))!);
 
-  it('sums the window LP fee to the python-computed total and excludes the treasury share', () => {
+  it('sums the window swap fees to the python-computed totals (LP fee is a breakdown, protocol fee and toll are not LP)', () => {
     const [day] = aggregateBtrLp(swaps, seeds, tsOfBlock, usdValuer);
     expect(day.utcDay).toBe('2026-12-07');
     expect(day.events).toBe(16);
-    // 1,190,502 raw USDC = $1.190502; the protoFee (132,268) is treasury face, not LP income
-    expect(day.feeUsd).toBeCloseTo(1.190502, 6);
+    // raw USDC: lpFee 1,190,502 · protoFee 132,268 · covToll 1,243,247 (python, FX.expected)
+    expect(day.swapLpFeeUsd).toBeCloseTo(Number(FX.expected.usdcWindow.lpFeeSum) / 1e6, 6);
+    expect(day.protoFeeUsd).toBeCloseTo(Number(FX.expected.usdcWindow.protoFeeSum) / 1e6, 6);
+    expect(day.covTollUsd).toBeCloseTo(Number(FX.expected.usdcWindow.covTollSum) / 1e6, 6);
+    expect(day.indexFeeUsd).toBe(0);
     expect(day.unpriced).toBe(0);
     expect(day.unseeded).toBe(0);
   });
@@ -105,6 +119,34 @@ describe('BTR LP daily aggregation', () => {
     const feeOverLiab = swaps.reduce((s: number, e: any) => s + Number(e.lpFee) / Number(e.liabilities), 0);
     expect(Math.abs(feeOverLiab - growth) / growth).toBeLessThan(1e-5);
     expect(growth).toBeCloseTo(FX.expected.usdcWindow.chainGrowthRel, 12);
+  });
+
+  it('a chain index event after a swap on the same (pool, leg) takes the swap post-index as its pre-index', () => {
+    const swap = swaps[swaps.length - 1];
+    const ev: BtrLpEvent = {
+      ...swap, kind: 'index', reason: BTR_LP_REASON.FEE, lpFee: 0n, protoFee: 0n, covToll: 0n,
+      blockNumber: swap.blockNumber + 1, logIndex: swap.logIndex + 1,
+      index: swap.index + swap.index / 1000n, liabilities: swap.liabilities,
+    };
+    const expectedRaw = btrIndexAccrual(swap.index, ev);
+    expect(expectedRaw).toBeGreaterThan(0n);
+    // the window seed is an earlier index: using it instead would give a different accrual
+    expect(btrIndexAccrual(BigInt(FX.seedIndex), ev)).not.toBe(expectedRaw);
+    const [day] = aggregateBtrLp([swap, ev], seeds, tsOfBlock, usdValuer);
+    expect(day.indexFeeUsd).toBeCloseTo(Number(expectedRaw) / 1e6, 12);
+    expect(day.unseeded).toBe(0);
+  });
+
+  it('a seed taken at the window\'s first block (already post-event) gives a silent 0 accrual; the seed must be the block before', () => {
+    const ev = decodeBtrIndexUpdated(asCoreLog(FX.indexUpdated[0]))!;
+    const valuer = (token: string, raw: bigint) => (token === WETH ? Number(raw) / 1e6 : undefined);
+    const atFirstBlock = new Map<string, bigint>([[legKey(ev.pool, WETH), ev.index]]);
+    const [wrong] = aggregateBtrLp([ev], atFirstBlock, tsOfBlock, valuer);
+    expect(wrong.yieldUsd).toBe(0);
+    expect(wrong.unseeded).toBe(0);
+    const beforeFirstBlock = new Map<string, bigint>([[legKey(ev.pool, WETH), 999_000_000_000_000_000n]]);
+    const [right] = aggregateBtrLp([ev], beforeFirstBlock, tsOfBlock, valuer);
+    expect(right.yieldUsd).toBeGreaterThan(0);
   });
 
   it('a credit with no seed is counted as unseeded and books nothing (never guessed)', () => {
@@ -141,10 +183,41 @@ describe('BTR LP daily aggregation', () => {
     expect(sum('unseeded')).toBe(0);
   });
 
+  it('an IndexUpdated with a retired or unknown reason is counted in unknownReason, not dropped and not booked', () => {
+    const ev = decodeBtrIndexUpdated(asCoreLog(FX.indexUpdated[0]))!;
+    const retired = { ...ev, reason: 2 };
+    const unknown = { ...ev, reason: 9, blockNumber: ev.blockNumber + 1, logIndex: ev.logIndex + 1 };
+    const seedsWeth = new Map<string, bigint>([[legKey(ev.pool, WETH), 999_000_000_000_000_000n]]);
+    const [day] = aggregateBtrLp([retired, unknown], seedsWeth, tsOfBlock, usdValuer);
+    expect(day.unknownReason).toBe(2);
+    expect(day.events).toBe(2);
+    expect(day.yieldUsd + day.indexFeeUsd + day.writedownUsd + day.donateUsd + day.exitKeepUsd).toBe(0);
+  });
+
+  it('EXIT_KEEP books the withheld face at the pre-index using the chain liabilities from before the exit', () => {
+    const swap = swaps[swaps.length - 1];
+    // a chain event sets the pre-exit state: index 1.0, liabilities 1000
+    const prior = { ...swap, index: WAD, liabilities: 1000n, blockNumber: swap.blockNumber, logIndex: swap.logIndex };
+    const exit: BtrLpEvent = {
+      ...swap, kind: 'index', reason: BTR_LP_REASON.EXIT_KEEP, lpFee: 0n, protoFee: 0n, covToll: 0n,
+      blockNumber: swap.blockNumber + 1, logIndex: swap.logIndex + 1,
+      index: 1_111_111_111_111_111_111n, liabilities: 1100n,
+    };
+    const [day] = aggregateBtrLp([prior, exit], seeds, tsOfBlock, usdValuer);
+    expect(day.exitKeepUsd).toBeCloseTo(100 / 1e6, 12);
+    expect(day.unseeded).toBe(0);
+    // without an earlier chain event the pre-exit liabilities are unknown: unseeded, never guessed
+    const [alone] = aggregateBtrLp([exit], seeds, tsOfBlock, usdValuer);
+    expect(alone.exitKeepUsd).toBe(0);
+    expect(alone.unseeded).toBe(1);
+  });
+
   it('a leg that cannot be priced is counted as unpriced, not dropped and not zero-valued into a total', () => {
     const [day] = aggregateBtrLp(swaps, seeds, tsOfBlock, () => undefined);
     expect(day.unpriced).toBe(16);
-    expect(day.feeUsd).toBe(0);
+    expect(day.swapLpFeeUsd).toBe(0);
+    expect(day.protoFeeUsd).toBe(0);
+    expect(day.covTollUsd).toBe(0);
   });
 
   it('an empty window yields no days (not a zero day)', () => {
@@ -161,8 +234,32 @@ describe('BTR LP daily aggregation', () => {
 });
 
 describe('BTR LP PnL presentation', () => {
-  it('adds fees, yield, donations and exit-keep to the markout PnL but not the write-down', () => {
-    const day = { feeUsd: 2, yieldUsd: 3, donateUsd: 0.5, exitKeepUsd: 0.25, writedownUsd: -10 };
-    expect(btrLpPnlUsd(day, 1)).toBeCloseTo(6.75, 9);
+  it('takes the MAKER sign from the taker-signed leaderboard sum', () => {
+    expect(makerMarkoutFromTakerSum(-5)).toBe(5);
+    expect(makerMarkoutFromTakerSum(2.5)).toBe(-2.5);
+  });
+
+  it('worked fill, zero drift: the maker markout equals the fees, so LP PnL equals the LP fee only (no double count)', () => {
+    const swap = decodeBtrSwapLpFee(asCoreLog(FX.swapsUsdcOut[0]))!;
+    const [day] = aggregateBtrLp([swap], seeds, tsOfBlock, usdValuer);
+    // exec = mid × (1 − lpFee − protoFee − covToll) on the out leg, so the pool's gain vs mid is all three
+    const makerAtMid = day.swapLpFeeUsd + day.protoFeeUsd + day.covTollUsd;
+    expect(btrLpPnlUsd(day, makerAtMid)).toBeCloseTo(day.swapLpFeeUsd, 12);
+    // and with no fill markout at all, LP PnL is the negative of what is not LP income
+    expect(btrLpPnlUsd(day, 0)).toBeCloseTo(-(day.protoFeeUsd + day.covTollUsd), 12);
+  });
+
+  it('adds the non-swap FEE credits and yield, and keeps writedowns (a hook loss is never in a markout)', () => {
+    const day = { protoFeeUsd: 0, covTollUsd: 0, indexFeeUsd: 2, yieldUsd: 3, writedownUsd: -10 };
+    expect(btrLpPnlUsd(day, 1)).toBeCloseTo(-4, 9);
+  });
+
+  it('keeps donations and exit-keep outside LP PnL', () => {
+    const ev = decodeBtrIndexUpdated(asCoreLog(FX.indexUpdated[0]))!;
+    const seedsWeth = new Map<string, bigint>([[legKey(ev.pool, WETH), 999_000_000_000_000_000n]]);
+    const valuer = (token: string, raw: bigint) => (token === WETH ? Number(raw) / 1e6 : undefined);
+    const [day] = aggregateBtrLp([{ ...ev, reason: BTR_LP_REASON.DONATE }], seedsWeth, tsOfBlock, valuer);
+    expect(day.donateUsd).toBeGreaterThan(0);
+    expect(btrLpPnlUsd(day, 0)).toBe(0);
   });
 });

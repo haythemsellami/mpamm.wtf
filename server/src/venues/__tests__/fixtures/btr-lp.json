@@ -7,6 +7,7 @@
    "swaps": 16,
    "lpFeeSum": "1190502",
    "protoFeeSum": "132268",
+   "covTollSum": "1243247",
    "finalIndex": "1011734042021370841",
    "chainGrowthRel": 1.3268250530940051e-05,
    "sumLpFeeOverLiabRel": 1.3268146963211744e-05
