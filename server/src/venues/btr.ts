@@ -5,7 +5,7 @@ import { fromUnits, shortHex, toUnits } from '../util.js';
 import type { AdapterContext, LogBundle, VenueAdapter } from './adapter.js';
 import { pairKey, tokenKeysForPair } from './pair-tokens.js';
 import { createQuoteOutageReporter } from './quote-health.js';
-import { BtrLegResolver } from './btr-legs.js';
+import { BtrLegPermanent, BtrLegResolver } from './btr-legs.js';
 
 /**
  * BTR pool v2 — an oracle-priced, multi-asset AMM (BTR's "AIMM") on Monad.
@@ -142,9 +142,9 @@ const poolAbi = parseAbi([
   'event Upgraded(address indexed implementation)',
   // v14: legs by id, amounts/fees/prices/cov packed in w2..w5 (back/crates/indexer decode.rs).
   'event Swap14(uint256 w0, uint256 w1, uint256 w2, uint256 w3, uint256 w4, uint256 w5)',
-  // v14 leg ids move only here, and the layout only at StorageMigrated; the adapter forgets the pool's legs on either.
+  // v14: a leg id moves only at LegsRetiered (applied in log order, see decode); the layout is re-read from storage each block.
   'event LegsRetiered(uint8 indexed idA, uint8 indexed idB, address tokenA, address tokenB)',
-  'event StorageMigrated(uint256, bytes32)',
+  'event StorageMigrated(uint256 indexed version, bytes32 checksum)',
 ]);
 const event = (name: string) => poolAbi.find((x: any) => x.type === 'event' && x.name === name)!;
 
@@ -338,8 +338,6 @@ export function createBtrAdapter(): VenueAdapter {
   // Every leg reverting is venue-wide (halted, feed gate, ABI drift), not a
   // thin market — name it instead of vanishing (venues/quote-health.ts).
   const reportOutage = createQuoteOutageReporter(BTR_VENUE.name);
-  // v14 leg ids → tokens, read from the pool (btr-legs.ts)
-  const legIds = new BtrLegResolver();
 
   const refresh = async (ctx: AdapterContext) => {
     const blockNumber = await ctx.client.getBlockNumber();
@@ -497,28 +495,43 @@ export function createBtrAdapter(): VenueAdapter {
     gasSources: () => [{ mode: 'blocks' as const, address: [...IMPLEMENTATIONS] }],
 
     async decode(ctx: AdapterContext, logs: LogBundle, tsOf) {
-      // Processed in (block, logIndex) order: a Swap14 reads its legs at its own
-      // block, and a retier or migration logged before it must drop the cached
-      // legs first. Fills come back in the order they were given.
+      // Processed in (block, logIndex) order: a Swap14 reads its legs as they
+      // stood when it executed (btr-legs.ts), so a LegsRetiered logged before it
+      // in the same block must be applied first. Fills come back in input order.
+      // A resolver per call: its reads are keyed by block, and its overlay is
+      // only valid for the block being decoded.
+      const legs = new BtrLegResolver();
       const out: Array<Fill | undefined> = [];
       const entries = (logs.pool ?? []).map((log, i) => ({ log, i }));
       entries.sort((a, b) => Number(a.log?.blockNumber) - Number(b.log?.blockNumber) || Number(a.log?.logIndex) - Number(b.log?.logIndex) || a.i - b.i);
       const price = (tokenKey: string, amount: number) => ctx.pricer.usdForToken(tokenKey, amount);
       for (const { log, i } of entries) {
-        if (log?.eventName === 'LegsRetiered' || log?.eventName === 'StorageMigrated') {
-          legIds.forget(String(log?.address ?? ''));
+        const pool = String(log?.address ?? '').toLowerCase();
+        if (log?.eventName === 'LegsRetiered') {
+          legs.retiered(pool, BigInt(log.blockNumber), Number(log.args?.idA), Number(log.args?.idB), String(log.args?.tokenA), String(log.args?.tokenB));
           continue;
         }
+        // StorageMigrated needs no state here: reads are pinned to block−1. A
+        // swap in the migration block itself reads a v13 start state, is refused
+        // by btr-legs.ts (layout tag), and is skipped with a note, never guessed.
+        if (log?.eventName === 'StorageMigrated') continue;
         if (log?.eventName === 'Swap14') {
-          const pool = String(log?.address ?? '').toLowerCase();
-          const ids = swap14LegIds(log);
-          if (!ids || !BTR_POOLS.has(pool)) continue;
-          const blockNumber = BigInt(log.blockNumber);
-          // a leg that cannot be read throws: the core holds the cursor and retries
-          const tokenIn = await legIds.tokenOf(ctx.client, pool as `0x${string}`, ids.inId, blockNumber);
-          const tokenOut = await legIds.tokenOf(ctx.client, pool as `0x${string}`, ids.outId, blockNumber);
-          const fill = decodeBtrSwap14(log, tsOf(blockNumber), { tokenIn, tokenOut }, price);
-          out[i] = fill ?? undefined;
+          if (!BTR_POOLS.has(pool)) continue;
+          const txHash = String(log?.transactionHash ?? '');
+          try {
+            const ids = swap14LegIds(log);
+            if (!ids) throw new BtrLegPermanent('Swap14 w0 is unreadable');
+            const blockNumber = BigInt(log.blockNumber);
+            const tokenIn = await legs.tokenAt(ctx.client, pool as `0x${string}`, ids.inId, blockNumber);
+            const tokenOut = await legs.tokenAt(ctx.client, pool as `0x${string}`, ids.outId, blockNumber);
+            out[i] = decodeBtrSwap14(log, tsOf(blockNumber), { tokenIn, tokenOut }, price) ?? undefined;
+          } catch (e) {
+            // A permanent leg failure repeats on every retry: skip this log and
+            // name it. A transient RPC error propagates, so the core holds the
+            // cursor and retries.
+            if (!(e instanceof BtrLegPermanent)) throw e;
+            ctx.note('venue.decode.skipped', `BTR ${shortHex(pool)}: Swap14 ${txHash} skipped — ${e.message}`);
+          }
           continue;
         }
         if (log?.eventName === 'Upgraded') {

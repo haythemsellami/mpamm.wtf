@@ -13,7 +13,7 @@ import { decodeEventLog } from 'viem';
 import { describe, expect, it } from 'vitest';
 import { TOKENS } from '@shared';
 import { shortHex } from '../../util.js';
-import { BtrLegResolver, legTokenSlot } from '../btr-legs.js';
+import { BtrLegPermanent, BtrLegResolver, legTokenSlot } from '../btr-legs.js';
 import { BTR_POOL, createBtrAdapter, decodeBtrSwap14, swap14LegIds } from '../btr.js';
 
 const FX = JSON.parse(readFileSync(new URL('./fixtures/btr-swap14.json', import.meta.url), 'utf8'));
@@ -99,96 +99,136 @@ describe('BTR Swap14 decode', () => {
   });
 });
 
-describe('BtrLegResolver', () => {
-  /** storage as history: slot → [fromBlock, word] entries, the last one at or before the read block */
-  const storage = (history: Map<bigint, Array<[bigint, `0x${string}`]>>) => {
-    const reads: string[] = [];
-    const client: any = {
-      getStorageAt: async ({ slot, blockNumber }: { slot: string; blockNumber: bigint }) => {
-        reads.push(`${slot}@${blockNumber}`);
-        const entries = history.get(BigInt(slot)) ?? [];
-        let out: `0x${string}` | undefined;
-        for (const [from, w] of entries) if (from <= blockNumber) out = w;
-        return out;
-      },
-    };
-    return { client, reads };
+/** storage as history: slot → [fromBlock, word] entries, the last one at or before the read block */
+type History = Map<bigint, Array<[bigint, `0x${string}`]>>;
+const chainAt = (history: History) => {
+  const reads: string[] = [];
+  const client: any = {
+    getStorageAt: async ({ slot, blockNumber }: { slot: string; blockNumber: bigint }) => {
+      reads.push(`${BigInt(slot)}@${blockNumber}`);
+      let out: `0x${string}` | undefined;
+      for (const [from, w] of history.get(BigInt(slot)) ?? []) if (from <= blockNumber) out = w;
+      return out;
+    },
   };
-  const POOL = BTR_POOL;
-  const base = () => new Map<bigint, Array<[bigint, `0x${string}`]>>([
+  return { client, reads };
+};
+const POOL = BTR_POOL;
+/** pool on layout 14; leg 0 = USDC; leg 1 = WETH from genesis, USDT0 from `moveAt` (end-state of that block) */
+const legsHistory = (moveAt?: bigint): History => {
+  const h: History = new Map([
     [5n, [[0n, TAG14]]],
     [legTokenSlot(0), [[0n, tokenWord(USDC)]]],
     [legTokenSlot(1), [[0n, tokenWord(WETH)]]],
   ]);
+  if (moveAt !== undefined) h.get(legTokenSlot(1))!.push([moveAt, tokenWord(USDT0)]);
+  return h;
+};
 
-  it('returns the token behind each id at the block it is asked for', async () => {
-    const { client } = storage(base());
+describe('BtrLegResolver', () => {
+  it('returns the token behind each id as of the block before the swap', async () => {
+    const { client, reads } = chainAt(legsHistory());
     const r = new BtrLegResolver();
-    expect(await r.tokenOf(client, POOL, 0, 100n)).toBe(USDC);
-    expect(await r.tokenOf(client, POOL, 1, 100n)).toBe(WETH);
+    expect(await r.tokenAt(client, POOL, 0, 101n)).toBe(USDC);
+    expect(await r.tokenAt(client, POOL, 1, 101n)).toBe(WETH);
+    expect(reads.every((x) => x.endsWith('@100'))).toBe(true); // block−1, never the swap's own block
   });
 
-  it('serves a cached read at or after its block, and reads again before it', async () => {
-    const { client, reads } = storage(base());
+  it('never serves a read across blocks: an older block is read again, not taken from a later one', async () => {
+    const { client, reads } = chainAt(legsHistory(150n));
     const r = new BtrLegResolver();
-    await r.tokenOf(client, POOL, 0, 100n);
-    const first = reads.length;
-    await r.tokenOf(client, POOL, 0, 150n);
-    expect(reads.length).toBe(first); // cache hit
-    await r.tokenOf(client, POOL, 0, 90n);
-    expect(reads.length).toBeGreaterThan(first); // earlier block: not served from the cache
+    expect(await r.tokenAt(client, POOL, 1, 100n)).toBe(WETH); // reads 99
+    expect(await r.tokenAt(client, POOL, 1, 151n)).toBe(USDT0); // reads 150
+    expect(await r.tokenAt(client, POOL, 1, 100n)).toBe(WETH); // exact key 99: still WETH
+    expect(await r.tokenAt(client, POOL, 1, 151n)).toBe(USDT0);
+    expect(reads.filter((x) => x === `${legTokenSlot(1)}@99`)).toHaveLength(1); // one read per (block, id)
   });
 
-  it('refuses a pool that is not on layout 14, and an empty leg (never a guessed token)', async () => {
-    const h = base();
+  it('applies a same-block retier: idA takes tokenB and idB takes tokenA', async () => {
+    const { client } = chainAt(legsHistory());
+    const r = new BtrLegResolver();
+    // LegsRetiered(idA=1, idB=5, tokenA=WETH, tokenB=USDT0) in block 100 (args carry pre-move tokens)
+    r.retiered(POOL, 100n, 1, 5, WETH, USDT0);
+    expect(await r.tokenAt(client, POOL, 1, 100n)).toBe(USDT0);
+    expect(await r.tokenAt(client, POOL, 5, 100n)).toBe(WETH);
+    // the overlay is for that block only
+    expect(await r.tokenAt(client, POOL, 1, 101n)).toBe(WETH);
+  });
+
+  it('refuses a pool that is not on layout 14, and an empty leg, as permanent (never a guessed token)', async () => {
+    const h = legsHistory();
     h.set(5n, [[0n, word(13n << 112n)]]);
-    await expect(new BtrLegResolver().tokenOf(storage(h).client, POOL, 0, 100n)).rejects.toThrow(/layout tag 13/);
-    const e = base();
+    const e1 = new BtrLegResolver().tokenAt(chainAt(h).client, POOL, 0, 101n);
+    await expect(e1).rejects.toThrow(/layout tag 13/);
+    await expect(e1).rejects.toBeInstanceOf(BtrLegPermanent);
+    const e = legsHistory();
     e.set(legTokenSlot(7), [[0n, word(0n)]]);
-    await expect(new BtrLegResolver().tokenOf(storage(e).client, POOL, 7, 100n)).rejects.toThrow(/empty/);
+    const e2 = new BtrLegResolver().tokenAt(chainAt(e).client, POOL, 7, 101n);
+    await expect(e2).rejects.toThrow(/empty/);
+    await expect(e2).rejects.toBeInstanceOf(BtrLegPermanent);
   });
 
-  it('re-reads after forget() (a retier or migration moved the ids)', async () => {
-    const h = base();
-    h.get(legTokenSlot(1))!.push([150n, tokenWord(USDT0)]);
-    const { client } = storage(h);
-    const r = new BtrLegResolver();
-    expect(await r.tokenOf(client, POOL, 1, 100n)).toBe(WETH);
-    r.forget(POOL);
-    expect(await r.tokenOf(client, POOL, 1, 160n)).toBe(USDT0);
+  it('treats an RPC failure as transient (not permanent), so the caller holds the cursor', async () => {
+    const client: any = { getStorageAt: async () => { throw new Error('rpc timeout'); } };
+    const err = await new BtrLegResolver().tokenAt(client, POOL, 0, 101n).catch((x) => x);
+    expect(err.message).toBe('rpc timeout');
+    expect(err).not.toBeInstanceOf(BtrLegPermanent);
   });
 });
 
-describe('BTR adapter decode, Swap14 with a retier in between', () => {
-  it('forgets the cached legs at LegsRetiered, so a later swap reads the moved token', async () => {
-    const h = new Map<bigint, Array<[bigint, `0x${string}`]>>([
-      [5n, [[0n, TAG14]]],
-      [legTokenSlot(0), [[0n, tokenWord(USDC)]]],
-      // id 1 is WETH until block 150, then USDT0 (a synthetic retier for this test)
-      [legTokenSlot(1), [[0n, tokenWord(WETH)], [150n, tokenWord(USDT0)]]],
-    ]);
-    const client: any = {
-      getStorageAt: async ({ slot, blockNumber }: { slot: string; blockNumber: bigint }) => {
-        let out: `0x${string}` | undefined;
-        for (const [from, w] of h.get(BigInt(slot)) ?? []) if (from <= blockNumber) out = w;
-        return out;
-      },
-    };
-    // the fixture swap (ids 0 → 1, USDC in → WETH out), placed at two blocks
-    const swap = FX.logs.find((l: any) => l.expected.tokenIn === USDC && l.expected.tokenOut === WETH);
-    const first = { ...asCoreLog(swap.log), blockNumber: 100n };
-    const retier = { eventName: 'LegsRetiered', address: BTR_POOL, blockNumber: 150n, logIndex: 0, args: {} };
-    const second = { ...asCoreLog(swap.log), blockNumber: 160n, logIndex: 1 };
+describe('BTR adapter decode, Swap14 around LegsRetiered in the same block', () => {
+  // the fixture swap: ids 0 (USDC) → 1 (WETH), a buy of ETH on ETH/USDC
+  const swap = FX.logs.find((l: any) => l.expected.tokenIn === USDC && l.expected.tokenOut === WETH);
+  const at = (raw: any, blockNumber: bigint, logIndex: number) => ({ ...asCoreLog(raw), blockNumber, logIndex });
+  const retier = (logIndex: number, args: Record<string, unknown>) => ({
+    eventName: 'LegsRetiered', address: BTR_POOL, blockNumber: 100n, logIndex, args,
+  });
+  /** the block's end state has leg 1 = USDT0 after the retier; its start state (block 99) has WETH */
+  const decodeWith = (client: any, pool: unknown[]) => {
     const adapter = createBtrAdapter();
-    const fills = await adapter.decode(
-      { client, pricer: { usdForToken } } as any,
-      { pool: [first, retier, second] },
-      () => 1_000,
-      new Set(),
-    );
-    // After the retier id 1 is USDT0, so the second swap is USDC → USDT0, which is
-    // not a market and is dropped. Without forget() the cached WETH would book it
-    // as a second ETH/USDC fill, and this assertion would fail.
-    expect(fills.map((f) => f.market)).toEqual(['ETH/USDC']);
+    const notes: Array<[string, string]> = [];
+    const ctx: any = { client, pricer: { usdForToken }, note: (c: string, m: string) => notes.push([c, m]) };
+    return { notes, fills: adapter.decode(ctx, { pool: pool as any[] }, () => 1_000, new Set()) as Promise<any[]> };
+  };
+  const retierArgs = { idA: 1, idB: 5, tokenA: WETH, tokenB: USDT0 };
+
+  it('swap then retier in one block: the swap books the pre-retier token (WETH), not the end-of-block one', async () => {
+    const { client } = chainAt(legsHistory(100n));
+    const { fills } = decodeWith(client, [at(swap.log, 100n, 0), retier(1, retierArgs)]);
+    const got = await fills;
+    expect(got.map((f) => f.market)).toEqual(['ETH/USDC']);
+    expect(got[0].side).toBe('buy');
+  });
+
+  it('retier then swap in one block: the swap books the post-retier token (USDT0), which has no market', async () => {
+    const { client } = chainAt(legsHistory(100n));
+    const { fills, notes } = decodeWith(client, [retier(0, retierArgs), at(swap.log, 100n, 1)]);
+    expect(await fills).toEqual([]);
+    expect(notes).toEqual([]); // not a permanent failure: an unregistered pair drops silently, as before
+  });
+
+  it('skips a permanent leg failure with a note naming the tx, and keeps decoding later logs', async () => {
+    const h = legsHistory();
+    h.set(legTokenSlot(7), [[0n, word(0n)]]); // leg 7 empty
+    const { client } = chainAt(h);
+    // same swap words, but the outId is 7 (empty): w0 bits 168..175
+    const base = asCoreLog(swap.log) as any;
+    const w0 = (BigInt(base.args.w0) & ~(0xffn << 168n)) | (7n << 168n);
+    const emptyLeg = { ...base, blockNumber: 100n, logIndex: 0, args: { ...base.args, w0 } };
+    const good = at(swap.log, 101n, 0);
+    const { fills, notes } = decodeWith(client, [emptyLeg, good]);
+    const got = await fills;
+    expect(got.map((f) => f.blockNumber)).toEqual([101]);
+    expect(notes).toHaveLength(1);
+    expect(notes[0][0]).toBe('venue.decode.skipped');
+    expect(notes[0][1]).toContain(swap.log.transactionHash);
+    expect(notes[0][1]).toMatch(/empty/);
+  });
+
+  it('rethrows a transient RPC failure so the core holds the cursor', async () => {
+    const client: any = { getStorageAt: async () => { throw new Error('rpc timeout'); } };
+    const { fills, notes } = decodeWith(client, [at(swap.log, 100n, 0)]);
+    await expect(fills).rejects.toThrow('rpc timeout');
+    expect(notes).toEqual([]);
   });
 });
