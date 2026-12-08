@@ -8,6 +8,7 @@ dist/
 *.db-*
 .DS_Store
 .vite/
+.amp/portals/
 .zcode/
 test-results/
 playwright-report/
