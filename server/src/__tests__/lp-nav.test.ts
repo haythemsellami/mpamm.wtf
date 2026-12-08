@@ -3,6 +3,7 @@
 // dex-evm src/cold/ColdLP.sol:484-486 (NAV = supply × index / WAD); the PnL is its
 // change in index only, so supply moves (deposit, withdrawal) drop out.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TOKENS } from '@shared';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -176,6 +177,33 @@ describe('preV14Increments: decoded logs → increments (the tracker and the che
       new Map([[LEG_A, lpSeed]]),
     );
     expect(incs.map((i) => i.kind)).toEqual(['yield', 'writedown', 'other']);
+  });
+});
+
+describe('the five BTR legs with no registry entry are now USD stables', () => {
+  const FIVE = ['GHO', 'MUSD', 'SYRUPUSDC', 'USDAT', 'USDE'] as const;
+
+  it('each is a registry token at its BTR address and decimals, stable', () => {
+    for (const key of FIVE) {
+      const t = TOKENS[key];
+      const leg = BTR_LP_LEGS.find((l) => l.leg === t?.address.toLowerCase());
+      expect(t?.stable, key).toBe(true);
+      expect(leg?.decimals, key).toBe(t.decimals);
+    }
+  });
+
+  it('a day with a move in one of them has a non-null BTR daily value, priced as the tracker prices it', async () => {
+    const t = TOKENS.GHO;
+    const now = T0 + 10 * DAY_SEC;
+    // the tracker's own call: stable flag from the registry, $1
+    const px = await priceAtTime({ tsSec: T0 + 3_600, nowSec: now, stable: !!t.stable, live: () => 0, archive: async () => null });
+    expect(px).toBe(1);
+    // 6,000 GHO, index up 0.01%: 0.6 GHO
+    const raw = navIncRaw(6_000n * WAD, WAD, WAD + WAD / 10_000n);
+    const usd = incUsd(raw, t.decimals, px);
+    const [day] = lpNavDays([{ day: T0, kind: 'fee', n: 1, usd: usd ?? 0, unpriced: usd === null ? 1 : 0 }]);
+    expect(day.pnlUsd).not.toBeNull();
+    expect(day.pnlUsd).toBeCloseTo(0.6, 9);
   });
 });
 

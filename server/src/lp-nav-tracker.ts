@@ -62,7 +62,7 @@ const ZERO = '0x0000000000000000000000000000000000000000';
 export const LP_NAV_READS_PER_SEC = 5;
 
 /** A leg's running state. `lp` null = no LP token (never listed). */
-interface Leg { leg: string; index: bigint; supply: bigint; decimals: number; lp: string | null }
+export interface Leg { leg: string; index: bigint; supply: bigint; decimals: number; lp: string | null }
 
 export class LpNavTracker {
   private stopped = false;
@@ -290,33 +290,46 @@ export class LpNavTracker {
 
     const rows: LpNavIncRow[] = [];
     for (const [block, ts] of [...points.entries()].sort((a, b) => a[0] - b[0])) {
-      const b = BigInt(block);
       const legsNow = [...legs.values()];
-      const reads = await this.read(() => this.client.multicall({
-        contracts: legsNow.flatMap((l) => [
-          { address: this.pool, abi: poolAbi, functionName: 'getAsset' as const, args: [l.leg as `0x${string}`] as const },
-          { address: (l.lp ?? ZERO) as `0x${string}`, abi: lpAbi, functionName: 'totalSupply' as const },
-        ]),
-        allowFailure: true,
-        blockNumber: b,
-      }));
+      const next = await this.readLegsAt(block, legsNow);
       for (let i = 0; i < legsNow.length; i++) {
-        const l = legsNow[i];
-        const a = reads[2 * i], s = reads[2 * i + 1];
-        if (a.status !== 'success') throw new Error(`LP NAV: getAsset(${l.leg}) failed at block ${block}`);
-        const asset = a.result as { liquidityIndexWad: bigint; decimals: number };
+        const l = legsNow[i], n = next[i];
         const prevIndex = l.index, prevSupply = l.supply;
-        l.index = BigInt(asset.liquidityIndexWad);
-        l.decimals = Number(asset.decimals) || l.decimals;
-        if (l.lp) {
-          if (s.status !== 'success') throw new Error(`LP NAV: totalSupply(${l.lp}) failed at block ${block}`);
-          l.supply = BigInt(s.result as bigint);
-        }
+        l.index = n.index;
+        l.supply = n.supply;
+        l.decimals = n.decimals;
         if (prevIndex === 0n && prevSupply === 0n && l.index === 0n && l.supply === 0n) continue;
         rows.push(await this.incRow(l.leg, block, -1, ts, 'nav', navIncRaw(prevSupply, prevIndex, l.index), l.decimals));
       }
     }
     await this.commit(rows, legs, hi);
+  }
+
+  /**
+   * The v14 sampler's read, one multicall at `block`: each leg's liquidityIndexWad
+   * (getAsset) and, for a leg with an LP token, its totalSupply. Returns new values;
+   * the legs are not changed here. Used by the sampler and by the BTR state check.
+   */
+  async readLegsAt(block: number, legs: readonly Leg[]): Promise<Array<{ index: bigint; supply: bigint; decimals: number }>> {
+    const reads = await this.read(() => this.client.multicall({
+      contracts: legs.flatMap((l) => [
+        { address: this.pool, abi: poolAbi, functionName: 'getAsset' as const, args: [l.leg as `0x${string}`] as const },
+        { address: (l.lp ?? ZERO) as `0x${string}`, abi: lpAbi, functionName: 'totalSupply' as const },
+      ]),
+      allowFailure: true,
+      blockNumber: BigInt(block),
+    }));
+    return legs.map((l, i) => {
+      const a = reads[2 * i], s = reads[2 * i + 1];
+      if (a.status !== 'success') throw new Error(`LP NAV: getAsset(${l.leg}) failed at block ${block}`);
+      const asset = a.result as { liquidityIndexWad: bigint; decimals: number };
+      let supply = l.supply;
+      if (l.lp) {
+        if (s.status !== 'success') throw new Error(`LP NAV: totalSupply(${l.lp}) failed at block ${block}`);
+        supply = BigInt(s.result as bigint);
+      }
+      return { index: BigInt(asset.liquidityIndexWad), supply, decimals: Number(asset.decimals) || l.decimals };
+    });
   }
 
   private async commit(rows: LpNavIncRow[], legs: Map<string, Leg>, hi: number): Promise<void> {
