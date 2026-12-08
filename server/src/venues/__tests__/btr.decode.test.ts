@@ -66,15 +66,6 @@ describe('BTR sources', () => {
     // since v14 the keeper pushes to the proxy: filtered so swaps and admin calls stay out
     expect(proxy).toEqual({ mode: 'blocks', address: BTR_POOL, selector: '0x013b6436' });
   });
-
-  it('passes over an Upgraded to a listed implementation (v11-25, v14)', async () => {
-    const notes: Array<{ code: string; msg: string }> = [];
-    const later = ['0x997d371684ccd06a28b3ba51baa0e8fec8f37063', '0x65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed'];
-    for (const impl of later) {
-      await createBtrAdapter().decode(stubCtx(notes), { pool: [{ ...asCoreLog(FX.upgraded), args: { implementation: impl } }] }, tsOf, new Set());
-    }
-    expect(notes).toEqual([]);
-  });
 });
 
 describe('BTR Swapped decode (recorded Monad logs)', () => {
@@ -150,6 +141,14 @@ describe('BTR decode()', () => {
     const notes: Array<{ code: string; msg: string }> = [];
     const out = await createBtrAdapter().decode(stubCtx(notes), { pool: [upgrade, ...swaps] }, tsOf, new Set());
     expect(out.map((f) => f.side)).toEqual(['buy', 'sell', 'sell']);
+    expect(notes).toEqual([]);
+  });
+
+  it('passes over an Upgraded to a listed implementation (v11-25, v14)', async () => {
+    const notes: Array<{ code: string; msg: string }> = [];
+    for (const implementation of ['0x997d371684ccd06a28b3ba51baa0e8fec8f37063', '0x65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed']) {
+      await createBtrAdapter().decode(stubCtx(notes), { pool: [{ ...upgrade, args: { implementation } }] }, tsOf, new Set());
+    }
     expect(notes).toEqual([]);
   });
 

@@ -418,7 +418,10 @@ export function createBtrAdapter(): VenueAdapter {
     // decode() and must be added to IMPLEMENTATIONS. Blocks mode,
     // sampled and shown with ≈. At one push per ~10-14 blocks (20-28k a day,
     // measured 2026-11-14..15) the default 1000-block stride lands on a push
-    // ~25 times a day: a day's figure carries ~±20% sampling noise.
+    // ~25 times a day: a day's figure carries ~±20% sampling noise. Adding a
+    // destination rebuilds the series by sampling from the new contract's
+    // creation day (gas.ts reconcileSourceChange), so rebuilt days carry the
+    // same noise; the exact per-day figures are the HyperSync sums in the PR.
     gasSources: () => [
       { mode: 'blocks' as const, address: [...IMPLEMENTATIONS] },
       { mode: 'blocks' as const, address: BTR_POOL, selector: BTR_PUSH_SELECTOR },
