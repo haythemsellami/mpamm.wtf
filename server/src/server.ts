@@ -335,13 +335,14 @@ export function startServer(source: DataSource): Server {
     // ?scope is accepted but informational (audit I7).
     const from = typeof req.query.from === 'string' ? req.query.from : undefined;
     const to = typeof req.query.to === 'string' ? req.query.to : undefined;
-    // BTR LP PnL (NAV change) rides on each day; a day with LP PnL but no
-    // volume still appears, so no LP day is dropped from the series.
-    const lpByDay = new Map(source.lpNavSeries().map((d) => [d.utcDay, d.pnlUsd]));
+    // BTR LP PnL rides on each day, with its breakdown where one exists; a day
+    // with LP PnL but no volume still appears, so no LP day is dropped.
+    const lpByDay = new Map(source.lpNavSeries().map((d) => [d.utcDay, d]));
     const vids = venueMeta().map((v) => v.id);
     const withLp = (d: DailyVolume): DailyVolume => ({
       ...d,
-      lpPnlNavUsd: Object.fromEntries(vids.map((v) => [v, v === 'btr' ? (lpByDay.get(d.utcDay) ?? null) : null])),
+      lpPnlNavUsd: Object.fromEntries(vids.map((v) => [v, v === 'btr' ? (lpByDay.get(d.utcDay)?.pnlUsd ?? null) : null])),
+      lpPnlBreakdownUsd: Object.fromEntries(vids.map((v) => [v, v === 'btr' ? (lpByDay.get(d.utcDay)?.breakdown ?? null) : null])),
     });
     const volume = source.getVolume();
     const seen = new Set(volume.map((d) => d.utcDay));

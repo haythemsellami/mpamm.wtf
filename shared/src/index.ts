@@ -616,10 +616,25 @@ export interface DailyVolume {
   byVenue: Record<string, VenueDaily>;
   /** true for today's still-accumulating bucket. */
   partial: boolean;
-  /** BTR LP PnL as the NAV change of the day (USD), keyed by VenueMeta.id.
-   *  Only 'btr' carries a number (or null when it is unpriced); every other
-   *  venue is null. Absent on rows the server did not attach it to. */
+  /** BTR LP PnL of the day (USD): the change in LP value per share × supply, summed over legs
+   *  (server/src/lp-nav.ts). Keyed by VenueMeta.id. Only 'btr' carries a number (null when
+   *  unpriced); every other venue is null. Absent on rows the server did not attach it to. */
   lpPnlNavUsd?: Record<string, number | null>;
+  /** Breakdown of lpPnlNavUsd (USD) for a pre-v14 day with IndexUpdated events,
+   *  keyed by VenueMeta.id. null everywhere else: the day is NAV only. */
+  lpPnlBreakdownUsd?: Record<string, LpPnlBreakdownUsd | null>;
+}
+
+/** BTR LP PnL split by what moved the index (USD). Parts sum to the day's PnL. */
+export interface LpPnlBreakdownUsd {
+  /** swap LP fee and FEE-reason credits */
+  feesUsd: number;
+  /** YIELD-reason credits */
+  yieldUsd: number;
+  /** WRITEDOWN-reason moves */
+  writedownUsd: number;
+  /** DONATE, EXIT_KEEP and unknown reasons */
+  otherUsd: number;
 }
 
 // ──────────────────────────────────────────────────────────────────────────

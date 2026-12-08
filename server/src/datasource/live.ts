@@ -18,7 +18,7 @@ import { pairMidSeries, supportsHistoricalReference } from '../history/cex.js';
 import { curveComplete, curvePoints } from '../markout-curves.js';
 import { GasTracker } from '../gas.js';
 import { LpNavTracker } from '../lp-nav-tracker.js';
-import { navDays, navRaw, type LpNavDay, type NavRow } from '../lp-nav.js';
+import { lpNavDays, type LpNavDay } from '../lp-nav.js';
 import { BTR_POOL } from '../venues/btr.js';
 import { DepthWorkerClient } from '../depth/worker-client.js';
 import { config } from '../config.js';
@@ -1783,10 +1783,10 @@ export class LiveDataSource extends BaseSource {
     config.gasSliceChunks,
     archiveRpcGeneration,
   );
-  /** BTR LP NAV (lp-nav-tracker.ts). Its own cursor and loop, like gas: a read
-   *  failure here never holds the fill cursor. Prices come from the live pricer
-   *  for today and the closed-day CEX archive for past days (never the live
-   *  price for the past). */
+  /** BTR LP PnL (lp-nav-tracker.ts). Its own cursor and loop, like gas: a read
+   *  failure here never holds the fill cursor. A sample under 10 min old is priced
+   *  at the live price; an older one at the closed-day CEX archive at its own time
+   *  (never the live price for the past). */
   private lpNav = new LpNavTracker(
     archiveClient,
     this.store,
@@ -2335,13 +2335,10 @@ export class LiveDataSource extends BaseSource {
     this.depthWorker.setDemand(market, active);
   }
 
-  /** BTR LP PnL as NAV change, per UTC day (lp-nav.ts navDays). Days whose
-   *  value could not be priced carry pnlUsd null, never 0. */
+  /** BTR LP PnL per UTC day, from the stored increments (lp-nav.ts lpNavDays).
+   *  A day with an unpriced non-zero increment carries pnlUsd null, never 0. */
   lpNavSeries(): LpNavDay[] {
-    const rows: NavRow[] = this.store.lpNavMidnights(BTR_POOL).map((r) => ({
-      leg: r.leg, ts: r.ts, block: r.block, raw: navRaw(BigInt(r.supply), BigInt(r.indexWad)), decimals: r.decimals, px: r.px,
-    }));
-    return navDays(rows);
+    return lpNavDays(this.store.lpNavDayGroups(BTR_POOL));
   }
 
   /** QUOTE_UPDATE_BURN series — straight from daily_gas (tiny table). */

@@ -16,7 +16,7 @@ function apply(mutation: StoreMutation): unknown {
     case 'deleteMetaPrefix': return store.deleteMetaPrefix(mutation.prefix);
     case 'resetVenueHistory': return store.resetVenueHistory(mutation.venueId, mutation.deletes, mutation.fromBlock);
     case 'applyGas': return store.applyGas(mutation.rows, mutation.cursorKey, mutation.cursorVal);
-    case 'applyLpNav': return store.applyLpNav(mutation.samples, mutation.states, mutation.cursorKey, mutation.cursorVal);
+    case 'applyLpNav': return store.applyLpNav(mutation.rows, mutation.states, mutation.cursorKey, mutation.cursorVal);
     case 'resetGas': return store.resetGas(mutation.venueId);
     case 'resetGasFrom': return store.resetGasFrom(mutation.venueId, mutation.fromDay, mutation.cursor);
     case 'insertFillsIfAbsent': return store.insertFillsIfAbsent(mutation.fills);
