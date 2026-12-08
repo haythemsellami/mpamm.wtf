@@ -78,8 +78,9 @@ export const BTR_POOL = '0xbbbbbbbd7060b1ced79c381ead40d73fcb9ae0c6' as const;
  *  Decode-only — its fills are the venue's history. */
 export const BTR_RETIRED_POOL = '0xbbbbbbb04f5b762a4cdd1d89e341e2537e3267e4' as const;
 
-/** ~40 getSwapQuote calls per multicall batch (viem splits and parallelizes). */
-const QUOTE_BATCH_BYTES = 8192;
+/** ~40 getSwapQuote calls per multicall batch. viem counts inner calldata
+ *  bytes only (100 per getSwapQuote), so 4096 bytes = 40 calls per request. */
+const QUOTE_BATCH_BYTES = 4096;
 // $100k exceeds the pool's per-swap coverage threshold, so it always reverts (wasted calls).
 const BTR_UNQUOTED_FROM_USD = 100_000;
 
