@@ -53,12 +53,18 @@ describe('BTR sources', () => {
       .every((e) => e.router === 'BTR' && /^0xbbbbbbb[0-9a-f]{33}$/.test(e.address))).toBe(true);
   });
 
-  it('samples every known implementation for gas: marks are pushed to the implementation, not the proxy', () => {
-    const [source] = createBtrAdapter().gasSources!();
-    expect(source.mode).toBe('blocks');
+  it('counts every known implementation by destination, and the proxy only for publishMarks', () => {
+    const [impls, proxy] = createBtrAdapter().gasSources!();
+    expect(impls).toEqual({ mode: 'blocks', address: expect.any(Array) });
     // pool v2's, as its recorded creation Upgraded names it, and the retired pool's
-    expect(source.address).toContain(asCoreLog(FX.upgraded).args.implementation.toLowerCase());
-    expect(source.address).toContain('0x154be75fff18c9dfdd15d7f902b64a7b93b2a638');
+    expect(impls.address).toContain(asCoreLog(FX.upgraded).args.implementation.toLowerCase());
+    expect(impls.address).toContain('0x154be75fff18c9dfdd15d7f902b64a7b93b2a638');
+    // the v11-25 and v14 implementations (chain: Upgraded at 125,364,882 and 128,886,293)
+    expect(impls.address).toEqual(expect.arrayContaining([
+      '0x997d371684ccd06a28b3ba51baa0e8fec8f37063', '0x65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed',
+    ]));
+    // since v14 the keeper pushes to the proxy: filtered so swaps and admin calls stay out
+    expect(proxy).toEqual({ mode: 'blocks', address: BTR_POOL, selector: '0x013b6436' });
   });
 });
 
@@ -135,6 +141,14 @@ describe('BTR decode()', () => {
     const notes: Array<{ code: string; msg: string }> = [];
     const out = await createBtrAdapter().decode(stubCtx(notes), { pool: [upgrade, ...swaps] }, tsOf, new Set());
     expect(out.map((f) => f.side)).toEqual(['buy', 'sell', 'sell']);
+    expect(notes).toEqual([]);
+  });
+
+  it('passes over an Upgraded to a listed implementation (v11-25, v14)', async () => {
+    const notes: Array<{ code: string; msg: string }> = [];
+    for (const implementation of ['0x997d371684ccd06a28b3ba51baa0e8fec8f37063', '0x65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed']) {
+      await createBtrAdapter().decode(stubCtx(notes), { pool: [{ ...upgrade, args: { implementation } }] }, tsOf, new Set());
+    }
     expect(notes).toEqual([]);
   });
 

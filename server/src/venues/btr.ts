@@ -97,13 +97,21 @@ const BTR_POOLS: ReadonlySet<string> = new Set([BTR_POOL, BTR_RETIRED_POOL]);
  *    one is announced for them to be re-checked;
  *  - it is a quote-update destination (see gasSources). Dropping one rescans
  *    the venue's whole gas series, so a replaced implementation stays listed.
- * Pool v2's only `Upgraded` is in its creation block; the retired proxy read
- * the same implementation from creation to its last swap.
+ * Pool v2 ran 0xf1dd from creation, 0x997d from block 125,364,882 and 0x65c69e
+ * from block 128,886,293 (v14); the retired proxy read 0x154be from creation
+ * to its last swap.
  */
 const IMPLEMENTATIONS: readonly `0x${string}`[] = [
   '0x154be75fff18c9dfdd15d7f902b64a7b93b2a638', // retired pool
-  '0xf1dd174b3540f298809d51e06ffc9f7f05b161f5', // pool v2
+  '0xf1dd174b3540f298809d51e06ffc9f7f05b161f5', // pool v2, from creation
+  '0x997d371684ccd06a28b3ba51baa0e8fec8f37063', // pool v2, from block 125,364,882
+  '0x65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed', // pool v2, v14 from block 128,886,293
 ];
+
+/** `publishMarks` (dex-evm OracleTobRelay): the keeper's mark push. The proxy
+ *  also takes swaps and admin calls, which are not this venue's keeper cost,
+ *  so only txs opening with this selector count there. */
+const BTR_PUSH_SELECTOR = '0x013b6436';
 
 /**
  * BTR's own executors: contracts the pools' deployer (0x0a37aec2…) created
@@ -514,15 +522,24 @@ export function createBtrAdapter(): VenueAdapter {
       })),
     ],
 
-    // QUOTE_UPDATE_BURN: BTR's keeper pays for every mark push. A pool keeps
-    // its marks in its IMPLEMENTATION's own storage — getSwapQuote STATICCALLs
-    // the implementation address, and the pushes (selector 0x013b6436, no
-    // logs) are sent to that address, never to the proxy. So blocks mode on
-    // every implementation — sampled, shown with ≈. At one push per ~10-14
-    // blocks (20-28k a day, measured 2026-11-14..15; the retired pool ran one
-    // per ~11) the default 1000-block stride lands on a push ~25 times a day:
-    // a day's figure carries ~±20% sampling noise.
-    gasSources: () => [{ mode: 'blocks' as const, address: [...IMPLEMENTATIONS] }],
+    // QUOTE_UPDATE_BURN: BTR's keeper pays for every mark push (publishMarks,
+    // selector 0x013b6436, no logs). Pushes went to the implementation that
+    // was live at the block (see IMPLEMENTATIONS) until v14, and to the proxy
+    // since v14. The implementations are counted by destination; the proxy only
+    // by selector, since it also takes swaps and admin calls. A future upgrade
+    // needs no edit while pushes keep going to the proxy; an upgrade to an
+    // implementation not listed here is announced by venue.upgraded in
+    // decode() and must be added to IMPLEMENTATIONS. Blocks mode,
+    // sampled and shown with ≈. At one push per ~10-14 blocks (20-28k a day,
+    // measured 2026-11-14..15) the default 1000-block stride lands on a push
+    // ~25 times a day: a day's figure carries ~±20% sampling noise. Adding a
+    // destination rebuilds the series by sampling from the new contract's
+    // creation day (gas.ts reconcileSourceChange), so rebuilt days carry the
+    // same noise; the exact per-day figures are the HyperSync sums in the PR.
+    gasSources: () => [
+      { mode: 'blocks' as const, address: [...IMPLEMENTATIONS] },
+      { mode: 'blocks' as const, address: BTR_POOL, selector: BTR_PUSH_SELECTOR },
+    ],
 
     async decode(ctx: AdapterContext, logs: LogBundle, tsOf) {
       // Processed in (block, logIndex) order: a Swap14 reads its legs as they
@@ -573,7 +590,7 @@ export function createBtrAdapter(): VenueAdapter {
           // there is no discovery to redo, and a chain read that failed here
           // would hold the shared cursor for every venue.
           const label = /^0x[0-9a-f]{40}$/.test(impl) ? shortHex(impl) : 'an unreadable implementation';
-          ctx.note('venue.upgraded', `BTR: proxy ${shortHex(String(log?.address ?? '').toLowerCase())} upgraded to ${label} — re-verify quote/fill ABIs against it and add it to IMPLEMENTATIONS (its mark pushes are untracked until then)`);
+          ctx.note('venue.upgraded', `BTR: proxy ${shortHex(String(log?.address ?? '').toLowerCase())} upgraded to ${label} — re-verify quote/fill ABIs against it and add it to IMPLEMENTATIONS (mark pushes sent to it directly are untracked until then)`);
           continue;
         }
         let blockNumber: bigint;
