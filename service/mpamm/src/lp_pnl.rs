@@ -42,7 +42,7 @@ pub async fn run(
                     on_changed();
                 }
             }
-            Err(e) => tracing::warn!("LP PnL {day}: {e}"),
+            Err(e) => tracing::warn!("LP PnL {day}: {e} (retrying)"),
         }
     }
 }
@@ -72,7 +72,7 @@ async fn day_pnl(
     let open = first_block_at(at, close_s - 86_400, 0, close).await?;
     let pricer = prices.at(close_s as f64 * 1000.0);
     let cx = DayCx { rpc, registry, pricer: &pricer, open, close };
-    let mut n = 0;
+    let (mut n, mut failed) = (0, Vec::new());
     for v in venues {
         match v.lp_pnl_usd(&cx).await {
             Ok(Some(usd)) if usd.is_finite() => {
@@ -81,9 +81,15 @@ async fn day_pnl(
                 n += 1;
             }
             Ok(_) => {}
-            Err(e) => tracing::warn!("LP PnL {day} {}: {e}", v.id()),
+            Err(e) => failed.push(format!("{}: {e}", v.id())),
         }
     }
     tracing::info!("LP PnL {day}: {n} venue(s), blocks {open}..{close}");
+    // A failed venue keeps the day open: the next check retries it (the
+    // stored ones are rewritten with the same value), since nothing fills
+    // in a day later and the node prunes old state.
+    if !failed.is_empty() {
+        return Err(failed.join("; "));
+    }
     Ok(n)
 }

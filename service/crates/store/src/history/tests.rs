@@ -209,6 +209,8 @@ fn a_fills_revision_resums_from_stored_trades() {
     assert_eq!(volume(&s, &d, "hanji"), VenueDaily { usd: 158.0, swaps: 4, lp_pnl_usd: None });
     assert!(s.history_applied("hanji", "hanji#f:fills:a..b").unwrap());
     assert!(s.has_volume("hanji").unwrap() && !s.has_volume("btr").unwrap());
+    s.set_lp_pnl(&d, "btr", 1.0).unwrap();
+    assert!(!s.has_volume("btr").unwrap(), "an LP PnL row is not volume");
 }
 
 #[test]

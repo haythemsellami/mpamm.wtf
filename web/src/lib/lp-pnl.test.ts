@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetchMarkets } from './api';
-import { hasLpPnl, lpPnlOf } from './lp-pnl';
+import { hasLpPnl, lpPnlBucket, lpPnlOf } from './lp-pnl';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -22,5 +22,14 @@ describe('LP PnL through fetchMarkets', () => {
     expect(lpPnlOf(r.volume, 'b')).toBeCloseTo(9.93, 10);
     expect(lpPnlOf(r.volume, 'a')).toBeNull();
     expect(hasLpPnl([{ utcDay: '2026-12-05', partial: false, byVenue: { a: { usd: 5, swaps: 1 } } }])).toBe(false);
+  });
+});
+
+describe('lpPnlBucket', () => {
+  it('skips a latest bucket of only today and picks the last closed one', () => {
+    const closed = { days: [{ utcDay: '2026-12-07', partial: false, byVenue: { b: { usd: 1, swaps: 1, lpPnlUsd: 11.43 } } }] };
+    const today = { days: [{ utcDay: '2026-12-08', partial: true, byVenue: { b: { usd: 2, swaps: 1 } } }] };
+    expect(lpPnlBucket([closed, today])).toBe(closed);
+    expect(lpPnlBucket([today])).toBeUndefined();
   });
 });

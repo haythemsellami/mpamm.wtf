@@ -38,6 +38,13 @@
 //! UTC midnight: LP shares only (`lpToken.totalSupply`; treasury shares are
 //! left out), and shares minted or burned during the day are counted at the
 //! open's supply. A terminal write-down (index → 0) books as a loss.
+//! ponytail: not flow-adjusted; the exact term Σ ±shares × (index(close) −
+//! index at the mint/burn) needs the day's LP Transfer logs. While the index
+//! only rises within the day, the error is at most the day's gross minted +
+//! burned shares × the day's index change (gross flow / open supply, as a
+//! share of the leg's PnL). Upgrade path: add the Transfer term.
+//! Legs the pricer cannot price are left out, so the sum is partial until the
+//! registry lists them.
 //!
 //! Gas: BTR's keeper pushes marks (no logs) to each proxy's IMPLEMENTATION,
 //! never the proxy, so every implementation either proxy has run is a

@@ -5,7 +5,7 @@ import { useViewport } from '../lib/viewport';
 import { defaultWindowStart } from '../lib/volume-window';
 import { C, pill, venueColor } from '../theme';
 import { fmtVolUsd, pnlFmt } from '../lib/format';
-import { hasLpPnl, lpPnlOf } from '../lib/lp-pnl';
+import { hasLpPnl, lpPnlBucket, lpPnlOf } from '../lib/lp-pnl';
 
 /** MM-DD from a 'YYYY-MM-DD' UTC day. */
 const mmdd = (utcDay: string): string => utcDay.slice(5);
@@ -269,7 +269,7 @@ export function VolumeTab() {
         kToday: f(0), kTodayChg: '▲ 0%', kTodaycss: C.green,
         since: '—',
         legRows: series.map((s) => ({ id: s.id, name: s.name, color: s.color, vol: f(0), share: '0.0%', pnl: '—', hidden: false })),
-        hasLpPnl: false,
+        hasLpPnl: false, pnlSpan: '',
         legTotal: f(0), cumLine: '', cumArea: '', cumVenueLines: [] as { color: string; path: string }[], cumSigma: f(0),
         rangeLabel: '—', volScopeSpan: '', brkLabel: 'ALL-TIME',
         msBands: [] as { path: string; color: string }[],
@@ -579,6 +579,7 @@ export function VolumeTab() {
     const burnBrushStartLbl = mmdd(allDays[bWS].utcDay);
     const burnBrushEndLbl = mmdd(allDays[bWE].utcDay) + (allDays[bWE].partial ? ' · now' : '');
 
+    const pnlScope = lpPnlBucket(dB);
     return {
       volBars, volMaxLabel: f(maxT), volMidLabel: f(maxT / 2), volAxis: axis,
       kAll: f(allTot), k7: f(last7),
@@ -590,11 +591,11 @@ export function VolumeTab() {
       kTodaycss: todayChg == null ? (todayT > 0 ? C.green : C.faint2) : (todayChg >= 0 ? C.green : C.red),
       since,
       legRows: totals.map((t) => {
-        // LP PnL of the bucket's closed days, for venues that report it.
-        const pnl = lpPnlOf(volScope.days, t.id);
+        // LP PnL of the latest bucket with a closed day, for venues that report it.
+        const pnl = pnlScope ? lpPnlOf(pnlScope.days, t.id) : null;
         return { id: t.id, name: t.name, color: t.color, vol: f(t.tot), share: share(t.tot), pnl: pnl == null ? '—' : pnlFmt(pnl), hidden: hiddenVol.has(t.id) };
       }),
-      hasLpPnl: hasLpPnl(allDays),
+      hasLpPnl: hasLpPnl(allDays), pnlSpan: pnlScope ? bucketDate(pnlScope) : '',
       legTotal: f(winTot), cumLine, cumArea, cumVenueLines, cumSigma: f(cum),
       rangeLabel: bucketScope(volScope, dGran), volScopeSpan: bucketDate(volScope), brkLabel,
       msBands,
@@ -776,7 +777,7 @@ export function VolumeTab() {
           <div style={{ flex: 'none', width: mobile ? 'auto' : vm.hasLpPnl ? 314 : 248, background: C.overlay, border: `1px solid ${C.line}`, padding: '8px 10px' }}>
             <div style={{ display: 'grid', gridTemplateColumns: legCols, gap: '3px 8px', fontSize: 8.5, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line}` }}>
               <div>VENUE</div><div style={{ textAlign: 'right' }}>{vm.rangeLabel}</div><div style={{ textAlign: 'right' }}>SHARE</div>
-              {vm.hasLpPnl && <div style={{ textAlign: 'right' }} title="LP PnL in USD over the bucket's closed days">LP PNL</div>}
+              {vm.hasLpPnl && <div style={{ textAlign: 'right' }} title={`LP PnL in USD, ${vm.pnlSpan} (latest bucket with a closed day). Legs a venue cannot price are left out.`}>LP PNL</div>}
             </div>
             {vm.legRows.map((r) => (
               <button key={r.id} type="button" aria-pressed={!r.hidden}

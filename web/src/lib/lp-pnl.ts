@@ -14,3 +14,10 @@ export function lpPnlOf(days: DailyVolume[], venueId: string): number | null {
   }
   return total;
 }
+
+/** The latest bucket in which some venue reports LP PnL: a bucket of only
+ *  today has none yet (a day's PnL lands after it closes). */
+export function lpPnlBucket<B extends { days: DailyVolume[] }>(buckets: B[]): B | undefined {
+  for (let i = buckets.length - 1; i >= 0; i--) if (hasLpPnl(buckets[i].days)) return buckets[i];
+  return undefined;
+}

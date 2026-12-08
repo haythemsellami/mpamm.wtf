@@ -352,11 +352,12 @@ impl Store {
         Ok(day)
     }
 
-    /// Whether the venue has any volume stored (a venue with none is new).
+    /// Whether the venue has any volume stored (a venue with none is new; a
+    /// row holding only LP PnL is not volume).
     pub fn has_volume(&self, venue: &str) -> Result<bool> {
         Ok(self
             .conn
-            .query_row("SELECT 1 FROM daily_volume WHERE venue_id = ?1 LIMIT 1", [venue], |_| Ok(()))
+            .query_row("SELECT 1 FROM daily_volume WHERE venue_id = ?1 AND swaps > 0 LIMIT 1", [venue], |_| Ok(()))
             .optional()?
             .is_some())
     }
