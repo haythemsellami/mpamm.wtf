@@ -5,6 +5,7 @@ import { fromUnits, shortHex, toUnits } from '../util.js';
 import type { AdapterContext, LogBundle, VenueAdapter } from './adapter.js';
 import { pairKey, tokenKeysForPair } from './pair-tokens.js';
 import { createQuoteOutageReporter } from './quote-health.js';
+import { BtrLegPermanent, BtrLegResolver } from './btr-legs.js';
 
 /**
  * BTR pool v2 — an oracle-priced, multi-asset AMM (BTR's "AIMM") on Monad.
@@ -139,6 +140,11 @@ const poolAbi = parseAbi([
   // amounts = amountIn | amountOut << 128 (raw token units).
   'event Swapped(address indexed sender, address indexed recipient, address indexed tokenIn, address tokenOut, uint256 amounts, uint256 fees, uint256 prices, uint256 outBook, uint256 outState)',
   'event Upgraded(address indexed implementation)',
+  // v14: legs by id, amounts/fees/prices/cov packed in w2..w5 (back/crates/indexer decode.rs).
+  'event Swap14(uint256 w0, uint256 w1, uint256 w2, uint256 w3, uint256 w4, uint256 w5)',
+  // v14: a leg id moves only at LegsRetiered (applied in log order, see decode); the layout is re-read from storage each block.
+  'event LegsRetiered(uint8 indexed idA, uint8 indexed idB, address tokenA, address tokenB)',
+  'event StorageMigrated(uint256 indexed version, bytes32 checksum)',
 ]);
 const event = (name: string) => poolAbi.find((x: any) => x.type === 'event' && x.name === name)!;
 
@@ -180,6 +186,7 @@ export function btrMarketFor(tokenA: string, tokenB: string): BtrMarket | undefi
 }
 
 const MASK128 = (1n << 128n) - 1n;
+const ADDR_MASK = (1n << 160n) - 1n;
 
 /**
  * One `Swapped` log → a Fill, or null when it is not a priceable trade on a
@@ -190,25 +197,93 @@ const MASK128 = (1n << 128n) - 1n;
  * venue; a crypto-quoted pair is valued off the pricer's last good price of
  * its quote leg (the pool settles in the assets themselves, with no USD leg).
  */
+/** The words of one swap, whichever event carried them. */
+interface SwapWords {
+  tokenIn: string;
+  tokenOut: string;
+  amountIn: bigint;
+  amountOut: bigint;
+  recipient: string;
+}
+
 export function decodeBtrSwap(
   log: any,
   ts: number,
   usdForToken: (tokenKey: string, amount: number) => number,
 ): Fill | null {
   const args = log?.args;
+  if (String(log?.eventName ?? '') !== 'Swapped' || !args) return null;
+  let amounts: bigint;
+  try {
+    amounts = BigInt(args.amounts);
+  } catch {
+    return null;
+  }
+  return swapFill(log, ts, {
+    tokenIn: String(args.tokenIn ?? '').toLowerCase(),
+    tokenOut: String(args.tokenOut ?? '').toLowerCase(),
+    amountIn: amounts & MASK128,
+    amountOut: amounts >> 128n,
+    recipient: String(args.recipient ?? '0x'),
+  }, usdForToken);
+}
+
+/** The v14 leg ids a `Swap14` names (w0 = sender | inId<<160 | outId<<168 | spread<<176), or null. */
+export function swap14LegIds(log: any): { inId: number; outId: number } | null {
+  try {
+    const w0 = BigInt(log?.args?.w0);
+    return { inId: Number((w0 >> 160n) & 0xffn), outId: Number((w0 >> 168n) & 0xffn) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A `Swap14` log → a Fill. Its legs are the TOKENS its ids name at the log's
+ * block, which the caller reads from the pool (btr-legs.ts): this function
+ * never guesses a token. Amounts are w2 (in | out << 128), recipient w1.
+ */
+export function decodeBtrSwap14(
+  log: any,
+  ts: number,
+  legs: { tokenIn: string; tokenOut: string },
+  usdForToken: (tokenKey: string, amount: number) => number,
+): Fill | null {
+  const args = log?.args;
+  if (String(log?.eventName ?? '') !== 'Swap14' || !args) return null;
+  let w1: bigint, w2: bigint;
+  try {
+    w1 = BigInt(args.w1);
+    w2 = BigInt(args.w2);
+  } catch {
+    return null;
+  }
+  return swapFill(log, ts, {
+    tokenIn: legs.tokenIn.toLowerCase(),
+    tokenOut: legs.tokenOut.toLowerCase(),
+    amountIn: w2 & MASK128,
+    amountOut: w2 >> 128n,
+    recipient: `0x${(w1 & ADDR_MASK).toString(16).padStart(40, '0')}`,
+  }, usdForToken);
+}
+
+/** The shared pricing of a swap whose words are already read. */
+function swapFill(
+  log: any,
+  ts: number,
+  w: SwapWords,
+  usdForToken: (tokenKey: string, amount: number) => number,
+): Fill | null {
   const txHash = String(log?.transactionHash ?? '');
   const logIndex = Number(log?.logIndex);
   const pool = String(log?.address ?? '').toLowerCase();
   if (!BTR_POOLS.has(pool)
-    || String(log?.eventName ?? '') !== 'Swapped'
-    || !args || !/^0x[0-9a-fA-F]{64}$/.test(txHash)
+    || !/^0x[0-9a-fA-F]{64}$/.test(txHash)
     || !Number.isSafeInteger(logIndex) || logIndex < 0) return null;
 
-  let amountIn: bigint, amountOut: bigint, blockNumber: bigint;
+  const { amountIn, amountOut, tokenIn, tokenOut } = w;
+  let blockNumber: bigint;
   try {
-    const amounts = BigInt(args.amounts);
-    amountIn = amounts & MASK128;
-    amountOut = amounts >> 128n;
     blockNumber = BigInt(log.blockNumber);
   } catch {
     return null;
@@ -216,8 +291,6 @@ export function decodeBtrSwap(
   if (amountIn <= 0n || amountOut <= 0n || blockNumber <= 0n
     || blockNumber > BigInt(Number.MAX_SAFE_INTEGER)) return null;
 
-  const tokenIn = String(args.tokenIn ?? '').toLowerCase();
-  const tokenOut = String(args.tokenOut ?? '').toLowerCase();
   const m = btrMarketFor(tokenIn, tokenOut);
   if (!m) return null;
 
@@ -243,7 +316,7 @@ export function decodeBtrSwap(
     baseAmount,
     execPx: quoteAmount / baseAmount, // realized quote-per-base, fee-inclusive
     txHash,
-    to: shortHex(String(args.recipient ?? '0x')),
+    to: shortHex(w.recipient),
     pool: `btr ${pool.slice(0, 10)}`,
     blockNumber: Number(blockNumber),
     ts,
@@ -314,7 +387,13 @@ export function createBtrAdapter(): VenueAdapter {
     // now prices a closed day as of its own blocks (closed-day-prices.ts), so
     // re-run it from the first affected day. Swap counts and stable-quoted
     // days come back unchanged.
-    historyRevisions: [{ id: 'fill-time-usd', from: '2026-10-13' }],
+    // Pool v14 (block 128,886,293, 2026-12-08 02:09:50Z) emits Swap14, not
+    // Swapped: every fill since then was dropped. Re-derive closed days from
+    // 2026-12-08 (today's prefix is re-read as well).
+    historyRevisions: [
+      { id: 'fill-time-usd', from: '2026-10-13' },
+      { id: 'swap14-fills', from: '2026-12-08' },
+    ],
 
     discover: refresh,
 
@@ -384,7 +463,12 @@ export function createBtrAdapter(): VenueAdapter {
       // One source, one getLogs, both pools: a proxy's Upgraded rides along
       // with the fills so an implementation change is seen in the range it
       // happens. Static, so there is no discovery to wait on.
-      return [{ key: 'pool', address: [BTR_POOL, BTR_RETIRED_POOL], events: [event('Swapped'), event('Upgraded')], kind: 'fills' as const }];
+      return [{
+        key: 'pool',
+        address: [BTR_POOL, BTR_RETIRED_POOL],
+        events: [event('Swapped'), event('Swap14'), event('Upgraded'), event('LegsRetiered'), event('StorageMigrated')],
+        kind: 'fills' as const,
+      }];
     },
 
     // Takers call a pool directly (swap_qe), or enter through BTR's router or
@@ -410,9 +494,46 @@ export function createBtrAdapter(): VenueAdapter {
     // a day's figure carries ~±20% sampling noise.
     gasSources: () => [{ mode: 'blocks' as const, address: [...IMPLEMENTATIONS] }],
 
-    decode(ctx: AdapterContext, logs: LogBundle, tsOf) {
-      const out: Fill[] = [];
-      for (const log of logs.pool ?? []) {
+    async decode(ctx: AdapterContext, logs: LogBundle, tsOf) {
+      // Processed in (block, logIndex) order: a Swap14 reads its legs as they
+      // stood when it executed (btr-legs.ts), so a LegsRetiered logged before it
+      // in the same block must be applied first. Fills come back in input order.
+      // A resolver per call: its reads are keyed by block, and its overlay is
+      // only valid for the block being decoded.
+      const legs = new BtrLegResolver();
+      const out: Array<Fill | undefined> = [];
+      const entries = (logs.pool ?? []).map((log, i) => ({ log, i }));
+      entries.sort((a, b) => Number(a.log?.blockNumber) - Number(b.log?.blockNumber) || Number(a.log?.logIndex) - Number(b.log?.logIndex) || a.i - b.i);
+      const price = (tokenKey: string, amount: number) => ctx.pricer.usdForToken(tokenKey, amount);
+      for (const { log, i } of entries) {
+        const pool = String(log?.address ?? '').toLowerCase();
+        if (log?.eventName === 'LegsRetiered') {
+          legs.retiered(pool, BigInt(log.blockNumber), Number(log.args?.idA), Number(log.args?.idB), String(log.args?.tokenA), String(log.args?.tokenB));
+          continue;
+        }
+        // StorageMigrated needs no state here: reads are pinned to block−1. A
+        // swap in the migration block itself reads a v13 start state, is refused
+        // by btr-legs.ts (layout tag), and is skipped with a note, never guessed.
+        if (log?.eventName === 'StorageMigrated') continue;
+        if (log?.eventName === 'Swap14') {
+          if (!BTR_POOLS.has(pool)) continue;
+          const txHash = String(log?.transactionHash ?? '');
+          try {
+            const ids = swap14LegIds(log);
+            if (!ids) throw new BtrLegPermanent('Swap14 w0 is unreadable');
+            const blockNumber = BigInt(log.blockNumber);
+            const tokenIn = await legs.tokenAt(ctx.client, pool as `0x${string}`, ids.inId, blockNumber);
+            const tokenOut = await legs.tokenAt(ctx.client, pool as `0x${string}`, ids.outId, blockNumber);
+            out[i] = decodeBtrSwap14(log, tsOf(blockNumber), { tokenIn, tokenOut }, price) ?? undefined;
+          } catch (e) {
+            // A permanent leg failure repeats on every retry: skip this log and
+            // name it. A transient RPC error propagates, so the core holds the
+            // cursor and retries.
+            if (!(e instanceof BtrLegPermanent)) throw e;
+            ctx.note('venue.decode.skipped', `BTR ${shortHex(pool)}: Swap14 ${txHash} skipped — ${e.message}`);
+          }
+          continue;
+        }
         if (log?.eventName === 'Upgraded') {
           const impl = String(log?.args?.implementation ?? '').toLowerCase();
           if (IMPLEMENTATIONS.includes(impl as `0x${string}`)) continue;
@@ -431,10 +552,9 @@ export function createBtrAdapter(): VenueAdapter {
         } catch {
           continue;
         }
-        const fill = decodeBtrSwap(log, tsOf(blockNumber), (tokenKey, amount) => ctx.pricer.usdForToken(tokenKey, amount));
-        if (fill) out.push(fill);
+        out[i] = decodeBtrSwap(log, tsOf(blockNumber), price) ?? undefined;
       }
-      return out;
+      return out.filter((f): f is Fill => f !== undefined);
     },
   };
 }

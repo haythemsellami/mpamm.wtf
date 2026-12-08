@@ -34,7 +34,7 @@ describe('BTR sources', () => {
     const sources = createBtrAdapter().logSources();
     expect(sources).toHaveLength(1);
     expect(sources[0]).toMatchObject({ key: 'pool', address: [BTR_POOL, BTR_RETIRED_POOL], kind: 'fills' });
-    expect(sources[0].events.map((e: any) => e.name)).toEqual(['Swapped', 'Upgraded']);
+    expect(sources[0].events.map((e: any) => e.name)).toEqual(['Swapped', 'Swap14', 'Upgraded', 'LegsRetiered', 'StorageMigrated']);
   });
 
   it("declares the pools as direct entry and BTR's router/executors as its own periphery", () => {
