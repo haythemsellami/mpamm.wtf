@@ -275,7 +275,7 @@ interface QuoteLeg {
 }
 
 export function createBtrAdapter(): VenueAdapter {
-  /** markets whose two tokens are both swap-enabled pool assets — merged, never shrunk. */
+  /** markets whose two tokens are both swap-enabled, unhalted pool assets — replaced on every discovery. */
   const quotable = new Map<string, BtrMarket>();
   // Every leg reverting is venue-wide (halted, feed gate, ABI drift), not a
   // thin market — name it instead of vanishing (venues/quote-health.ts).
@@ -306,26 +306,31 @@ export function createBtrAdapter(): VenueAdapter {
     for (let i = 0; i < tokens.length; i++) {
       const t = tokens[i];
       const asset = res[i * 2], flags = res[i * 2 + 1];
-      if (asset.status !== 'success' || flags.status !== 'success') throw new Error(`BTR getAsset/getRiskFlags(${t.symbol}) read failed`);
+      if (asset.status !== 'success') throw new Error(`BTR getAsset(${t.symbol}) read failed`);
       const decimals = Number((asset.result as { decimals: number }).decimals);
-      const riskFlags = Number(flags.result);
-      // An asset the pool does not list reads back as a zeroed struct, not a
-      // revert. Skip it: one delisting must not fail discovery for the venue.
-      if (decimals === 0 && riskFlags === 0) continue;
+      // An asset the pool does not list reads back as a zeroed getAsset, and
+      // its getRiskFlags REVERTS on v14 (NotFound) or reads 0 on v12. Skip it
+      // before any flags check: one delisting must not fail discovery for the venue.
+      if (decimals === 0) continue;
+      if (flags.status !== 'success') throw new Error(`BTR getRiskFlags(${t.symbol}) read failed`);
       // decimals are where adapter bugs live: a listed asset's must match the registry's.
       if (decimals !== t.decimals) throw new Error(`BTR ${t.symbol} decimals mismatch (pool ${decimals}, registry ${t.decimals})`);
-      if (swapOpen(riskFlags)) enabled.add(t.address.toLowerCase());
+      if (swapOpen(Number(flags.result))) enabled.add(t.address.toLowerCase());
     }
-    let found = 0;
+    // Replace, never merge: a leg halted or delisted since the last pass must
+    // leave the quote set. Built first, so a failed read above keeps the last
+    // good set; a pass that finds nothing empties it before it throws.
+    const next = new Map<string, BtrMarket>();
     for (const m of MARKETS_BY_TOKENS.values()) {
       if (!enabled.has(m.base.address.toLowerCase()) || !enabled.has(m.quote.address.toLowerCase())) continue;
-      quotable.set(m.market, m);
-      found++;
+      next.set(m.market, m);
     }
+    quotable.clear();
+    for (const [market, m] of next) quotable.set(market, m);
     // Thrown, not noted here: the core notes a failed discovery (venue.discovery.failed)
-    // and the depth worker now warns on it, so zero markets is never silent.
-    if (!found) throw new Error(`BTR discovered no registered markets (storageVersion ${storageVersion}, ${enabled.size} swap-enabled asset(s) at block ${blockNumber})`);
-    ctx.note('venue.discovery', `BTR: ${found} registered market(s) across ${enabled.size} swap-enabled asset(s) at block ${blockNumber} (storageVersion ${storageVersion})`);
+    // and the depth worker warns on it, so zero markets is never silent.
+    if (!next.size) throw new Error(`BTR discovered no registered markets (storageVersion ${storageVersion}, ${enabled.size} swap-enabled asset(s) at block ${blockNumber})`);
+    ctx.note('venue.discovery', `BTR: ${next.size} registered market(s) across ${enabled.size} swap-enabled asset(s) at block ${blockNumber} (storageVersion ${storageVersion})`);
   };
 
   return {

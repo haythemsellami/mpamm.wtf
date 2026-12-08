@@ -150,8 +150,9 @@ describe('BTR decode()', () => {
 describe('BTR discovery', () => {
   /** getAsset / getRiskFlags for every token discovery probes. `listed` keys
    *  answer with their registry decimals and the swap-enabled flag unless
-   *  overridden; every other token reads back zeroed, which is what the pool
-   *  returns for an asset it does not list (it does not revert). */
+   *  overridden. An unlisted token reads back a zeroed getAsset, and its
+   *  getRiskFlags is what the live pool does: a REVERT (NotFound) on v14, and
+   *  0 on v12. */
   const ctxWith = (listed: Record<string, { decimals?: number; flags?: number }>, storageVersion = 14): any => ({
     note: () => {},
     client: {
@@ -160,8 +161,12 @@ describe('BTR discovery', () => {
         if (c.functionName === 'storageVersion') return { status: 'success', result: BigInt(storageVersion) };
         const key = Object.keys(TOKENS).find((k) => TOKENS[k].address.toLowerCase() === String(c.args[0]).toLowerCase())!;
         const asset = listed[key];
-        // default: the v14 word of a swap-enabled, unhalted leg (SWAP at bit 1)
-        if (c.functionName === 'getRiskFlags') return { status: 'success', result: asset ? asset.flags ?? 2 : 0 };
+        if (c.functionName === 'getRiskFlags') {
+          if (asset) return { status: 'success', result: asset.flags ?? 2 }; // default: v14 word of a swap-enabled, unhalted leg
+          return storageVersion >= 14
+            ? { status: 'failure', error: new Error('execution reverted: NotFound(0, 0x)') }
+            : { status: 'success', result: 0 };
+        }
         return { status: 'success', result: { decimals: asset ? asset.decimals ?? TOKENS[key].decimals : 0 } };
       }),
     },
@@ -226,6 +231,39 @@ describe('BTR discovery', () => {
       return res.map((r: any, i: number) => (args.contracts[i].functionName === 'storageVersion' ? { status: 'failure', error: new Error('revert') } : r));
     };
     await expect(createBtrAdapter().discover(ctx)).rejects.toThrow(/storageVersion\(\) read failed/);
+  });
+
+  it('skips an unlisted asset whose getRiskFlags reverts (live v14: USD1), keeping the listed markets', async () => {
+    // every unlisted token here (USD1 among them) reverts on getRiskFlags, as on the live pool
+    const a = createBtrAdapter();
+    await a.discover(ctxWith({ USDC: {}, WMON: {}, WETH: {} }, 14));
+    expect([...a.quoteMarkets!()].sort()).toEqual(['ETH/USDC', 'MON/ETH', 'MON/USDC']);
+  });
+
+  it('still fails loud when a LISTED asset flags read reverts', async () => {
+    const ctx: any = ctxWith(LIVE_V14, 14);
+    const multicall = ctx.client.multicall;
+    ctx.client.multicall = async (args: any) => (await multicall(args)).map((r: any, i: number) =>
+      (args.contracts[i].functionName === 'getRiskFlags' && r.status === 'success' && r.result === 942 ? { status: 'failure', error: new Error('revert') } : r));
+    await expect(createBtrAdapter().discover(ctx)).rejects.toThrow(/getRiskFlags\(USDC\) read failed/);
+  });
+
+  it('drops a leg halted after boot on the next discovery (replace, never merge)', async () => {
+    const a = createBtrAdapter();
+    await a.discover(ctxWith({ USDC: {}, WMON: { flags: 2 }, WETH: {} }, 14));
+    expect([...a.quoteMarkets!()].sort()).toEqual(['ETH/USDC', 'MON/ETH', 'MON/USDC']);
+    await a.discover(ctxWith({ USDC: {}, WMON: { flags: 143 }, WETH: {} }, 14));
+    expect([...a.quoteMarkets!()]).toEqual(['ETH/USDC']);
+  });
+
+  it('re-enters a leg unhalted after boot, and empties the quote set when every leg is halted', async () => {
+    const a = createBtrAdapter();
+    await a.discover(ctxWith({ USDC: {}, WMON: { flags: 143 }, WETH: {} }, 14));
+    expect([...a.quoteMarkets!()]).toEqual(['ETH/USDC']);
+    await a.discover(ctxWith({ USDC: {}, WMON: { flags: 2 }, WETH: {} }, 14));
+    expect([...a.quoteMarkets!()].sort()).toEqual(['ETH/USDC', 'MON/ETH', 'MON/USDC']);
+    await expect(a.discover(ctxWith({ USDC: { flags: 143 }, WMON: { flags: 143 }, WETH: { flags: 143 } }, 14))).rejects.toThrow(/no registered markets/);
+    expect(a.quoteMarkets!()).toEqual([]);
   });
 
   it('reports zero markets as a failed discovery, never a silent empty venue', async () => {

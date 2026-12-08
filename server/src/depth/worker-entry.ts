@@ -22,6 +22,7 @@ let stopped = false;
 let lastWarning = '';
 let lastWarningAt = 0;
 let wrapperRateTimer: ReturnType<typeof setInterval> | undefined;
+let rediscoverTimer: ReturnType<typeof setInterval> | undefined;
 
 const send = (message: DepthWorkerResponse): void => {
   if (process.connected && process.send) process.send(message);
@@ -109,6 +110,7 @@ async function shutdown(): Promise<void> {
   scheduler.stop();
   runner.stop();
   if (wrapperRateTimer) clearInterval(wrapperRateTimer);
+  if (rediscoverTimer) clearInterval(rediscoverTimer);
   REFERENCES.stop();
   if (process.connected) process.disconnect();
   // The worker owns no persistent state. Exit explicitly so a stop received
@@ -134,6 +136,16 @@ process.on('disconnect', () => { void shutdown(); });
 process.on('SIGTERM', () => { void shutdown(); });
 process.on('SIGINT', () => { void shutdown(); });
 
+async function discoverAll(): Promise<void> {
+  const pricer = new UsdPricer((key) => REFERENCES.assetUsd(key), (market) => REFERENCES.midForPair(market));
+  for (const adapter of ADAPTERS) {
+    // A venue can recover on the next pass; other curves stay useful.
+    // Its absence is still reported, never a silent drop from depth.
+    try { await adapter.discover(ctxFor(adapter, pricer)); }
+    catch (error) { warn(`${adapter.venues()[0]?.name ?? 'venue'} discovery failed: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+}
+
 async function boot(): Promise<void> {
   validateRegistry();
   const probe = await probeChain();
@@ -144,14 +156,11 @@ async function boot(): Promise<void> {
   // like every other depth health signal; the main process raises the note.
   await WRAPPER_RATES.refresh(publicClient);
   wrapperRateTimer = setInterval(() => { void WRAPPER_RATES.refresh(publicClient); }, WRAPPER_RATES_REFRESH_MS);
-  const bootstrapPricer = new UsdPricer((key) => REFERENCES.assetUsd(key), (market) => REFERENCES.midForPair(market));
-  for (const adapter of ADAPTERS) {
-    // A venue can recover on the next worker lifetime; other curves stay useful.
-    // Its absence is still reported, never a silent drop from depth.
-    try { await adapter.discover(ctxFor(adapter, bootstrapPricer)); }
-    catch (error) { warn(`${adapter.venues()[0]?.name ?? 'venue'} discovery failed: ${error instanceof Error ? error.message : String(error)}`); }
-  }
+  await discoverAll();
   ready = true;
+  // Same cadence as the core (live.ts rediscover): a leg halted or unhalted
+  // after boot must leave or re-enter depth without a worker restart.
+  rediscoverTimer = setInterval(() => { void discoverAll(); }, config.rediscoverMs);
   for (const market of active) scheduler.demand(market, true);
   watcher.start({
     onBlock(number, _source, observedAt, identity) { scheduler.observe({ number, observedAt, identity }); },
