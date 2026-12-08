@@ -113,8 +113,8 @@ describe('BTR decode of stable/stable swaps', () => {
 });
 
 describe('BTR quote of stable/stable crosses', () => {
-  // Discovery: USDC, USDT0 and AUSD are listed and swap-enabled (flag bit as the
-  // adapter reads it); every other registered token reads back zeroed.
+  // Discovery: USDC, USDT0 and AUSD are listed, swap-enabled and unhalted on the
+  // v14 layout; every other registered token reads back zeroed.
   const LISTED = ['USDC', 'USDT0', 'AUSD'];
   const keyOf = (a: string) => Object.keys(TOKENS).find((k) => addr(k).toLowerCase() === a.toLowerCase())!;
 
@@ -128,7 +128,9 @@ describe('BTR quote of stable/stable crosses', () => {
             const k = keyOf(c.args[0]);
             return { status: 'success', result: { decimals: LISTED.includes(k) ? TOKENS[k].decimals : 0 } };
           }
-          if (c.functionName === 'getRiskFlags') return { status: 'success', result: LISTED.includes(keyOf(c.args[0])) ? 16 : 0 };
+          // the live pool's layout: storageVersion 14, SWAP_ENABLED at bit 1, HALT clear
+          if (c.functionName === 'storageVersion') return { status: 'success', result: 14n };
+          if (c.functionName === 'getRiskFlags') return { status: 'success', result: LISTED.includes(keyOf(c.args[0])) ? 2 : 0 };
           // getSwapQuote: amountOut = amountIn × the pair's multiplier (no fees), parts per 1e6
           const mult = mults.get(`${keyOf(c.args[0])}>${keyOf(c.args[1])}`)!;
           return { status: 'success', result: { amountOut: (c.args[2] * mult) / 1_000_000n, protoFee: 0n, lpFee: 0n } };

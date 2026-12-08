@@ -209,7 +209,8 @@ describe('BTR discovery', () => {
   it('quotes the unhalted v14 markets and leaves every halted leg out of depth', async () => {
     const a = createBtrAdapter();
     await a.discover(ctxWith(LIVE_V14, 14));
-    expect([...a.quoteMarkets!()].sort()).toEqual(['ETH/AUSD', 'ETH/USDC', 'ETH/USDT0']);
+    // the three stables are unhalted too, so their crosses are quoted with ETH's legs
+    expect([...a.quoteMarkets!()].sort()).toEqual(['ETH/AUSD', 'ETH/USDC', 'ETH/USDT0', 'USDC/AUSD', 'USDC/USDT0', 'USDT0/AUSD']);
   });
 
   it('reads the v14 words as unlisted under the v12 layout', async () => {
