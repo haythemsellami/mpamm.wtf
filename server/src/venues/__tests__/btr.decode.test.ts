@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { decodeEventLog } from 'viem';
 import { describe, expect, it } from 'vitest';
 import { NATIVE_MON, TOKENS } from '@shared';
-import { BTR_POOL, BTR_RETIRED_POOL, BTR_ROUTER, btrMarkets, createBtrAdapter, decodeBtrSwap } from '../btr.js';
+import { BTR_POOL, BTR_RETIRED_POOL, BTR_ROUTER, btrMarkets, createBtrAdapter, decodeBtrSwap, swapOpenLayout } from '../btr.js';
 
 const FX = JSON.parse(readFileSync(new URL('./fixtures/btr-swapped.json', import.meta.url), 'utf8'));
 /** the adapter's own declared events, so a drift in its ABI fails here */
@@ -150,16 +150,23 @@ describe('BTR decode()', () => {
 describe('BTR discovery', () => {
   /** getAsset / getRiskFlags for every token discovery probes. `listed` keys
    *  answer with their registry decimals and the swap-enabled flag unless
-   *  overridden; every other token reads back zeroed, which is what the pool
-   *  returns for an asset it does not list (it does not revert). */
-  const ctxWith = (listed: Record<string, { decimals?: number; flags?: number }>): any => ({
+   *  overridden. An unlisted token reads back a zeroed getAsset, and its
+   *  getRiskFlags is what the live pool does: a REVERT (NotFound) on v14, and
+   *  0 on v12. */
+  const ctxWith = (listed: Record<string, { decimals?: number; flags?: number }>, storageVersion = 14): any => ({
     note: () => {},
     client: {
       getBlockNumber: async () => 122_651_468n,
       multicall: async ({ contracts }: any) => contracts.map((c: any) => {
+        if (c.functionName === 'storageVersion') return { status: 'success', result: BigInt(storageVersion) };
         const key = Object.keys(TOKENS).find((k) => TOKENS[k].address.toLowerCase() === String(c.args[0]).toLowerCase())!;
         const asset = listed[key];
-        if (c.functionName === 'getRiskFlags') return { status: 'success', result: asset ? asset.flags ?? 16 : 0 };
+        if (c.functionName === 'getRiskFlags') {
+          if (asset) return { status: 'success', result: asset.flags ?? 2 }; // default: v14 word of a swap-enabled, unhalted leg
+          return storageVersion >= 14
+            ? { status: 'failure', error: new Error('execution reverted: NotFound(0, 0x)') }
+            : { status: 'success', result: 0 };
+        }
         return { status: 'success', result: { decimals: asset ? asset.decimals ?? TOKENS[key].decimals : 0 } };
       }),
     },
@@ -185,6 +192,107 @@ describe('BTR discovery', () => {
 
   it('still fails loud when a LISTED asset disagrees with the registry on decimals', async () => {
     await expect(createBtrAdapter().discover(ctxWith({ USDC: {}, WMON: { decimals: 8 } }))).rejects.toThrow(/WMON decimals mismatch/);
+  });
+
+  // The raw v14 words of the live pool at block 128,886,293 (getRiskFlags).
+  const LIVE_V14 = {
+    USDC: { flags: 942 }, USDT0: { flags: 686 }, AUSD: { flags: 686 }, WETH: { flags: 142 },
+    WMON: { flags: 143 }, WBTC: { flags: 143 }, CBBTC: { flags: 143 }, XAUT0: { flags: 15 },
+  };
+
+  it('quotes the unhalted v14 markets and leaves every halted leg out of depth', async () => {
+    const a = createBtrAdapter();
+    await a.discover(ctxWith(LIVE_V14, 14));
+    expect([...a.quoteMarkets!()].sort()).toEqual(['ETH/AUSD', 'ETH/USDC', 'ETH/USDT0']);
+  });
+
+  it('reads the v14 words as unlisted under the v12 layout', async () => {
+    // the v12 reading of a v14 word is a different bit: no SWAP at 16, so no market
+    const a = createBtrAdapter();
+    await expect(a.discover(ctxWith(LIVE_V14, 12))).rejects.toThrow(/no registered markets/);
+  });
+
+  it('keeps the v12 layout for a pool still on v12', async () => {
+    const a = createBtrAdapter();
+    await a.discover(ctxWith({ USDC: { flags: 16 }, WMON: { flags: 16 } }, 12));
+    expect([...a.quoteMarkets!()]).toEqual(['MON/USDC']);
+  });
+
+  it('fails loud on a storageVersion with no known layout, instead of guessing bits', async () => {
+    await expect(createBtrAdapter().discover(ctxWith(LIVE_V14, 13))).rejects.toThrow(/storageVersion 13 has no known Asset.flags layout/);
+    await expect(createBtrAdapter().discover(ctxWith(LIVE_V14, 15))).rejects.toThrow(/storageVersion 15/);
+  });
+
+  it('fails loud when storageVersion() itself cannot be read', async () => {
+    const ctx: any = ctxWith(LIVE_V14, 14);
+    const multicall = ctx.client.multicall;
+    ctx.client.multicall = async (args: any) => {
+      const res = await multicall(args);
+      return res.map((r: any, i: number) => (args.contracts[i].functionName === 'storageVersion' ? { status: 'failure', error: new Error('revert') } : r));
+    };
+    await expect(createBtrAdapter().discover(ctx)).rejects.toThrow(/storageVersion\(\) read failed/);
+  });
+
+  it('skips an unlisted asset whose getRiskFlags reverts (live v14: USD1), keeping the listed markets', async () => {
+    // every unlisted token here (USD1 among them) reverts on getRiskFlags, as on the live pool
+    const a = createBtrAdapter();
+    await a.discover(ctxWith({ USDC: {}, WMON: {}, WETH: {} }, 14));
+    expect([...a.quoteMarkets!()].sort()).toEqual(['ETH/USDC', 'MON/ETH', 'MON/USDC']);
+  });
+
+  it('still fails loud when a LISTED asset flags read reverts', async () => {
+    const ctx: any = ctxWith(LIVE_V14, 14);
+    const multicall = ctx.client.multicall;
+    ctx.client.multicall = async (args: any) => (await multicall(args)).map((r: any, i: number) =>
+      (args.contracts[i].functionName === 'getRiskFlags' && r.status === 'success' && r.result === 942 ? { status: 'failure', error: new Error('revert') } : r));
+    await expect(createBtrAdapter().discover(ctx)).rejects.toThrow(/getRiskFlags\(USDC\) read failed/);
+  });
+
+  it('drops a leg halted after boot on the next discovery (replace, never merge)', async () => {
+    const a = createBtrAdapter();
+    await a.discover(ctxWith({ USDC: {}, WMON: { flags: 2 }, WETH: {} }, 14));
+    expect([...a.quoteMarkets!()].sort()).toEqual(['ETH/USDC', 'MON/ETH', 'MON/USDC']);
+    await a.discover(ctxWith({ USDC: {}, WMON: { flags: 143 }, WETH: {} }, 14));
+    expect([...a.quoteMarkets!()]).toEqual(['ETH/USDC']);
+  });
+
+  it('re-enters a leg unhalted after boot, and empties the quote set when every leg is halted', async () => {
+    const a = createBtrAdapter();
+    await a.discover(ctxWith({ USDC: {}, WMON: { flags: 143 }, WETH: {} }, 14));
+    expect([...a.quoteMarkets!()]).toEqual(['ETH/USDC']);
+    await a.discover(ctxWith({ USDC: {}, WMON: { flags: 2 }, WETH: {} }, 14));
+    expect([...a.quoteMarkets!()].sort()).toEqual(['ETH/USDC', 'MON/ETH', 'MON/USDC']);
+    await expect(a.discover(ctxWith({ USDC: { flags: 143 }, WMON: { flags: 143 }, WETH: { flags: 143 } }, 14))).rejects.toThrow(/no registered markets/);
+    expect(a.quoteMarkets!()).toEqual([]);
+  });
+
+  it('reports zero markets as a failed discovery, never a silent empty venue', async () => {
+    // every leg unswapped (SWAP bit clear) -> no market; the throw is what the core and the depth worker report
+    await expect(createBtrAdapter().discover(ctxWith({ USDC: { flags: 0 }, WMON: { flags: 0 }, WETH: { flags: 0 } }))).rejects.toThrow(/no registered markets \(storageVersion 14, 0 swap-enabled/);
+  });
+});
+
+describe('BTR Asset.flags layouts', () => {
+  it('v14: SWAP is bit 1 and HALT is bit 0, on the live words', () => {
+    const open = swapOpenLayout(14);
+    expect(open(942)).toBe(true);  // USDC
+    expect(open(686)).toBe(true);  // USDT0, AUSD
+    expect(open(142)).toBe(true);  // WETH
+    expect(open(143)).toBe(false); // WMON, WBTC, cbBTC: halted
+    expect(open(15)).toBe(false);  // XAUT0: halted
+    expect(open(32)).toBe(false);  // no SWAP bit
+    expect(open(0)).toBe(false);
+  });
+
+  it('v12: SWAP is bit 4 (value 16), as before v14', () => {
+    const open = swapOpenLayout(12);
+    expect(open(16)).toBe(true);
+    expect(open(32)).toBe(false);
+    expect(open(942)).toBe(false);
+  });
+
+  it('throws on every version it has not read, including the 13 numbering', () => {
+    for (const v of [0, 4, 13, 15, 16]) expect(() => swapOpenLayout(v)).toThrow(/no known Asset.flags layout/);
   });
 });
 
