@@ -83,8 +83,8 @@ const axisOf = (arr: Bucket[], gran: string): { label: string; left: string }[] 
   return idx.map((i) => ({ label: bucketLabel(arr[i], gran), left: (i / (n - 1) * 100).toFixed(1) + '%' }));
 };
 
-/** Legend for the LP PnL (NAV) column: shown under VENUE_BREAKDOWN and on the header tooltip. */
-const LP_PNL_NOTE = 'NAV change of BTR LP shares (lpTotalSupply × liquidityIndexWad), USD at fill-time prices; includes token price moves. Pre-v14 breakdown: fees/yield/writedown. v14: NAV only, no breakdown (pool v14 emits no index events).';
+/** Legend for the LP PnL column: the header tooltip and the footnote under VENUE_BREAKDOWN show exactly this text. */
+export const LP_PNL_NOTE = 'LP PnL (NAV): per BTR leg, lpTotalSupply × change in liquidityIndexWad per share, over each interval, in USD at that interval\'s price (UTC hour start; block time for a pre-v14 event or a v14 Swap14 block). Deposits and withdrawals do not move it. Breakdown: fees = swap LP fee and FEE credits, yield = YIELD, writedown = WRITEDOWN, other = DONATE and EXIT_KEEP. Shown for pre-v14 days with IndexUpdated events; every other day is NAV only.';
 
 /** BTR LP PnL (NAV) over a window: the sum of BTR's daily NAV changes that are
  *  priced. null when no day in the window is priced, and always null for any
@@ -104,6 +104,28 @@ export function lpPnlWindowUsd(venueId: string, days: readonly DailyVolume[]): n
 export function fmtLpPnl(usd: number | null): string {
   if (usd == null) return '—';
   return (usd < 0 ? '−' : '') + fmtVolUsd(Math.abs(usd));
+}
+
+/** BTR LP breakdown over a window: the sum over its days that have one. null when none does. */
+export function lpBreakdownWindow(days: readonly DailyVolume[]): { days: number; feesUsd: number; yieldUsd: number; writedownUsd: number; otherUsd: number } | null {
+  let out: { days: number; feesUsd: number; yieldUsd: number; writedownUsd: number; otherUsd: number } | null = null;
+  for (const x of days) {
+    const b = x.lpPnlBreakdownUsd?.btr;
+    if (!b) continue;
+    out = out ?? { days: 0, feesUsd: 0, yieldUsd: 0, writedownUsd: 0, otherUsd: 0 };
+    out.days++;
+    out.feesUsd += b.feesUsd;
+    out.yieldUsd += b.yieldUsd;
+    out.writedownUsd += b.writedownUsd;
+    out.otherUsd += b.otherUsd;
+  }
+  return out;
+}
+
+/** The breakdown line under the LP PnL footnote, or null when no day in the window has one. */
+export function fmtLpBreakdown(b: ReturnType<typeof lpBreakdownWindow>): string | null {
+  if (!b) return null;
+  return `Breakdown, ${b.days} pre-v14 ${b.days === 1 ? 'day' : 'days'} with IndexUpdated: fees ${fmtLpPnl(b.feesUsd)} · yield ${fmtLpPnl(b.yieldUsd)} · writedown ${fmtLpPnl(b.writedownUsd)} · other ${fmtLpPnl(b.otherUsd)}`;
 }
 
 export function VolumeTab() {
@@ -297,7 +319,7 @@ export function VolumeTab() {
         msTopName: '—', msTopPct: '0.0%', msTopColor: msLabelColor(C.faint2),
         msBotName: '—', msBotPct: '0.0%', msBotColor: msLabelColor(C.faint2),
         brk: [] as { name: string; color: string; vol: string; share: string; shareW: string; swaps: string; peakV: string; peakDay: string; first: string; lpPnl: string }[],
-        brkTotalVol: f(0), brkTotalSwaps: '0', brkTotalLp: '—',
+        brkTotalVol: f(0), brkTotalSwaps: '0', brkTotalLp: '—', brkLpBreakdown: null as string | null,
         volScopeNote: scopeNote,
         ndCum: 0, ndMs: 0,
         dailyTip: null as null | { left: string; date: string; total: string; rows: { name: string; color: string; val: string }[] },
@@ -622,6 +644,7 @@ export function VolumeTab() {
       msBotPct: (series[0].val(mLast) / lt * 100).toFixed(1) + '%',
       msBotColor: msLabelColor(series[0].color),
       brk, brkTotalVol: f(kTot), brkTotalSwaps: brkSwapTotal.toLocaleString(), brkTotalLp: fmtLpPnl(lpPnlWindowUsd('btr', kDays)),
+      brkLpBreakdown: fmtLpBreakdown(lpBreakdownWindow(kDays)),
       volScopeNote: scopeNote,
       ndCum: ncd, ndMs: nmd,
       dailyTip, cumTip, msTip,
@@ -1028,6 +1051,7 @@ export function VolumeTab() {
             <div style={{ textAlign: 'right', color: C.dim }}>{vm.brkTotalLp}</div>
           </div>
           <div style={{ fontSize: 10, color: C.faint2, padding: '8px 6px 0' }}>{LP_PNL_NOTE}</div>
+          {vm.brkLpBreakdown && <div style={{ fontSize: 10, color: C.faint2, padding: '4px 6px 0' }}>{vm.brkLpBreakdown}</div>}
           </div>
         </div>
       </div>
