@@ -411,7 +411,7 @@ export function stableLegBooks(key: string): { cex: CexId; symbol: string }[] | 
 export function isIndicativeRef(pair: Pair): boolean {
   return isStableCross(pair) && [pair.base, pair.quote].some((k) => TOKENS[k]?.thinUsdCross === true);
 }
-/** "Kraken AUSD/USD ÷ USDT/USD over Binance USDCUSDT": where a stable cross's mid comes from. */
+/** "Binance USDCUSDT over Kraken AUSD/USD ÷ USDT/USD" (USDC/AUSD): where a stable cross's mid comes from. */
 export function stableCrossRefLabel(pair: Pair): string {
   const leg = (key: string): string => {
     const books = stableLegBooks(key);
