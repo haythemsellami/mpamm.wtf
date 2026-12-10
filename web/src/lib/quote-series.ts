@@ -104,16 +104,6 @@ export function continuousQuoteRuns(
   return runs;
 }
 
-/** The last point before `fromTs`: the level still held at the left edge. */
-export function heldAtEdge(points: readonly QuotePoint[], fromTs: number): QuotePoint | undefined {
-  let held: QuotePoint | undefined;
-  for (const point of points) {
-    if (point.ts < fromTs) held = point;
-    else break;
-  }
-  return held;
-}
-
 /** Where the newest level stops being drawn: held to the window edge `endTs`
  *  (a quote holds until replaced), but no longer than the stale-badge threshold
  *  past its own sample, so a stalled stream shows a gap instead of live-looking

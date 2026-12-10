@@ -1,20 +1,101 @@
 import { recordCanvasDraw } from '../lib/frame-timing';
 import { useEffect, useMemo, useRef } from 'react';
-import { QUOTE_CHART_WINDOW_MS, type VenueMeta } from '@shared';
+import { QUOTE_CHART_WINDOW_MS, type QuoteRow, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
 import { hexA, venueColor, CH } from '../theme';
-import { continuousQuoteRuns, heldAtEdge, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, type QuotePoint } from '../lib/quote-series';
+import { continuousQuoteRuns, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
 import { QuoteClock, easeSpan, type Span } from '../lib/quote-viewport';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
+/** Animation repaint cap: 15–20 fps depending on where vsync lands. The trace
+ *  moves about 15 px/s, so that is about a pixel per paint; a narrow chart,
+ *  where a shift stays under MIN_SHIFT_PX longer, paints less often still. */
+const FRAME_MS = 50;
+const MIN_SHIFT_PX = 0.5;
+const SOLID: number[] = [], DASHED = [3, 3];
 
-/** A run ending at the venue's newest sample holds that level toward the right
- *  edge (`holdEnd`: a quote holds until replaced, or until it goes stale).
- *  Earlier runs end where their level was replaced or lost, so they stop there. */
-function holdToEdge(run: QuotePoint[], points: readonly QuotePoint[], endTs: number): QuotePoint[] {
-  const last = run[run.length - 1];
-  if (!last || last !== points[points.length - 1]) return run;
-  return [...run, { ...last, ts: holdEnd(last.ts, endTs) }];
+/** `live`: the run ends at the venue's newest sample, so its level holds (`holdEnd`). */
+interface Run { points: QuotePoint[]; live: boolean }
+interface VenueRuns { venue: VenueMeta; ask: Run[]; bid: Run[]; both: Run[] }
+interface EdgeLabel { venue: VenueMeta; side: 'bid' | 'ask'; above: boolean; bps: number }
+/** Everything that changes only with the data, built once per data frame. A
+ *  repaint between frames only moves x. */
+interface Scene {
+  key: string;
+  strokes: VenueRuns[];
+  /** ribbon draw order: widest spread first; pinned venues have no ribbon */
+  fills: VenueRuns[];
+  limit: number | null;
+  range: Span;
+  labels: EdgeLabel[];
+}
+
+function buildScene(
+  active: readonly VenueMeta[],
+  series: Record<string, QuoteSeries>,
+  rows: readonly QuoteRow[],
+  pair: string,
+  size: number,
+  startTs: number,
+): Scene | null {
+  const runsOf = (points: readonly QuotePoint[], side: 'bid' | 'ask' | 'both'): Run[] =>
+    continuousQuoteRuns(points, side, startTs).map((run) => ({ points: run, live: run.at(-1) === points.at(-1) }));
+  const drawn = active.flatMap((venue) => {
+    const s = series[venue.id];
+    return s ? [{ venue, points: s.points, ask: runsOf(s.points, 'ask'), bid: runsOf(s.points, 'bid') }] : [];
+  });
+  // off-scale sides (lib/quote-series: OFF_SCALE_FACTOR) stay out of the
+  // domain; they are drawn pinned to the edge and labelled.
+  const limit = offScaleLimitBps(drawn.map((v) => ({ points: v.points, reference: v.venue.role === 'reference' })), startTs);
+  const offScale = (px: number, mid: number | null) => limit !== null && (quoteDistanceBps(px, mid) ?? 0) > limit;
+  // The range comes from the drawn runs, so a pre-window level is counted only
+  // when it is the anchor its run is actually drawn from.
+  const pinned = new Set<string>();
+  let mn = Infinity, mx = -Infinity;
+  for (const v of drawn) {
+    for (const side of ['ask', 'bid'] as const) {
+      for (const run of v[side]) {
+        for (const p of run.points) {
+          const px = p[side]!;
+          if (offScale(px, p.mid)) { pinned.add(v.venue.id); continue; }
+          if (px < mn) mn = px;
+          if (px > mx) mx = px;
+        }
+      }
+    }
+  }
+  if (!isFinite(mn)) return null;
+  // one retained price (every in-scale side on the mid, the rest pinned)
+  // still needs a span — returning here would blank the pinned lines too
+  if (mn === mx) { const half = Math.abs(mn) * 1e-4 || 1e-9; mn -= half; mx += half; }
+  const pad = (mx - mn) * 0.12;
+
+  const spreadOf = (v: VenueMeta) => {
+    const r = rows.find((x) => x.venueId === v.id && x.market === pair && x.sizeUsd === size);
+    return r ? Math.abs(r.spreadBps) : Infinity; // no live quote → treat as widest (underneath)
+  };
+  const strokes = drawn.map(({ venue, points, ask, bid }) => ({
+    venue, ask, bid,
+    // a pinned venue's ribbon would be clamped into a band covering half the plot
+    both: pinned.has(venue.id) ? [] : runsOf(points, 'both'),
+  }));
+  const fills = strokes.filter((v) => v.both.length)
+    .map((v) => ({ v, spread: spreadOf(v.venue) }))
+    .sort((a, b) => b.spread - a.spread)
+    .map(({ v }) => v);
+
+  // one label per side whose CURRENT quote is off the plot
+  const labels: EdgeLabel[] = [];
+  for (const { venue, points } of drawn) {
+    const last = points.at(-1);
+    if (!last || last.ts < startTs || last.mid === null) continue;
+    for (const side of ['ask', 'bid'] as const) {
+      const px = last[side];
+      if (px === null || !offScale(px, last.mid)) continue;
+      labels.push({ venue, side, above: px > last.mid, bps: (px / last.mid - 1) * 1e4 });
+    }
+  }
+  return { key: `${pair}|${size}`, strokes, fills, limit, range: { mn: mn - pad, mx: mx + pad }, labels };
 }
 
 /**
@@ -25,27 +106,30 @@ function holdToEdge(run: QuotePoint[], points: readonly QuotePoint[], endTs: num
  * tighter venues stay legible, then all strokes on top. Port of the design's
  * draw() (data-quote).
  *
- * Motion (pamm.wtf technique, step geometry kept): the canvas repaints on every
- * animation frame. The time window is anchored to wall time through a
- * `QuoteClock` offset, so the traces glide left continuously instead of stepping
- * once per data frame; the value axis eases inward and grows outward at once
- * (`easeSpan`). Canvas size and devicePixelRatio are re-read each frame, so
- * resize and monitor moves need no listeners. Browsers pause rAF in hidden tabs.
+ * Motion (pamm.wtf technique, step geometry kept): the time window is anchored
+ * to wall time through a `QuoteClock` offset, so the traces glide left between
+ * data frames instead of stepping once per frame; the value axis eases inward
+ * and grows outward at once (`easeSpan`). Runs, range, pinning and draw order
+ * are rebuilt per data frame (`buildScene`); the animation loop only re-projects
+ * x, at most every FRAME_MS. It pauses while the canvas is off-screen and is
+ * off under `prefers-reduced-motion`, where the chart repaints on data frames.
+ * Canvas size and devicePixelRatio are re-read each paint, so resize and
+ * monitor moves need no listeners.
  *
  * The canvas ref self-heals via the `data-quote` marker if it's missing or detached.
  */
 export function QuoteCanvas() {
   const d = useDashboard();
   const ref = useRef<HTMLCanvasElement | null>(null);
-  const paintRef = useRef<() => void>(() => {});
+  const paintRef = useRef<(fresh: boolean) => void>(() => {});
   const clock = useMemo(() => new QuoteClock(), []);
+  const sceneRef = useRef<Scene | null>(null);
   const spanRef = useRef<{ key: string; span: Span; at: number } | null>(null);
+  // `dirty`: a paint is owed for new data; `plotW`: the last paint's plot width
+  const motion = useRef({ animating: false, visible: true, dirty: false, plotW: 0 });
 
-  // rebuilt every render so it closes over the latest series / selection
-  paintRef.current = () => {
-    // observed before any early return, so the clock offset tracks every frame
+  const draw = () => {
     const now = Date.now();
-    if (d.quotes) clock.observe(quoteFrameTime(d.quotes), now);
     // self-heal a missing/detached ref (racy mount, or a stale node after a
     // tab-away-and-back) by re-acquiring the marked canvas.
     let cv = ref.current;
@@ -61,59 +145,26 @@ export function QuoteCanvas() {
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    const scene = sceneRef.current;
+    if (!scene) return;
 
     const padR = 10, padT = 12, padB = 22;
     const ch = CH[d.theme]; // theme-aware canvas chrome colors (can't use var())
-    // propAMM venues + the selected pair's CEX reference (Bybit for MON, Binance for
-    // BTC/ETH), filtered by the user's toggles. Everything comes from the registry.
-    const cexRef = d.referenceFor(d.pair);
-    const chips: VenueMeta[] = [...d.displayVenues, ...d.baselines, ...(cexRef ? [cexRef] : [])];
-    const active = chips.filter((v) => d.venueToggles[v.id]);
-    if (!active.length) return;
 
     // Keep the window attached to wall time (on the frame timeline, see QuoteClock).
     // If the stream stalls, the last observed quote visibly ages leftward instead
     // of remaining pinned at NOW.
     const endTs = clock.endAt(now);
     const startTs = endTs - QUOTE_WINDOW_MS;
-
-    // off-scale sides (lib/quote-series: OFF_SCALE_FACTOR) stay out of the
-    // domain; they are drawn pinned to the edge and labelled below.
-    const limit = offScaleLimitBps(active.flatMap((v) => {
-      const s = d.series[v.id];
-      return s ? [{ points: s.points, reference: v.role === 'reference' }] : [];
-    }), startTs);
+    const { limit } = scene;
     const offScale = (px: number, mid: number | null) => limit !== null && (quoteDistanceBps(px, mid) ?? 0) > limit;
-    const pinned = new Set<string>();
-    let mn = Infinity, mx = -Infinity;
-    const scan = (venueId: string, p: QuotePoint) => {
-      for (const px of [p.bid, p.ask]) {
-        if (px === null) continue;
-        if (offScale(px, p.mid)) { pinned.add(venueId); continue; }
-        if (px < mn) mn = px;
-        if (px > mx) mx = px;
-      }
-    };
-    for (const v of active) {
-      const s = d.series[v.id];
-      if (!s) continue;
-      // the level held across the left edge is drawn there, so it sets the range too
-      const held = heldAtEdge(s.points, startTs);
-      if (held) scan(v.id, held);
-      for (const p of s.points) if (p.ts >= startTs) scan(v.id, p);
-    }
-    if (!isFinite(mn)) return;
-    // one retained price (every in-scale side on the mid, the rest pinned)
-    // still needs a span — returning here would blank the pinned lines too
-    if (mn === mx) { const half = Math.abs(mn) * 1e-4 || 1e-9; mn -= half; mx += half; }
-    const pad = (mx - mn) * 0.12; mn -= pad; mx += pad;
+
     // value axis eases toward this window's range; growth snaps, shrink eases.
     // Reset on pair/size change so the axis never glides between two markets.
-    const key = `${d.pair}|${d.size}`;
-    const prev = spanRef.current?.key === key ? spanRef.current : null;
-    const eased = easeSpan(prev?.span ?? null, { mn, mx }, prev ? now - prev.at : 0);
-    spanRef.current = { key, span: eased, at: now };
-    mn = eased.mn; mx = eased.mx;
+    const prev = spanRef.current?.key === scene.key ? spanRef.current : null;
+    const eased = easeSpan(prev?.span ?? null, scene.range, prev ? now - prev.at : 0);
+    spanRef.current = { key: scene.key, span: eased, at: now };
+    const { mn, mx } = eased;
 
     ctx.font = '9px "JetBrains Mono", monospace';
     // Tick precision comes from the STEP BETWEEN GRIDLINES, never the absolute
@@ -130,7 +181,10 @@ export function QuoteCanvas() {
     // for exactly the width its own labels take.
     const padL = Math.max(58, Math.ceil(Math.max(...labels.map((l) => ctx.measureText(l).width))) + 12);
 
-    const X = (ts: number) => padL + Math.max(0, Math.min(1, (ts - startTs) / QUOTE_WINDOW_MS)) * (w - padL - padR);
+    const plotW = w - padL - padR;
+    motion.current.plotW = plotW;
+    // unclamped: pre-window anchors start left of the plot and the clip cuts them at the edge
+    const X = (ts: number) => padL + (ts - startTs) / QUOTE_WINDOW_MS * plotW;
     const Y = (p: number) => padT + (1 - Math.max(0, Math.min(1, (p - mn) / (mx - mn)))) * (h - padT - padB);
     // An off-scale side is pinned to the edge on ITS side of ITS frame's mid —
     // never projected: detection is per-frame bps, the domain is window-wide
@@ -159,72 +213,68 @@ export function QuoteCanvas() {
       ctx.fillStyle = ch.label2; ctx.fillText('-' + secAgo + 's', x, h - 7);
     }
 
-    const stepPath = (run: readonly QuotePoint[], side: 'bid' | 'ask') => {
-      ctx.beginPath();
-      run.forEach((point, i) => {
-        const x = X(point.ts), y = pointY(point, side);
-        if (!i) ctx.moveTo(x, y);
-        else { ctx.lineTo(x, pointY(run[i - 1], side)); ctx.lineTo(x, y); } // hold, then step
-      });
+    // `end`: where the run's last level stops (`holdEnd` for a live run)
+    const endOf = (run: Run) => {
+      const last = run.points[run.points.length - 1].ts;
+      return run.live ? holdEnd(last, endTs) : last;
     };
-    const strokeRun = (run: readonly QuotePoint[], side: 'bid' | 'ask') => {
-      if (run.length > 1) stepPath(run, side);
-      else {
-        ctx.beginPath();
-        ctx.arc(X(run[0].ts), pointY(run[0], side), 1.35, 0, Math.PI * 2);
+    const strokeRun = (run: Run, side: 'bid' | 'ask') => {
+      const p = run.points, end = endOf(run);
+      ctx.beginPath();
+      if (p.length > 1 || end > p[0].ts) {
+        ctx.moveTo(X(p[0].ts), pointY(p[0], side));
+        for (let i = 1; i < p.length; i++) {
+          const x = X(p[i].ts);
+          ctx.lineTo(x, pointY(p[i - 1], side)); ctx.lineTo(x, pointY(p[i], side)); // hold, then step
+        }
+        ctx.lineTo(X(end), pointY(p[p.length - 1], side));
+      } else {
+        ctx.arc(X(p[0].ts), pointY(p[0], side), 1.35, 0, Math.PI * 2);
       }
       ctx.stroke();
     };
 
-    // FILLS first — widest-spread band underneath so tighter venues stay legible.
-    const spreadOf = (v: VenueMeta) => {
-      const r = d.quotes?.rows.find((x) => x.venueId === v.id && x.market === d.pair && x.sizeUsd === d.size);
-      return r ? Math.abs(r.spreadBps) : Infinity; // no live quote → treat as widest (underneath)
-    };
-    const byW = [...active].sort((a, b) => spreadOf(b) - spreadOf(a));
     // clipped to the plot rect: the held level and any pinned side stay inside the frame
     ctx.save();
-    ctx.beginPath(); ctx.rect(padL, padT, w - padL - padR, h - padT - padB); ctx.clip();
-    for (const v of byW) {
-      const s = d.series[v.id];
-      // a pinned venue's ribbon would be clamped into a band covering half the plot
-      if (!s || pinned.has(v.id)) continue;
-      for (const raw of continuousQuoteRuns(s.points, 'both', startTs)) {
-        const run = holdToEdge(raw, s.points, endTs);
-        if (run.length < 2) continue; // need both sides for a ribbon (one-sided venues skip)
+    ctx.beginPath(); ctx.rect(padL, padT, plotW, h - padT - padB); ctx.clip();
+    // FILLS first — widest-spread band underneath so tighter venues stay legible.
+    for (const { venue, both } of scene.fills) {
+      // baseline (standard-DEX) venues render as a HEAVIER cost-envelope band —
+      // the design's ribbonB — so the propAMM lines visibly sit inside it.
+      ctx.fillStyle = hexA(venueColor(venue, d.theme), venue.role === 'baseline' ? ch.ribbonB : ch.ribbon);
+      for (const run of both) {
+        const p = run.points, last = p.length - 1, end = endOf(run);
+        if (!last && end === p[0].ts) continue; // a lone sample has no width to fill
         ctx.beginPath();
-        ctx.moveTo(X(run[0].ts), Y(run[0].ask!));
-        for (let i = 1; i < run.length; i++) {
-          ctx.lineTo(X(run[i].ts), Y(run[i - 1].ask!));
-          ctx.lineTo(X(run[i].ts), Y(run[i].ask!));
+        ctx.moveTo(X(p[0].ts), Y(p[0].ask!));
+        for (let i = 1; i <= last; i++) {
+          ctx.lineTo(X(p[i].ts), Y(p[i - 1].ask!));
+          ctx.lineTo(X(p[i].ts), Y(p[i].ask!));
         }
-        const last = run.length - 1;
-        ctx.lineTo(X(run[last].ts), Y(run[last].bid!));
+        ctx.lineTo(X(end), Y(p[last].ask!));
+        ctx.lineTo(X(end), Y(p[last].bid!));
         for (let i = last; i > 0; i--) {
-          ctx.lineTo(X(run[i - 1].ts), Y(run[i].bid!));
-          ctx.lineTo(X(run[i - 1].ts), Y(run[i - 1].bid!));
+          ctx.lineTo(X(p[i].ts), Y(p[i].bid!));
+          ctx.lineTo(X(p[i].ts), Y(p[i - 1].bid!));
         }
+        ctx.lineTo(X(p[0].ts), Y(p[0].bid!));
         ctx.closePath();
-        // baseline (standard-DEX) venues render as a HEAVIER cost-envelope band —
-        // the design's ribbonB — so the propAMM lines visibly sit inside it.
-        ctx.fillStyle = hexA(venueColor(v, d.theme), v.role === 'baseline' ? ch.ribbonB : ch.ribbon); ctx.fill();
+        ctx.fill();
       }
     }
 
     // STROKES on top — solid stepped ask, dashed stepped bid (each side drawn
     // independently so a one-sided venue still shows its real line).
-    for (const v of active) {
-      const s = d.series[v.id];
-      if (!s) continue;
-      const bench = v.role === 'baseline'; // heavier strokes frame the band (design)
-      ctx.strokeStyle = venueColor(v, d.theme);
+    for (const { venue, ask, bid } of scene.strokes) {
+      const bench = venue.role === 'baseline'; // heavier strokes frame the band (design)
+      ctx.strokeStyle = venueColor(venue, d.theme);
       ctx.lineWidth = bench ? 1.9 : 1.5;
-      ctx.setLineDash([]);
-      for (const run of continuousQuoteRuns(s.points, 'ask', startTs)) strokeRun(holdToEdge(run, s.points, endTs), 'ask');
+      ctx.setLineDash(SOLID);
+      for (const run of ask) strokeRun(run, 'ask');
       ctx.lineWidth = bench ? 1.4 : 1.1;
-      ctx.setLineDash([3, 3]);
-      for (const run of continuousQuoteRuns(s.points, 'bid', startTs)) strokeRun(holdToEdge(run, s.points, endTs), 'bid');
-      ctx.setLineDash([]);
+      ctx.setLineDash(DASHED);
+      for (const run of bid) strokeRun(run, 'bid');
+      ctx.setLineDash(SOLID);
     }
     ctx.restore();
 
@@ -232,36 +282,73 @@ export function QuoteCanvas() {
     // the edge it is pinned to, so the value is never silently clipped away.
     const edgeLabels = { top: 0, bottom: 0 };
     ctx.textAlign = 'right';
-    for (const v of active) {
-      const last = d.series[v.id]?.points.at(-1);
-      if (!last || last.ts < startTs || last.mid === null) continue;
-      for (const side of ['ask', 'bid'] as const) {
-        const px = last[side];
-        if (px === null || !offScale(px, last.mid)) continue;
-        const above = px > last.mid;
-        const slot = above ? edgeLabels.top++ : edgeLabels.bottom++;
-        const bps = (px / last.mid - 1) * 1e4;
-        ctx.fillStyle = venueColor(v, d.theme);
-        ctx.fillText(`${above ? '▲' : '▼'} ${v.name} ${side} ${bps > 0 ? '+' : '−'}${Math.abs(bps).toFixed(0)}bps`,
-          w - padR - 4, above ? padT + 10 + slot * 11 : h - padB - 4 - slot * 11);
-      }
+    for (const { venue, side, above, bps } of scene.labels) {
+      const slot = above ? edgeLabels.top++ : edgeLabels.bottom++;
+      ctx.fillStyle = venueColor(venue, d.theme);
+      ctx.fillText(`${above ? '▲' : '▼'} ${venue.name} ${side} ${bps > 0 ? '+' : '−'}${Math.abs(bps).toFixed(0)}bps`,
+        w - padR - 4, above ? padT + 10 + slot * 11 : h - padB - 4 - slot * 11);
     }
   };
+  // rebuilt every render so it closes over the latest theme / quotes
+  paintRef.current = (fresh) => {
+    draw();
+    if (fresh) recordCanvasDraw(d.quotes);
+  };
 
-  // repaint on the data cadence + on venue/pair/size/theme changes (survives remount)
-  useEffect(() => { paintRef.current(); recordCanvasDraw(d.quotes); }, [d.frame, d.venueToggles, d.venues, d.pair, d.size, d.series, d.theme]);
-
-  // per-frame repaint: the window is a function of wall time, so the traces move
-  // every frame. Next frame is requested before painting so a throw cannot stop the loop.
+  // Animation loop: runs while the canvas is on screen and motion is allowed.
+  // Next frame is requested before painting so a throw cannot stop the loop.
   useEffect(() => {
-    let raf = 0;
-    const loop = () => {
-      raf = requestAnimationFrame(loop);
-      paintRef.current();
+    const m = motion.current;
+    const reduce = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    let raf = 0, paintedAt = -Infinity;
+    const tick = (t: number) => {
+      raf = requestAnimationFrame(tick);
+      const gap = Math.max(FRAME_MS, MIN_SHIFT_PX * QUOTE_WINDOW_MS / (m.plotW || 1));
+      if (!m.dirty && t - paintedAt < gap) return;
+      paintedAt = t;
+      const fresh = m.dirty;
+      m.dirty = false;
+      paintRef.current(fresh);
     };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    const sync = () => {
+      m.animating = m.visible && !reduce?.matches;
+      if (m.animating && !raf) { paintedAt = -Infinity; raf = requestAnimationFrame(tick); }
+      if (!m.animating && raf) { cancelAnimationFrame(raf); raf = 0; }
+      // static mode: a paint owed while off-screen lands on return
+      if (!m.animating && m.visible && m.dirty) { m.dirty = false; paintRef.current(true); }
+    };
+    const io = typeof IntersectionObserver === 'function' && ref.current
+      ? new IntersectionObserver((entries) => {
+        const e = entries[entries.length - 1];
+        if (e) { m.visible = e.isIntersecting; sync(); }
+      })
+      : null;
+    if (io && ref.current) io.observe(ref.current);
+    reduce?.addEventListener('change', sync);
+    sync();
+    return () => {
+      cancelAnimationFrame(raf); raf = 0; m.animating = false;
+      io?.disconnect();
+      reduce?.removeEventListener('change', sync);
+    };
   }, []);
+
+  // Data frames (and venue/pair/size changes) rebuild the scene; theme changes
+  // only repaint. The loop paints it on its next frame; without the loop it
+  // paints here, unless off-screen.
+  useEffect(() => {
+    const now = Date.now();
+    if (d.quotes) clock.observe(quoteFrameTime(d.quotes), now);
+    const cexRef = d.referenceFor(d.pair);
+    const chips: VenueMeta[] = [...d.displayVenues, ...d.baselines, ...(cexRef ? [cexRef] : [])];
+    const active = chips.filter((v) => d.venueToggles[v.id]);
+    sceneRef.current = buildScene(active, d.series, d.quotes?.rows ?? [], d.pair, d.size, clock.endAt(now) - QUOTE_WINDOW_MS);
+  }, [d.frame, d.quotes, d.venueToggles, d.venues, d.pair, d.size, d.series]);
+  useEffect(() => {
+    const m = motion.current;
+    m.dirty = true;
+    if (!m.animating && m.visible) { m.dirty = false; paintRef.current(true); }
+  }, [d.frame, d.quotes, d.venueToggles, d.venues, d.pair, d.size, d.series, d.theme]);
 
   return <canvas ref={ref} data-quote="1" style={{ display: 'block', width: '100%', height: 360 }} />;
 }

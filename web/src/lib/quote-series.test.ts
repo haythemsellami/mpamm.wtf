@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { QuoteSnapshot } from '@shared';
-import { appendQuoteSnapshot, continuousQuoteRuns, heldAtEdge, holdEnd, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
+import { appendQuoteSnapshot, continuousQuoteRuns, holdEnd, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
 
 function snapshot(block: number, ts: number, venues: string[]): QuoteSnapshot {
   return {
@@ -96,12 +96,6 @@ describe('window edge', () => {
   it('drops the newest run too when all of it lies before the window', () => {
     expect(continuousQuoteRuns([at(10, 1_000)], 'both', 1_200)).toEqual([]);
     expect(continuousQuoteRuns([at(9, 900), at(10, 1_000)], 'ask', 1_200)).toEqual([]);
-  });
-
-  it('finds the level held at the left edge', () => {
-    const points = [at(10, 1_000), at(11, 1_100), at(12, 1_500)];
-    expect(heldAtEdge(points, 1_200)?.block).toBe(11);
-    expect(heldAtEdge([at(12, 1_500)], 1_200)).toBeUndefined();
   });
 
   it('holds the newest level to the edge, but no longer than the stale threshold', () => {
