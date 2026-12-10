@@ -23,6 +23,13 @@
 //! exception: a book first Taken after boot whose key or pairing nothing
 //! seen settles.
 //!
+//! LP PnL (`lp_pnl_usd`, crate::lp): the vault's shares are ERC-6909 ids
+//! (id = the pool key) and a share holds `getLiquidity(key)` pro rata, per
+//! side three words summed (read as reserve, claimable fills and open
+//! orders; unverified, no verified source). Pools are VAULT_POOLS: `open()`
+//! is permissionless, so a new pool is left out until listed there. Side B
+//! of MON/USDC is native MON, valued as WMON.
+//!
 //! Quotes: BookViewer.getExpectedOutput on each vault book, limit at the
 //! book's lowest price, every leg one eth_call in one batch pinned to the
 //! block. A leg's sweep measured at most ~610k gas (the MON/USDC stable book
@@ -40,13 +47,13 @@ use std::{
     sync::Arc,
 };
 
-use alloy_primitives::{address, Address, U256};
+use alloy_primitives::{address, Address, B256, U256};
 use alloy_sol_types::{sol, SolEvent};
 use async_trait::async_trait;
 use mpamm_chain::{parse_b32, parse_quantity, quantity, Rpc};
 use mpamm_core::{
-    ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, HistoryRevision, Pricer, QuoteCx, RevisionSource,
-    Venue, VenueError,
+    ChainCx, DayCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, HistoryRevision, Pricer, QuoteCx,
+    RevisionSource, Venue, VenueError,
 };
 use mpamm_registry::{parse_address, Pair, Registry};
 use mpamm_ring::{hex, Addr, TopicFilter, WatchSet, B32};
@@ -57,6 +64,7 @@ use serde_json::json;
 use crate::{
     chain::{call_many, At},
     logs,
+    lp::all,
     quote_health::{self, OutageLatch},
     util::{addr_hex, b32_hex, from_units, short_hex, to_addr, to_units},
 };
@@ -102,6 +110,8 @@ sol! {
     interface LiquidityVault {
         event Open(bytes32 indexed key, uint192 indexed bookIdA, uint192 indexed bookIdB, bytes32 salt, address strategy);
         function bookPair(uint192 bookId) view returns (uint192);
+        function totalSupply(uint256 id) view returns (uint256);
+        function getLiquidity(bytes32 key) view returns (uint256[3] a, uint256[3] b);
     }
 
     interface RouterGateway {
@@ -152,6 +162,13 @@ pub const CLOBER_VAULT_ADOPTIONS: [(&str, Pos, [&str; 2]); 2] = [
             "3875727077379471850923186002296331935053867847116966170720",
         ],
     ),
+];
+
+/// The vault's pools (its two LiquidityVault.Opens): key and the registry
+/// tokens of sides A and B.
+pub const VAULT_POOLS: [(&str, &str, &str); 2] = [
+    ("0xbe1bdd34a1c3fdc238c581aa52ffd5f5ebb61e229ee65197f00679df7d51beea", "USDC", "WETH"),
+    ("0x6cfff26d468c939f54a469dbb0c49ed2e9ffc00a050812c6dfdc02d20ceb2b3a", "USDC", "WMON"),
 ];
 
 pub fn meta() -> VenueMeta {
@@ -1512,6 +1529,42 @@ impl Venue for Clober {
             logs: vec![(to_addr(SIMPLE_ORACLE_STRATEGY), logs::topic0::<SimpleOracleStrategy::UpdatePosition>())],
             ..GasSources::default()
         }))
+    }
+
+    async fn lp_pnl_usd(&self, cx: &DayCx<'_>) -> Result<Option<f64>, VenueError> {
+        let keys: Vec<B256> = VAULT_POOLS.iter().map(|(k, ..)| k.parse().expect("constant pool key")).collect();
+        let supply: Vec<(Address, LiquidityVault::totalSupplyCall)> = keys
+            .iter()
+            .map(|k| (LIQUIDITY_VAULT, LiquidityVault::totalSupplyCall { id: U256::from_be_bytes(k.0) }))
+            .collect();
+        let liq: Vec<(Address, LiquidityVault::getLiquidityCall)> =
+            keys.iter().map(|&key| (LIQUIDITY_VAULT, LiquidityVault::getLiquidityCall { key })).collect();
+        let (open, close) = (At::Number(cx.open), At::Number(cx.close));
+        let s_open = all(call_many(cx.rpc, &supply, open).await?)?;
+        let s_close = all(call_many(cx.rpc, &supply, close).await?)?;
+        let l_open = all(call_many(cx.rpc, &liq, open).await?)?;
+        let l_close = all(call_many(cx.rpc, &liq, close).await?)?;
+        let side = |w: &[U256; 3]| w.iter().fold(U256::ZERO, |s, x| s.saturating_add(*x));
+        let held = |key: &str, open, close| crate::lp::Held {
+            token_key: cx.registry.tokens.get(key).map(|_| key.to_string()),
+            decimals: cx.registry.tokens.get(key).map_or(0, |t| t.decimals),
+            open,
+            close,
+        };
+        let days: Vec<crate::lp::VaultDay> = VAULT_POOLS
+            .iter()
+            .enumerate()
+            .map(|(i, (_, a, b))| crate::lp::VaultDay {
+                supply_open: s_open[i],
+                per_open: s_open[i],
+                per_close: s_close[i],
+                held: vec![
+                    held(a, side(&l_open[i].a), side(&l_close[i].a)),
+                    held(b, side(&l_open[i].b), side(&l_close[i].b)),
+                ],
+            })
+            .collect();
+        crate::lp::vaults_pnl_usd(&days, |k| cx.pricer.usd_per_token(k)).map_err(VenueError::NotReady)
     }
 
     fn history_revisions(&self) -> Vec<HistoryRevision> {
