@@ -10,13 +10,22 @@
 //! with no event; every transaction to it is a quote update (400/400
 //! sampled, docs.lfj.gg/poe). The oracle is re-read from `pool.getOracle()`
 //! at every discovery so a migration is followed.
+//!
+//! LP PnL (`lp_pnl_usd`, crate::lp): each pool is its own ERC-20 share
+//! token (12 decimals) and a share holds `getBalances()` pro rata. Swap fees
+//! leave the pool: each swap sends its fee to the pool's fee rewarder, owed
+//! to the LPs, so the day's rise in the rewarder's `getTotalUnclaimed()`
+//! is added. ponytail: a claim during the day lowers that rise by what was
+//! claimed; upgrade path: the rewarder's claim logs, or the Swap fees.
+//! Unverified: whether a protocol cut (`getProtocolFeeSettings`) is taken
+//! before the rewarder. The extra rewarder's incentives are left out.
 
 use std::collections::{HashMap, HashSet};
 
-use alloy_primitives::{address, Address};
+use alloy_primitives::{address, Address, U256};
 use alloy_sol_types::sol;
 use async_trait::async_trait;
-use mpamm_core::{ChainCx, DecodeCx, EntryPoint, FinalBlock, GasSources, QuoteCx, Venue, VenueError};
+use mpamm_core::{ChainCx, DayCx, DecodeCx, EntryPoint, FinalBlock, GasSources, QuoteCx, Venue, VenueError};
 use mpamm_registry::Registry;
 use mpamm_ring::{Addr, TopicFilter, WatchSet};
 use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, VenueMeta, VenueRole};
@@ -25,6 +34,7 @@ use parking_lot::RwLock;
 use crate::{
     chain::{call, call_many, At},
     logs,
+    lp::all,
     util::{addr_hex, fill_id, from_units, short_hex, to_addr, to_f64, to_units},
 };
 
@@ -37,6 +47,12 @@ sol! {
     function getOracle() view returns (address);
     function getQuote(bool swapXtoY, uint256 amountIn) view returns (uint256 amountOut, uint256 actualAmountIn, uint256 feeIn, uint256 feeOut);
     event Swap(address indexed sender, address indexed recipient, bool indexed swapXtoY, uint256 actualAmountIn, uint256 amountOut, uint256 feeIn, uint256 feeOut);
+    // LP shares (the pool is the share token) and the fees owed to them.
+    function totalSupply() view returns (uint256);
+    function getBalances() view returns (uint256 x, uint256 y);
+    function getFeeRewarder() view returns (address);
+    function token() view returns (address);
+    function getTotalUnclaimed() view returns (uint256);
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -371,6 +387,61 @@ impl Venue for Poe {
             Some(o) => Ok(Some(GasSources { destinations: vec![o], ..GasSources::default() })),
             None => Err(VenueError::NotReady("POE oracle not resolved yet".into())),
         }
+    }
+
+    async fn lp_pnl_usd(&self, cx: &DayCx<'_>) -> Result<Option<f64>, VenueError> {
+        let pools: Vec<Address> = {
+            let inner = self.inner.read();
+            if !inner.discovered {
+                return Err(VenueError::NotReady("POE discovery unavailable".into()));
+            }
+            inner.by_addr.keys().map(|a| Address::from(*a)).collect()
+        };
+        let (open, close) = (At::Number(cx.open), At::Number(cx.close));
+        let toks: Vec<(Address, getTokensCall)> = pools.iter().map(|&p| (p, getTokensCall {})).collect();
+        let rewarders: Vec<(Address, getFeeRewarderCall)> = pools.iter().map(|&p| (p, getFeeRewarderCall {})).collect();
+        let supply: Vec<(Address, totalSupplyCall)> = pools.iter().map(|&p| (p, totalSupplyCall {})).collect();
+        let bal: Vec<(Address, getBalancesCall)> = pools.iter().map(|&p| (p, getBalancesCall {})).collect();
+        let toks = all(call_many(cx.rpc, &toks, close).await?)?;
+        let rewarders = all(call_many(cx.rpc, &rewarders, close).await?)?;
+        let s_open = all(call_many(cx.rpc, &supply, open).await?)?;
+        let s_close = all(call_many(cx.rpc, &supply, close).await?)?;
+        let b_open = all(call_many(cx.rpc, &bal, open).await?)?;
+        let b_close = all(call_many(cx.rpc, &bal, close).await?)?;
+        let fee_tok: Vec<(Address, tokenCall)> = rewarders.iter().map(|&r| (r, tokenCall {})).collect();
+        let unclaimed: Vec<(Address, getTotalUnclaimedCall)> =
+            rewarders.iter().map(|&r| (r, getTotalUnclaimedCall {})).collect();
+        let fee_tok = all(call_many(cx.rpc, &fee_tok, close).await?)?;
+        let u_open = all(call_many(cx.rpc, &unclaimed, open).await?)?;
+        let u_close = all(call_many(cx.rpc, &unclaimed, close).await?)?;
+        let held = |tk: Address, open, close| {
+            let t = cx.registry.token_by_address(&to_addr(tk));
+            crate::lp::Held {
+                token_key: t.map(|(k, _)| k.to_string()),
+                decimals: t.map_or(0, |(_, t)| t.decimals),
+                open,
+                close,
+            }
+        };
+        let mut days = Vec::with_capacity(2 * pools.len());
+        for i in 0..pools.len() {
+            let (t, bo, bc, s) = (&toks[i], &b_open[i], &b_close[i], s_open[i]);
+            days.push(crate::lp::VaultDay {
+                supply_open: s,
+                per_open: s,
+                per_close: s_close[i],
+                held: vec![held(t.tokenX, bo.x, bc.x), held(t.tokenY, bo.y, bc.y)],
+            });
+            // The rewarder's unclaimed fees belong to the pool's LPs as a
+            // whole: one "share" holding them.
+            days.push(crate::lp::VaultDay {
+                supply_open: U256::from(u8::from(!s.is_zero())),
+                per_open: U256::from(1u8),
+                per_close: U256::from(1u8),
+                held: vec![held(fee_tok[i], u_open[i], u_close[i])],
+            });
+        }
+        crate::lp::vaults_pnl_usd(&days, |k| cx.pricer.usd_per_token(k)).map_err(VenueError::NotReady)
     }
 
     fn history_from_utc(&self) -> Option<&'static str> {
