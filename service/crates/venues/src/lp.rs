@@ -125,3 +125,26 @@ pub async fn logs_between(
     out.sort_by_key(|(b, l): &(u64, mpamm_core::FinalLog)| (*b, l.log_index));
     Ok(out.into_iter().map(|(_, l)| l).collect())
 }
+
+/// Whether each address had code at `block`: a contract created later had
+/// none, and an eth_call to it answers nothing to decode.
+pub async fn has_code(
+    rpc: &mpamm_chain::Rpc,
+    addresses: &[alloy_primitives::Address],
+    block: u64,
+) -> Result<Vec<bool>, mpamm_core::VenueError> {
+    use mpamm_core::VenueError;
+    let calls: Vec<(&str, serde_json::Value)> = addresses
+        .iter()
+        .map(|a| ("eth_getCode", serde_json::json!([a.to_string(), mpamm_chain::quantity(block)])))
+        .collect();
+    let answers = rpc.batch(&calls).await.map_err(|e| VenueError::Chain(format!("eth_getCode: {e}")))?;
+    answers
+        .into_iter()
+        .map(|a| {
+            let v = a.map_err(|e| VenueError::Chain(format!("eth_getCode: {e}")))?;
+            let code = v.as_str().ok_or_else(|| VenueError::Chain("eth_getCode answer".into()))?;
+            Ok(code.len() > 2)
+        })
+        .collect()
+}

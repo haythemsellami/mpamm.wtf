@@ -509,6 +509,10 @@ impl Venue for Crystal {
     }
 
     async fn lp_pnl_usd(&self, cx: &DayCx<'_>) -> Result<Option<f64>, VenueError> {
+        // A vault created during the day had no shares at the open.
+        if !crate::lp::has_code(cx.rpc, &[VAULT], cx.open).await?[0] {
+            return Ok(Some(0.0));
+        }
         let one = U256::from(10u8).pow(U256::from(18u8));
         let supply_open = call(cx.rpc, VAULT, &totalSupplyCall {}, At::Number(cx.open)).await?;
         let per = previewWithdrawalCall { shares: one };

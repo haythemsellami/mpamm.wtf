@@ -13,7 +13,7 @@
 mod lp_fixture;
 mod rpc_stub;
 
-use lp_fixture::{day, Close, CLOSE};
+use lp_fixture::{day, day_without, Close, CLOSE};
 use mpamm_venues::crystal::Crystal;
 
 const FX: &str = include_str!("fixtures/crystal-lp-pnl.json");
@@ -27,4 +27,10 @@ async fn recorded_day_matches_the_hand_check() {
 #[tokio::test]
 async fn recorded_day_with_wmon_unpriced_is_an_error() {
     assert!(day(&Crystal::default(), FX, &Close { unpriced: "WMON" }).await.is_err());
+}
+
+#[tokio::test]
+async fn a_vault_created_during_the_day_is_zero() {
+    let vault = "0x020f863a6212a9ed5caa73a087e62acd371b7334";
+    assert_eq!(day_without(&Crystal::default(), FX, &CLOSE, &[vault]).await.unwrap(), Some(0.0));
 }

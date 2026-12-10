@@ -26,8 +26,9 @@
 //! WMON, USDC, WETH, cbBTC), the XAUt vault and one per xStock book. A
 //! vault's share token is `getLiquidityToken()` and a share holds the
 //! vault's token balances (its book orders are virtual) plus what it lent
-//! to yield vaults (`vaultTotalDeposits`, absent on the xStock
-//! implementation: a revert there reads as 0), pro rata. The high-water
+//! to yield vaults (`vaultTotalDeposits`, not read on the xStock vaults:
+//! their implementation has none), pro rata. A vault created during the day
+//! (no share token code at the open) had no shares at the open. The high-water
 //! fee mints shares, so it shows through the supply. Deposits are
 //! whitelisted and nearly all shares sit with one address: in practice this
 //! is the vault's own PnL, not outside LPs'.
@@ -62,7 +63,9 @@ use parking_lot::RwLock;
 
 use crate::{
     chain::{call_many, At},
-    logs, quote_health,
+    logs,
+    lp::all,
+    quote_health,
     util::{b32_hex, fill_id, from_addr, short_hex, to_addr, to_f64},
 };
 
@@ -86,32 +89,39 @@ sol! {
     function balanceOf(address owner) view returns (uint256);
 }
 
+/// A vault: its manager, its share token, and whether it lends out
+/// (`vaultTotalDeposits`; the xStock implementation has no such function).
+type Vault = (Address, Address, bool);
+
 /// The vaults' share supplies and every (vault, token) holding at one block,
-/// lent-out amounts included.
+/// lent-out amounts included. A vault not `live` at the block (no share
+/// token yet) holds nothing: no supply, every holding 0.
 async fn vault_reads(
     rpc: &mpamm_chain::Rpc,
-    vaults: &[(Address, Address)],
+    vaults: &[Vault],
     slots: &[(usize, u8, Address)],
+    live: &[bool],
     at: At,
 ) -> Result<(Vec<U256>, Vec<U256>), VenueError> {
-    let supply: Vec<(Address, totalSupplyCall)> = vaults.iter().map(|&(_, lt)| (lt, totalSupplyCall {})).collect();
+    let lv: Vec<usize> = (0..vaults.len()).filter(|&v| live[v]).collect();
+    let ls: Vec<usize> = (0..slots.len()).filter(|&s| live[slots[s].0]).collect();
+    let lending: Vec<usize> = ls.iter().copied().filter(|&s| vaults[slots[s].0].2).collect();
+    let supply: Vec<(Address, totalSupplyCall)> = lv.iter().map(|&v| (vaults[v].1, totalSupplyCall {})).collect();
     let bal: Vec<(Address, balanceOfCall)> =
-        slots.iter().map(|&(v, _, tk)| (tk, balanceOfCall { owner: vaults[v].0 })).collect();
+        ls.iter().map(|&s| (slots[s].2, balanceOfCall { owner: vaults[slots[s].0].0 })).collect();
     let lent: Vec<(Address, vaultTotalDepositsCall)> =
-        slots.iter().map(|&(v, i, _)| (vaults[v].0, vaultTotalDepositsCall { index: i })).collect();
-    let supply = call_many(rpc, &supply, at).await?.into_iter().collect::<Result<Vec<_>, _>>()?;
-    let bal = call_many(rpc, &bal, at).await?;
-    let lent = call_many(rpc, &lent, at).await?;
-    let mut held = Vec::with_capacity(slots.len());
-    for (b, l) in bal.into_iter().zip(lent) {
-        let l = match l {
-            Ok(x) => x,
-            Err(e) if e.to_string().contains("execution reverted") => U256::ZERO,
-            Err(e) => return Err(e),
-        };
-        held.push(b?.saturating_add(l));
+        lending.iter().map(|&s| (vaults[slots[s].0].0, vaultTotalDepositsCall { index: slots[s].1 })).collect();
+    let (mut supply_at, mut held) = (vec![U256::ZERO; vaults.len()], vec![U256::ZERO; slots.len()]);
+    for (&v, x) in lv.iter().zip(all(call_many(rpc, &supply, at).await?)?) {
+        supply_at[v] = x;
     }
-    Ok((supply, held))
+    for (&s, x) in ls.iter().zip(all(call_many(rpc, &bal, at).await?)?) {
+        held[s] = x;
+    }
+    for (&s, x) in lending.iter().zip(all(call_many(rpc, &lent, at).await?)?) {
+        held[s] = held[s].saturating_add(x);
+    }
+    Ok((supply_at, held))
 }
 
 /// Book depth asked per quote: enough for the largest probed notional.
@@ -629,22 +639,27 @@ impl Venue for Hanji {
         let close = At::Number(cx.close);
         let proxies: Vec<(Address, lpManagerAddressCall)> =
             KNOWN_MARKETS.iter().map(|k| (from_addr(&addr(k.proxy)), lpManagerAddressCall {})).collect();
-        let mut managers: Vec<Address> = Vec::new();
-        for m in call_many(cx.rpc, &proxies, close).await? {
-            let m = m?;
-            if m != Address::ZERO && !managers.contains(&m) {
-                managers.push(m);
+        // Each vault and whether it lends: any non-xStock book naming it (an
+        // unknown helper counts as lending, so a revert there fails the day).
+        let mut managers: Vec<(Address, bool)> = Vec::new();
+        for (k, m) in KNOWN_MARKETS.iter().zip(call_many(cx.rpc, &proxies, close).await?) {
+            let (m, lends) = (m?, ![STOCKS_HELPER, STOCKS_2_HELPER].contains(&k.helper));
+            match managers.iter_mut().find(|(x, _)| *x == m) {
+                Some((_, l)) => *l |= lends,
+                None if m != Address::ZERO => managers.push((m, lends)),
+                None => {}
             }
         }
         let lts: Vec<(Address, getLiquidityTokenCall)> =
-            managers.iter().map(|&m| (m, getLiquidityTokenCall {})).collect();
-        let counts: Vec<(Address, getTokensCountCall)> = managers.iter().map(|&m| (m, getTokensCountCall {})).collect();
+            managers.iter().map(|&(m, _)| (m, getLiquidityTokenCall {})).collect();
+        let counts: Vec<(Address, getTokensCountCall)> =
+            managers.iter().map(|&(m, _)| (m, getTokensCountCall {})).collect();
         let lts = call_many(cx.rpc, &lts, close).await?;
         let counts = call_many(cx.rpc, &counts, close).await?;
         let mut vaults = Vec::with_capacity(managers.len());
         let mut index = Vec::new();
-        for (v, ((&m, lt), n)) in managers.iter().zip(lts).zip(counts).enumerate() {
-            vaults.push((m, lt?));
+        for (v, ((&(m, lends), lt), n)) in managers.iter().zip(lts).zip(counts).enumerate() {
+            vaults.push((m, lt?, lends));
             // Tokens listed by the close; one listed later holds 0 at the open.
             for i in 0..u8::try_from(n?).map_err(|_| VenueError::Chain("Hanji: token count".into()))? {
                 index.push((v, i));
@@ -657,8 +672,12 @@ impl Venue for Hanji {
         for (&(v, i), tk) in index.iter().zip(toks) {
             slots.push((v, i, tk?.token));
         }
-        let (supply_open, held_open) = vault_reads(cx.rpc, &vaults, &slots, At::Number(cx.open)).await?;
-        let (supply_close, held_close) = vault_reads(cx.rpc, &vaults, &slots, close).await?;
+        // A vault created during the day has no share token at the open.
+        let tokens: Vec<Address> = vaults.iter().map(|v| v.1).collect();
+        let live = crate::lp::has_code(cx.rpc, &tokens, cx.open).await?;
+        let (supply_open, held_open) = vault_reads(cx.rpc, &vaults, &slots, &live, At::Number(cx.open)).await?;
+        let (supply_close, held_close) =
+            vault_reads(cx.rpc, &vaults, &slots, &[true].repeat(vaults.len()), close).await?;
         let mut days: Vec<crate::lp::VaultDay> = (0..vaults.len())
             .map(|v| crate::lp::VaultDay {
                 supply_open: supply_open[v],
