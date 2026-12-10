@@ -1,6 +1,8 @@
 //! A venue's `lp_pnl_usd` replayed on RECORDED reads: a fixture holds the
-//! day's open and close blocks and the raw eth_call answers (a revert as its
-//! error); the stub node answers only a recorded (to, calldata, block).
+//! day's open and close blocks, the raw eth_call answers (a revert as its
+//! error) and any eth_getLogs entries; the stub node answers only a recorded
+//! (to, calldata, block), and a getLogs from the recorded logs, so a range
+//! must lie inside the day.
 
 #![allow(dead_code)]
 
@@ -56,7 +58,11 @@ impl Pricer for Close {
     }
 }
 
-async fn replay(fx: &Value) -> Stub {
+/// `no_code` = contracts to replay as not yet created at the open: an
+/// eth_getCode or eth_call there at the open answers "0x". Any other
+/// eth_getCode answers non-empty code (every recorded contract existed).
+async fn replay(fx: &Value, no_code: &[&str]) -> Stub {
+    let no_code: Vec<String> = no_code.iter().map(|a| a.to_lowercase()).collect();
     let calls: Vec<(String, String, u64, Result<Value, Value>)> = fx["calls"]
         .as_array()
         .unwrap()
@@ -70,13 +76,25 @@ async fn replay(fx: &Value) -> Stub {
             (s("to"), s("data"), c["block"].as_u64().unwrap(), answer)
         })
         .collect();
+    let logs: Vec<Value> = fx.get("logs").and_then(Value::as_array).cloned().unwrap_or_default();
+    let (open, close) = (fx["open"].as_u64().unwrap(), fx["close"].as_u64().unwrap());
     Stub::start(move |method, params| {
+        if method == "eth_getLogs" {
+            return Ok(get_logs(&logs, &params[0], open, close));
+        }
+        if method == "eth_getCode" {
+            let gone = no_code.contains(&params[0].as_str().unwrap().to_lowercase()) && qty(&params[1]) == open;
+            return Ok(json!(if gone { "0x" } else { "0x60" }));
+        }
         if method != "eth_call" {
             return Err(json!({ "code": -32000, "message": format!("unexpected {method}") }));
         }
         let to = params[0]["to"].as_str().unwrap().to_lowercase();
         let data = format!("0x{}", call_data(params).iter().map(|b| format!("{b:02x}")).collect::<String>());
         let block = u64::from_str_radix(params[1].as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
+        if block == open && no_code.contains(&to) {
+            return Ok(json!("0x"));
+        }
         match calls.iter().find(|(t, d, b, _)| (t, d, *b) == (&to, &data, block)) {
             Some((.., a)) => a.clone(),
             None => Err(json!({ "code": -32000, "message": format!("no recording for {to} {data} at {block}") })),
@@ -85,10 +103,43 @@ async fn replay(fx: &Value) -> Stub {
     .await
 }
 
+fn qty(v: &Value) -> u64 {
+    u64::from_str_radix(v.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+}
+
+/// The recorded logs a getLogs `filter` selects (address list, topic0 list).
+fn get_logs(logs: &[Value], filter: &Value, open: u64, close: u64) -> Value {
+    let (from, to) = (qty(&filter["fromBlock"]), qty(&filter["toBlock"]));
+    assert!(open < from && to <= close, "getLogs {from}..={to} outside the recorded day");
+    let lower = |v: &Value| v.as_str().unwrap().to_lowercase();
+    let addresses: Vec<String> = filter["address"].as_array().unwrap().iter().map(lower).collect();
+    let topic0: Vec<String> = match &filter["topics"][0] {
+        Value::Array(t) => t.iter().map(lower).collect(),
+        t => vec![lower(t)],
+    };
+    Value::Array(
+        logs.iter()
+            .filter(|l| (from..=to).contains(&qty(&l["blockNumber"])))
+            .filter(|l| addresses.contains(&lower(&l["address"])) && topic0.contains(&lower(&l["topics"][0])))
+            .cloned()
+            .collect(),
+    )
+}
+
 /// `venue.lp_pnl_usd` over the fixture's day.
 pub async fn day(venue: &dyn Venue, fixture: &str, pricer: &dyn Pricer) -> Result<Option<f64>, VenueError> {
+    day_without(venue, fixture, pricer, &[]).await
+}
+
+/// `day`, with the `no_code` contracts not yet created at the open.
+pub async fn day_without(
+    venue: &dyn Venue,
+    fixture: &str,
+    pricer: &dyn Pricer,
+    no_code: &[&str],
+) -> Result<Option<f64>, VenueError> {
     let fx: Value = serde_json::from_str(fixture).unwrap();
-    let stub = replay(&fx).await;
+    let stub = replay(&fx, no_code).await;
     let rpc = stub.rpc();
     let cx = DayCx {
         rpc: &rpc,

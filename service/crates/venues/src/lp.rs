@@ -70,3 +70,58 @@ pub fn vaults_pnl_usd(vaults: &[VaultDay], usd: impl Fn(&str) -> f64) -> Result<
 pub fn all<T>(answers: Vec<Result<T, mpamm_core::VenueError>>) -> Result<Vec<T>, mpamm_core::VenueError> {
     answers.into_iter().collect()
 }
+
+/// Logs with topic0 `topic0` from `addresses` over blocks `from..=to`, in
+/// chain order: 1,000-block windows, 25 per batch, narrowed to 100 when the
+/// node caps a range (as the public RPC does), as Clober's scan.
+pub async fn logs_between(
+    rpc: &mpamm_chain::Rpc,
+    addresses: &[alloy_primitives::Address],
+    topic0: [u8; 32],
+    from: u64,
+    to: u64,
+) -> Result<Vec<mpamm_core::FinalLog>, mpamm_core::VenueError> {
+    use mpamm_core::VenueError;
+    let addresses: Vec<String> = addresses.iter().map(|a| a.to_string()).collect();
+    let topic = alloy_primitives::B256::from(topic0).to_string();
+    let (mut out, mut start, mut window) = (Vec::new(), from, 1000u64);
+    while start <= to {
+        let (mut calls, mut s) = (Vec::new(), start);
+        while s <= to && calls.len() < 25 {
+            let e = (s + window - 1).min(to);
+            let filter = serde_json::json!([{
+                "fromBlock": mpamm_chain::quantity(s),
+                "toBlock": mpamm_chain::quantity(e),
+                "address": addresses,
+                "topics": [topic],
+            }]);
+            calls.push(("eth_getLogs", filter));
+            s = e + 1;
+        }
+        let answers = rpc.batch(&calls).await.map_err(|e| VenueError::Chain(format!("getLogs: {e}")))?;
+        let mut page = Vec::new();
+        let mut narrowed = false;
+        for a in answers {
+            match a {
+                Ok(v) => {
+                    for l in v.as_array().ok_or_else(|| VenueError::Chain("getLogs answer".into()))? {
+                        page.push(
+                            crate::clober::parse_log(l).ok_or_else(|| VenueError::Chain("malformed log".into()))?,
+                        );
+                    }
+                }
+                Err(e) if window > 100 && e.to_string().contains("range") => {
+                    (window, narrowed) = (100, true);
+                    break;
+                }
+                Err(e) => return Err(VenueError::Chain(format!("getLogs: {e}"))),
+            }
+        }
+        if !narrowed {
+            out.extend(page);
+            start = s;
+        }
+    }
+    out.sort_by_key(|(b, l): &(u64, mpamm_core::FinalLog)| (*b, l.log_index));
+    Ok(out.into_iter().map(|(_, l)| l).collect())
+}

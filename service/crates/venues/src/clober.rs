@@ -745,7 +745,7 @@ impl<'a> RpcChain<'a> {
     }
 }
 
-fn parse_log(l: &serde_json::Value) -> Option<(u64, FinalLog)> {
+pub(crate) fn parse_log(l: &serde_json::Value) -> Option<(u64, FinalLog)> {
     Some((
         parse_quantity(&l["blockNumber"])?,
         FinalLog {

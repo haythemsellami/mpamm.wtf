@@ -1,5 +1,5 @@
 //! LFJ POE `lp_pnl_usd` on RECORDED pool reads (fixtures/poe-lp-pnl.json:
-//! the WMON/USDC pool and its fee rewarder on the UTC day 2026-12-09, open =
+//! the WMON/USDC pool and its 855 Swap logs on the UTC day 2026-12-09, open =
 //! block 129,146,515 at 12-09 00:00:00Z, close = block 129,432,396 at 12-10
 //! 00:00:00Z).
 //!
@@ -8,10 +8,11 @@
 //!   getBalances   1,979,018.022861072581288237 WMON + 13,948.265583 USDC
 //!              -> 3,007,116.683930786812127252 WMON + 8,598.725563 USDC
 //!   per share Δ   +10.9953081613704 WMON, −0.0829135477911 USDC
-//!   NAV           72,488.350146316111 × (10.99530816 × $0.007424
-//!                 − 0.08291355 × $1) = −$93.1026
-//!   fees          getTotalUnclaimed 6,522.009920 -> 6,564.914711 USDC = +$42.9048
-//!   PnL           −$50.1978
+//!   holdings      72,488.350146316111 × (10.99530816 × $0.007424
+//!                 − 0.08291355 × $1) = −$93.102587
+//!   fees          Σ Swap feeIn + feeOut = 0 WMON + 166.586731 USDC = +$166.5867
+//!                 (every fee of the day was charged in USDC)
+//!   PnL           +$73.4841
 
 mod lp_fixture;
 mod rpc_stub;
@@ -40,7 +41,7 @@ fn poe() -> Poe {
 #[tokio::test]
 async fn recorded_day_matches_the_hand_check() {
     let pnl = day(&poe(), FX, &CLOSE).await.unwrap().unwrap();
-    assert!((pnl + 50.197_796).abs() < 1e-5, "{pnl}");
+    assert!((pnl - 73.484_144).abs() < 1e-5, "{pnl}");
 }
 
 #[tokio::test]

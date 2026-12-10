@@ -13,12 +13,13 @@
 //!
 //! LP PnL (`lp_pnl_usd`, crate::lp): each pool is its own ERC-20 share
 //! token (12 decimals) and a share holds `getBalances()` pro rata. Swap fees
-//! leave the pool: each swap sends its fee to the pool's fee rewarder, owed
-//! to the LPs, so the day's rise in the rewarder's `getTotalUnclaimed()`
-//! is added. ponytail: a claim during the day lowers that rise by what was
-//! claimed; upgrade path: the rewarder's claim logs, or the Swap fees.
+//! leave the pool (each swap sends its fee to the pool's fee rewarder, owed
+//! to the LPs), so the day's fees are added from the pool's `Swap` logs
+//! (feeIn + feeOut). The rewarder's own figures are not used: over a
+//! checked day its `getTotalUnclaimed()` rose by a quarter of the fees and
+//! its balance by less, and claims can't explain the gap.
 //! Unverified: whether a protocol cut (`getProtocolFeeSettings`) is taken
-//! before the rewarder. The extra rewarder's incentives are left out.
+//! from the fees before the LPs. The extra rewarder's incentives are left out.
 
 use std::collections::{HashMap, HashSet};
 
@@ -47,12 +48,9 @@ sol! {
     function getOracle() view returns (address);
     function getQuote(bool swapXtoY, uint256 amountIn) view returns (uint256 amountOut, uint256 actualAmountIn, uint256 feeIn, uint256 feeOut);
     event Swap(address indexed sender, address indexed recipient, bool indexed swapXtoY, uint256 actualAmountIn, uint256 amountOut, uint256 feeIn, uint256 feeOut);
-    // LP shares (the pool is the share token) and the fees owed to them.
+    // LP shares (the pool is the share token).
     function totalSupply() view returns (uint256);
     function getBalances() view returns (uint256 x, uint256 y);
-    function getFeeRewarder() view returns (address);
-    function token() view returns (address);
-    function getTotalUnclaimed() view returns (uint256);
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -399,21 +397,23 @@ impl Venue for Poe {
         };
         let (open, close) = (At::Number(cx.open), At::Number(cx.close));
         let toks: Vec<(Address, getTokensCall)> = pools.iter().map(|&p| (p, getTokensCall {})).collect();
-        let rewarders: Vec<(Address, getFeeRewarderCall)> = pools.iter().map(|&p| (p, getFeeRewarderCall {})).collect();
         let supply: Vec<(Address, totalSupplyCall)> = pools.iter().map(|&p| (p, totalSupplyCall {})).collect();
         let bal: Vec<(Address, getBalancesCall)> = pools.iter().map(|&p| (p, getBalancesCall {})).collect();
         let toks = all(call_many(cx.rpc, &toks, close).await?)?;
-        let rewarders = all(call_many(cx.rpc, &rewarders, close).await?)?;
         let s_open = all(call_many(cx.rpc, &supply, open).await?)?;
         let s_close = all(call_many(cx.rpc, &supply, close).await?)?;
         let b_open = all(call_many(cx.rpc, &bal, open).await?)?;
         let b_close = all(call_many(cx.rpc, &bal, close).await?)?;
-        let fee_tok: Vec<(Address, tokenCall)> = rewarders.iter().map(|&r| (r, tokenCall {})).collect();
-        let unclaimed: Vec<(Address, getTotalUnclaimedCall)> =
-            rewarders.iter().map(|&r| (r, getTotalUnclaimedCall {})).collect();
-        let fee_tok = all(call_many(cx.rpc, &fee_tok, close).await?)?;
-        let u_open = all(call_many(cx.rpc, &unclaimed, open).await?)?;
-        let u_close = all(call_many(cx.rpc, &unclaimed, close).await?)?;
+        // Each swap's fees (feeIn in the input token, feeOut in the output
+        // token), for the blocks after the open's state through the close's.
+        let mut fees = vec![(U256::ZERO, U256::ZERO); pools.len()];
+        for l in crate::lp::logs_between(cx.rpc, &pools, logs::topic0::<Swap>(), cx.open + 1, cx.close).await? {
+            let Some(i) = pools.iter().position(|p| *p == Address::from(l.address)) else { continue };
+            let s = logs::decode::<Swap>(&l).ok_or_else(|| VenueError::Chain("POE: malformed Swap log".into()))?;
+            let (fx, fy) = if s.swapXtoY { (s.feeIn, s.feeOut) } else { (s.feeOut, s.feeIn) };
+            fees[i].0 += fx;
+            fees[i].1 += fy;
+        }
         let held = |tk: Address, open, close| {
             let t = cx.registry.token_by_address(&to_addr(tk));
             crate::lp::Held {
@@ -432,13 +432,13 @@ impl Venue for Poe {
                 per_close: s_close[i],
                 held: vec![held(t.tokenX, bo.x, bc.x), held(t.tokenY, bo.y, bc.y)],
             });
-            // The rewarder's unclaimed fees belong to the pool's LPs as a
-            // whole: one "share" holding them.
+            // The day's fees belong to the pool's LPs as a whole: one
+            // "share" that held none at the open.
             days.push(crate::lp::VaultDay {
                 supply_open: U256::from(u8::from(!s.is_zero())),
                 per_open: U256::from(1u8),
                 per_close: U256::from(1u8),
-                held: vec![held(fee_tok[i], u_open[i], u_close[i])],
+                held: vec![held(t.tokenX, U256::ZERO, fees[i].0), held(t.tokenY, U256::ZERO, fees[i].1)],
             });
         }
         crate::lp::vaults_pnl_usd(&days, |k| cx.pricer.usd_per_token(k)).map_err(VenueError::NotReady)
