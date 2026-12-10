@@ -1,9 +1,9 @@
 import { EventEmitter } from 'node:events';
 import type {
   DataSourceMode, DepthSnapshot, MarketState, QuoteSnapshot, Fill, DailyVolume, StreamMessage,
-  LeaderboardResponse, GasResponse, QuoteStatsResponse, MarkoutCurvesResponse, TailStatus,
+  LeaderboardResponse, GasResponse, QuoteStatsResponse, MarkoutCurvesResponse, TailStatus, FillCursor,
 } from '@shared';
-import { QUOTE_CHART_WINDOW_MS } from '@shared';
+import { QUOTE_CHART_WINDOW_MS, compareFillsDesc } from '@shared';
 import { ExecutionHistory } from '../execution-history.js';
 import { computeLeaderboard } from '../analytics.js';
 import { computeMarkoutCurves, type CurveRow } from '../markout-curves.js';
@@ -31,8 +31,9 @@ export interface DataSource {
   quoteSnapshotComplete?(): boolean;
   getFills(): Fill[];
   getVolume(): DailyVolume[];
-  /** Historical fills query (DB-backed for live, in-memory for sim). */
-  queryFills(opts: { sinceMs?: number; limit?: number }): Fill[];
+  /** Historical fills query (DB-backed for live, in-memory for sim), newest
+   *  first; `before` = keyset cursor (only fills older than that position). */
+  queryFills(opts: { sinceMs?: number; limit?: number; before?: FillCursor }): Fill[];
   /** Aggregated leaderboard/markout stats over the FULL window — computed here,
    *  next to the rows, because shipping raw fills truncated the wide windows.
    *  Async: the pass yields to the event loop (hundreds of thousands of rows
@@ -166,13 +167,15 @@ export abstract class BaseSource extends EventEmitter implements DataSource {
   protected depthDemandedMarkets(): string[] { return [...this.depthWatchers.keys()]; }
 
   /** Default: filter the in-memory window. Live overrides with a DB query. */
-  queryFills(opts: { sinceMs?: number; limit?: number }): Fill[] {
+  queryFills(opts: { sinceMs?: number; limit?: number; before?: FillCursor }): Fill[] {
     const sinceMs = typeof opts.sinceMs === 'number' && Number.isFinite(opts.sinceMs) && opts.sinceMs > 0 ? opts.sinceMs : undefined;
     const rawLimit = typeof opts.limit === 'number' && Number.isFinite(opts.limit) && opts.limit > 0 ? opts.limit : 1000;
     const limit = Math.min(Math.floor(rawLimit), 50_000);
     let fills = this.getFills();
     if (sinceMs != null) fills = fills.filter((f) => f.ts >= sinceMs);
-    return [...fills].sort((a, b) => b.ts - a.ts).slice(0, limit);
+    const before = opts.before;
+    if (before !== undefined) fills = fills.filter((f) => compareFillsDesc(before, f) < 0);
+    return [...fills].sort(compareFillsDesc).slice(0, limit);
   }
 
   /** Collection is continuous; history and aggregates are shared by all readers. */

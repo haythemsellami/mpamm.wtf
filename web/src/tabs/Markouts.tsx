@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Fill } from '@shared';
+import { compareFillsDesc, type Fill } from '@shared';
 import { useDashboard } from '../store';
+import { fetchFillsBefore } from '../lib/api';
+import { carryOlder, mergeTape, pageSlice } from '../lib/tape';
 import { useViewport } from '../lib/viewport';
 import { C, venueColor } from '../theme';
 import { Pills, SideTag, FieldLegend } from '../components/ui';
@@ -9,6 +11,8 @@ import { fmtUsd, clockMs, clockSec, fmtInt, fmtPx, shortHex } from '../lib/forma
 const H = [0, 5, 10, 30, 60];
 const TAPE_GRID = '78px 78px 84px 84px 64px 92px 80px 88px 46px 80px 80px 52px 52px 52px 52px 52px';
 const OUT_GRID = '78px 82px 92px 84px 84px 46px 88px 88px 84px 96px 1fr 1fr';
+const TAPE_PAGES = [50, 100, 250];
+const OUT_PAGE = 18; // the server keeps 5 pages (analytics.ts OUTLIERS)
 
 // CATEGORY colour — a fill's routing class, coloured from stable semantic/theme
 // tokens (never a venue color): UNKNOWN/unbranded ROUTER→amber (attribution
@@ -69,8 +73,37 @@ export function MarkoutsTab() {
     return () => clearInterval(id);
   }, []);
 
-  // filtered + sorted tape (DCLogic mkVals flt), newest first, top 52.
-  const tape = useMemo(() => {
+  // freeze the live INPUT while paused (snapshot when pause flips on), so
+  // filters and "load older" still apply to the frozen tape.
+  const frozenRef = useRef<Fill[] | null>(null);
+  if (d.mkPaused) {
+    if (frozenRef.current === null) frozenRef.current = d.fills;
+  } else if (frozenRef.current !== null) {
+    frozenRef.current = null;
+  }
+  const live = frozenRef.current ?? d.fills;
+
+  // older keyset pages behind the live buffer ("load older").
+  const [older, setOlder] = useState<Fill[]>([]);
+  const [tapePage, setTapePage] = useState(TAPE_PAGES[0]);
+  const [tapeLimit, setTapeLimit] = useState(TAPE_PAGES[0]);
+  const [olderState, setOlderState] = useState<'idle' | 'loading' | 'end' | 'error'>('idle');
+  // keep live + older contiguous as the live buffer drops/reloads rows; a reset
+  // bumps the generation so an in-flight page can't land behind a hole.
+  const prevLive = useRef(live);
+  const olderGen = useRef(0);
+  useEffect(() => {
+    const prev = prevLive.current;
+    prevLive.current = live;
+    const next = carryOlder(prev, live, older);
+    if (next === older) return;
+    setOlder(next);
+    if (!next.length) { olderGen.current++; setOlderState('idle'); }
+  }, [live, older]);
+  const all = useMemo(() => mergeTape(live, older), [live, older]);
+
+  // filtered tape (DCLogic mkVals flt) in chain order, newest first.
+  const filtered = useMemo(() => {
     const flt = (f: Fill): boolean => {
       if (d.mkSide === 'BUYS' && f.side !== 'buy') return false;
       if (d.mkSide === 'SELLS' && f.side !== 'sell') return false;
@@ -80,25 +113,36 @@ export function MarkoutsTab() {
       if (d.mkSize === '≥500K' && f.usd < 500000) return false;
       return true;
     };
-    return d.fills.filter(flt).sort((a, b) => b.ts - a.ts).slice(0, 52);
+    return all.filter(flt);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d.fills, d.mkSide, d.mkProto, d.mkSize, venuesById]);
+  }, [all, d.mkSide, d.mkProto, d.mkSize, venuesById]);
+  const rows = filtered.slice(0, tapeLimit);
 
-  // freeze the displayed tape while paused: snapshot the rows when pause flips on.
-  const frozenRef = useRef<Fill[] | null>(null);
-  if (d.mkPaused) {
-    if (frozenRef.current === null) frozenRef.current = tape;
-  } else if (frozenRef.current !== null) {
-    frozenRef.current = null;
-  }
-  const rows = d.mkPaused && frozenRef.current ? frozenRef.current : tape;
+  // reveal one more page; fetch the next keyset page past the oldest known
+  // fill when the loaded rows run out (filters apply client-side).
+  const loadOlder = async (): Promise<void> => {
+    const want = tapeLimit + tapePage;
+    setTapeLimit(want);
+    const oldest = all[all.length - 1];
+    if (filtered.length >= want || !oldest || olderState === 'loading') return;
+    setOlderState('loading');
+    const gen = olderGen.current;
+    try {
+      const page = await fetchFillsBefore(oldest);
+      if (gen !== olderGen.current) return;
+      setOlder((prev) => [...prev, ...page]);
+      setOlderState(page.length ? 'idle' : 'end');
+    } catch {
+      if (gen === olderGen.current) setOlderState('error');
+    }
+  };
 
   // outlier feed — last 24h by |mk-0s P&L| desc, top 18. Only fills with a
   // realized markout (excludes pxApprox + not-yet-aged) — audit B1/C2.
   // Base = the SERVER's 24h aggregate (the full window; the in-memory buffer
   // only holds a recent slice), merged with the live-streamed fills so a fresh
   // outlier appears between polls. Live rows win on id (newer markouts).
-  const outliers = useMemo(() => {
+  const outliersAll = useMemo(() => {
     const since = Date.now() - 86_400_000;
     const byId = new Map<string, Fill>();
     for (const f of d.lbDay?.outliers ?? []) byId.set(f.id, f);
@@ -106,9 +150,11 @@ export function MarkoutsTab() {
     return [...byId.values()]
       .filter((f) => f.ts >= since && !f.pxApprox && f.markoutsBps[0] != null)
       .map((f) => ({ f, pnl: ((f.markoutsBps[0] as number) / 1e4) * f.usd }))
-      .sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl))
-      .slice(0, 18);
+      .sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl) || compareFillsDesc(a.f, b.f))
+      .slice(0, OUT_PAGE * 5);
   }, [d.fills, d.lbDay]);
+  const [outPage, setOutPage] = useState(0);
+  const outliers = pageSlice(outliersAll, outPage, OUT_PAGE);
 
   return (
     <div>
@@ -244,8 +290,19 @@ export function MarkoutsTab() {
         </div>
         )}
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 14px', borderTop: `1px solid ${C.line2}`, fontSize: 9, color: C.faint2 }}>
-          <span>showing {rows.length} rows</span><span>last refresh {clockSec()}</span>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', padding: '8px 14px', borderTop: `1px solid ${C.line2}`, fontSize: 9, color: C.faint2 }}>
+          <span>showing {rows.length} rows</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Pills options={TAPE_PAGES.map((n) => ({ label: String(n), value: n }))} value={tapePage} onChange={(n: number) => { setTapePage(n); setTapeLimit(Math.max(n, tapeLimit)); }} sm />
+            <button
+              type="button" onClick={() => { void loadOlder(); }}
+              disabled={olderState === 'loading' || (olderState === 'end' && filtered.length <= rows.length)}
+              style={{ padding: '3px 9px', borderRadius: 4, cursor: 'pointer', fontSize: 10, whiteSpace: 'nowrap', background: 'transparent', border: '1px solid var(--pill-border)', color: olderState === 'error' ? C.red : C.dim2 }}
+            >
+              {olderState === 'loading' ? 'LOADING…' : olderState === 'end' && filtered.length <= rows.length ? 'END OF HISTORY' : olderState === 'error' ? 'RETRY OLDER' : `LOAD ${tapePage} OLDER`}
+            </button>
+          </div>
+          <span>last refresh {clockSec()}</span>
         </div>
       </div>
 
@@ -254,13 +311,18 @@ export function MarkoutsTab() {
         <i style={{ position: 'absolute', top: -1, left: -1, width: 8, height: 8, borderTop: `1px solid ${C.purple}`, borderLeft: `1px solid ${C.purple}` }} />
         <i style={{ position: 'absolute', bottom: -1, right: -1, width: 8, height: 8, borderBottom: `1px solid ${C.purple}`, borderRight: `1px solid ${C.purple}` }} />
 
-        <div style={{ padding: '9px 12px', borderBottom: `1px solid ${C.line2}`, fontSize: 11, letterSpacing: '.03em' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap', padding: '9px 12px', borderBottom: `1px solid ${C.line2}`, fontSize: 11, letterSpacing: '.03em' }}>
+          <div>
           <span style={{ color: C.red }}>!</span>{' '}
           <span style={{ color: C.text, fontWeight: 600 }}>OUTLIER_FEED</span>{' '}
           <span style={{ color: C.faint }}>sorted by |mk-0s P&amp;L| desc &middot; last 24h</span>
           <FieldLegend items={OUTLIER_FIELDS} note={<>
             The 24h fills with the largest markout in dollars, either direction.{' '}Signed from the <strong style={{ color: C.text3, fontWeight: 600 }}>taker</strong> side, as fills are decoded: positive = the taker got a favorable fill vs the CEX reference, negative = adverse. (The Leaderboard aggregates per venue and flips this to the maker side.)
           </>} />
+          </div>
+          {outliers.pages > 1 && (
+            <Pills options={Array.from({ length: outliers.pages }, (_, i) => ({ label: String(i + 1), value: i }))} value={outliers.page} onChange={setOutPage} sm />
+          )}
         </div>
 
         <div style={{ overflowX: 'auto' }}>
@@ -271,7 +333,7 @@ export function MarkoutsTab() {
           <div style={{ textAlign: 'right' }}>MK-0S (BPS)</div><div style={{ textAlign: 'right' }}>MK-0S P&amp;L</div><div>TX</div><div>TO</div>
         </div>
 
-        {outliers.map(({ f, pnl }) => {
+        {outliers.rows.map(({ f, pnl }) => {
           const mk0 = f.markoutsBps[0] ?? 0;
           return (
             <a
