@@ -1,0 +1,101 @@
+//! A venue's `lp_pnl_usd` replayed on RECORDED reads: a fixture holds the
+//! day's open and close blocks and the raw eth_call answers (a revert as its
+//! error); the stub node answers only a recorded (to, calldata, block).
+
+#![allow(dead_code)]
+
+use mpamm_core::{DayCx, Pricer, Venue, VenueError};
+use mpamm_registry::Registry;
+use serde_json::{json, Value};
+
+use crate::rpc_stub::{call_data, Stub};
+
+/// USD per whole token at 2026-12-10 00:00Z, the close of the recorded day:
+/// Binance 1m opens (MONUSDT, ETHUSDT, BTCUSDT, XAUTUSDT) and Kraken 5m
+/// opens for the xStocks (EWYx and SMHx had no 5m candle: their last 1h
+/// close). Stables at $1 (the registry's); anything else unpriced.
+pub const CLOSE_USD: [(&str, f64); 14] = [
+    ("WMON", 0.007424),
+    ("WETH", 1510.13),
+    ("CBBTC", 50431.94),
+    ("XAUT0", 3801.14),
+    ("WTSLAX", 353.29),
+    ("WNVDAX", 137.02),
+    ("WSPYX", 728.39),
+    ("WQQQX", 656.35),
+    ("WEWYX", 149.55),
+    ("WANTX", 120.12),
+    ("WSPCXX", 138.9),
+    ("WMUX", 742.13),
+    ("WSKHYX", 134.56),
+    ("WSMHX", 423.62),
+];
+
+/// CLOSE_USD, with `unpriced` at 0 (feeds still warming up).
+pub struct Close {
+    pub unpriced: &'static str,
+}
+
+pub const CLOSE: Close = Close { unpriced: "" };
+
+impl Pricer for Close {
+    fn usd_per_token(&self, key: &str) -> f64 {
+        if key == self.unpriced {
+            return 0.0;
+        }
+        if Registry::get().tokens.get(key).is_some_and(|t| t.stable) {
+            return 1.0;
+        }
+        CLOSE_USD.iter().find(|(k, _)| *k == key).map_or(0.0, |(_, p)| *p)
+    }
+    fn usd_for_token(&self, key: &str, amount: f64) -> f64 {
+        amount * self.usd_per_token(key)
+    }
+    fn pair_mid(&self, _: &str) -> f64 {
+        0.0
+    }
+}
+
+async fn replay(fx: &Value) -> Stub {
+    let calls: Vec<(String, String, u64, Result<Value, Value>)> = fx["calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let s = |k: &str| c[k].as_str().unwrap().to_lowercase();
+            let answer = match c.get("result") {
+                Some(r) => Ok(r.clone()),
+                None => Err(c["error"].clone()),
+            };
+            (s("to"), s("data"), c["block"].as_u64().unwrap(), answer)
+        })
+        .collect();
+    Stub::start(move |method, params| {
+        if method != "eth_call" {
+            return Err(json!({ "code": -32000, "message": format!("unexpected {method}") }));
+        }
+        let to = params[0]["to"].as_str().unwrap().to_lowercase();
+        let data = format!("0x{}", call_data(params).iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let block = u64::from_str_radix(params[1].as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
+        match calls.iter().find(|(t, d, b, _)| (t, d, *b) == (&to, &data, block)) {
+            Some((.., a)) => a.clone(),
+            None => Err(json!({ "code": -32000, "message": format!("no recording for {to} {data} at {block}") })),
+        }
+    })
+    .await
+}
+
+/// `venue.lp_pnl_usd` over the fixture's day.
+pub async fn day(venue: &dyn Venue, fixture: &str, pricer: &dyn Pricer) -> Result<Option<f64>, VenueError> {
+    let fx: Value = serde_json::from_str(fixture).unwrap();
+    let stub = replay(&fx).await;
+    let rpc = stub.rpc();
+    let cx = DayCx {
+        rpc: &rpc,
+        registry: Registry::get(),
+        pricer,
+        open: fx["open"].as_u64().unwrap(),
+        close: fx["close"].as_u64().unwrap(),
+    };
+    venue.lp_pnl_usd(&cx).await
+}
