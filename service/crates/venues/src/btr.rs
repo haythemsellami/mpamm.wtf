@@ -43,8 +43,10 @@
 //! only rises within the day, the error is at most the day's gross minted +
 //! burned shares × the day's index change (gross flow / open supply, as a
 //! share of the leg's PnL). Upgrade path: add the Transfer term.
-//! Legs the pricer cannot price are left out, so the sum is partial until the
-//! registry lists them.
+//! Legs off the registry are left out, so the sum is partial until the
+//! registry lists them. A registered leg whose value moved but has no price
+//! yet (feeds still warming up after a start) fails the day so it is retried,
+//! never stored without that leg.
 //!
 //! Gas: BTR's keeper pushes marks (no logs) to each proxy's IMPLEMENTATION,
 //! never the proxy, so every implementation either proxy has run is a
@@ -421,20 +423,27 @@ pub struct LegDay {
     pub index_close: U256,
 }
 
-/// A day's LP PnL in USD: Σ supply(open) × Δindex × price over the legs
-/// `usd` prices (USD per whole token, 0 = unpriced). Unpriced legs are left
-/// out, never valued at a default; `None` when no leg is priced.
-pub fn day_lp_pnl_usd(legs: &[LegDay], usd: impl Fn(&str) -> f64) -> Option<f64> {
+/// A day's LP PnL in USD: Σ supply(open) × Δindex × price over the
+/// registered legs (`usd` = USD per whole token, 0 = no price yet). Legs off
+/// the registry are left out, never valued at a default; `Ok(None)` when no
+/// leg is registered. A registered leg whose value moved but `usd` prices at
+/// 0 is an error (retry later), not a partial sum.
+pub fn day_lp_pnl_usd(legs: &[LegDay], usd: impl Fn(&str) -> f64) -> Result<Option<f64>, String> {
     let mut total = None;
     for l in legs {
-        let px = l.token_key.as_deref().map_or(0.0, &usd);
-        if !positive(px) {
+        let Some(key) = l.token_key.as_deref() else { continue };
+        let sum = total.get_or_insert(0.0);
+        if l.supply_open.is_zero() || l.index_close == l.index_open {
             continue;
         }
+        let px = usd(key);
+        if !positive(px) {
+            return Err(format!("{key} moved but has no price yet"));
+        }
         let delta = to_f64(l.index_close) - to_f64(l.index_open);
-        *total.get_or_insert(0.0) += from_units(l.supply_open, l.decimals) * delta / 1e18 * px;
+        *sum += from_units(l.supply_open, l.decimals) * delta / 1e18 * px;
     }
-    total
+    Ok(total)
 }
 
 /// `x > 0`, false for NaN (today's `!(x > 0)` guards).
@@ -724,19 +733,16 @@ impl Venue for Btr {
                 index_close: U256::from(c.liquidityIndexWad.to::<u128>()),
             });
         }
-        let unpriced: Vec<String> = legs
+        let unlisted: Vec<String> = legs
             .iter()
             .zip(&out)
-            .filter(|(_, l)| {
-                l.index_close != l.index_open
-                    && !positive(l.token_key.as_deref().map_or(0.0, |k| cx.pricer.usd_per_token(k)))
-            })
+            .filter(|(_, l)| l.token_key.is_none() && l.index_close != l.index_open)
             .map(|(tk, _)| short_hex(&addr_hex(&to_addr(*tk))))
             .collect();
-        if !unpriced.is_empty() {
-            tracing::warn!(target: "venues", "BTR LP PnL leaves out unpriced legs: {}", unpriced.join(", "));
+        if !unlisted.is_empty() {
+            tracing::warn!(target: "venues", "BTR LP PnL leaves out unregistered legs: {}", unlisted.join(", "));
         }
-        Ok(day_lp_pnl_usd(&out, |k| cx.pricer.usd_per_token(k)))
+        day_lp_pnl_usd(&out, |k| cx.pricer.usd_per_token(k)).map_err(VenueError::NotReady)
     }
 
     fn history_revisions(&self) -> Vec<HistoryRevision> {

@@ -88,6 +88,10 @@ fn lp_pnl_survives_volume_and_needs_no_trades() {
     // Migrating again (a restart) keeps the column and its values.
     s.migrate().unwrap();
     assert_eq!(s.volume_days("2026-11-28").unwrap(), days);
+    assert_eq!(s.lp_pnl("2026-11-27", "metric").unwrap(), Some(-12.5));
+    assert_eq!(s.lp_pnl("2026-11-27", "poe").unwrap(), None, "no row");
+    s.commit_block(&block(2, DAY1, vec![fill("b", "poe", 1.0, 1)])).unwrap();
+    assert_eq!(s.lp_pnl("2026-11-27", "poe").unwrap(), None, "volume only");
 }
 
 #[test]

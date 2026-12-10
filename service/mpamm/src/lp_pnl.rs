@@ -1,7 +1,8 @@
 //! LP PnL of closed UTC days: after each midnight, every venue that reports
 //! it (`Venue::lp_pnl_usd`) is asked for the day just closed, read at the
 //! first block of that day's midnight and of the next, and priced as of the
-//! close. The answer is stored beside the day's volume. A day the service
+//! close. The answer is stored beside the day's volume and never rewritten
+//! (a restart skips venues already stored for the day). A day the service
 //! was down over is not filled in later.
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
@@ -74,6 +75,10 @@ async fn day_pnl(
     let cx = DayCx { rpc, registry, pricer: &pricer, open, close };
     let (mut n, mut failed) = (0, Vec::new());
     for v in venues {
+        let (d, id) = (day.to_string(), v.id().to_string());
+        if writer.run(move |s| s.lp_pnl(&d, &id)).await.map_err(|e| e.to_string())?.is_some() {
+            continue;
+        }
         match v.lp_pnl_usd(&cx).await {
             Ok(Some(usd)) if usd.is_finite() => {
                 let (day, id) = (day.to_string(), v.id().to_string());
@@ -85,9 +90,9 @@ async fn day_pnl(
         }
     }
     tracing::info!("LP PnL {day}: {n} venue(s), blocks {open}..{close}");
-    // A failed venue keeps the day open: the next check retries it (the
-    // stored ones are rewritten with the same value), since nothing fills
-    // in a day later and the node prunes old state.
+    // A failed venue (a chain read, or a moved leg not priced yet) keeps the
+    // day open: the next check retries it (stored venues are skipped), since
+    // nothing fills in a day later and the node prunes old state.
     if !failed.is_empty() {
         return Err(failed.join("; "));
     }

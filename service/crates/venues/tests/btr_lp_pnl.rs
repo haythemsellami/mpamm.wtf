@@ -10,7 +10,7 @@
 //!                 × $1,444.847 (WETH at 12-08 00:00Z) = $4.8101
 //! Priced legs (USDC, AUSD, USDT0 at $1, WETH): 4.6117 + 1.5711 + 0.4352 +
 //! 4.8101 = $11.4282. WMON, WBTC, cbBTC, XAUT0 did not move; the five
-//! unregistered legs are unpriced and left out (three of them moved).
+//! unregistered legs are left out (three of them moved).
 
 mod rpc_stub;
 
@@ -106,17 +106,60 @@ fn pnl_is_supply_at_open_times_the_index_move() {
     let usd = |k: &str| if k == "WETH" { 2000.0 } else { 0.0 };
     // 10 shares, index +1%: 0.1 WETH = $200.
     let up = leg(Some("WETH"), 18, 10 * WAD, WAD, WAD + WAD / 100);
-    assert!((day_lp_pnl_usd(std::slice::from_ref(&up), usd).unwrap() - 200.0).abs() < 1e-9);
+    assert!((day_lp_pnl_usd(std::slice::from_ref(&up), usd).unwrap().unwrap() - 200.0).abs() < 1e-9);
     // Deposits and withdrawals move no index: a flat day is zero.
-    assert_eq!(day_lp_pnl_usd(&[leg(Some("WETH"), 18, 10 * WAD, WAD, WAD)], usd), Some(0.0));
+    assert_eq!(day_lp_pnl_usd(&[leg(Some("WETH"), 18, 10 * WAD, WAD, WAD)], usd), Ok(Some(0.0)));
     // A terminal write-down (index -> 0) loses the whole open value.
     let wiped = leg(Some("WETH"), 18, 10 * WAD, WAD, 0);
-    assert!((day_lp_pnl_usd(&[wiped], usd).unwrap() + 20_000.0).abs() < 1e-6);
+    assert!((day_lp_pnl_usd(&[wiped], usd).unwrap().unwrap() + 20_000.0).abs() < 1e-6);
     // Listed during the day: no shares at the open, nothing earned.
-    assert_eq!(day_lp_pnl_usd(&[leg(Some("WETH"), 18, 0, 0, WAD)], usd), Some(0.0));
-    // Unpriced legs (off-registry, or no price) are left out, never at $1.
+    assert_eq!(day_lp_pnl_usd(&[leg(Some("WETH"), 18, 0, 0, WAD)], usd), Ok(Some(0.0)));
+    // Off-registry legs are left out, never valued at $1.
     let off = leg(None, 6, 1_000_000_000, WAD, 2 * WAD);
-    let dark = leg(Some("SPYX"), 18, WAD, WAD, 2 * WAD);
-    assert!((day_lp_pnl_usd(&[up, off.clone(), dark.clone()], usd).unwrap() - 200.0).abs() < 1e-9);
-    assert_eq!(day_lp_pnl_usd(&[off, dark], usd), None, "no priced leg");
+    assert!((day_lp_pnl_usd(&[up.clone(), off.clone()], usd).unwrap().unwrap() - 200.0).abs() < 1e-9);
+    assert_eq!(day_lp_pnl_usd(std::slice::from_ref(&off), usd), Ok(None), "no registered leg");
+    // A registered leg that did not move needs no price.
+    let still = leg(Some("SPYX"), 18, WAD, WAD, WAD);
+    assert_eq!(day_lp_pnl_usd(&[off.clone(), still], usd), Ok(Some(0.0)));
+}
+
+#[test]
+fn a_moved_leg_with_no_price_fails_the_day() {
+    // WETH unpriced (feeds not warm after a start): retry, never a partial
+    // stables-only sum.
+    let warming = |k: &str| if k == "USDC" { 1.0 } else { 0.0 };
+    let legs =
+        [leg(Some("USDC"), 6, 1_000_000_000, WAD, WAD + WAD / 100), leg(Some("WETH"), 18, 10 * WAD, WAD, WAD + 1)];
+    assert!(day_lp_pnl_usd(&legs, warming).is_err());
+}
+
+#[tokio::test]
+async fn recorded_day_with_weth_unpriced_is_an_error() {
+    struct StablesOnly;
+    impl Pricer for StablesOnly {
+        fn usd_per_token(&self, key: &str) -> f64 {
+            if key == "WETH" {
+                0.0
+            } else {
+                Close.usd_per_token(key)
+            }
+        }
+        fn usd_for_token(&self, key: &str, amount: f64) -> f64 {
+            amount * self.usd_per_token(key)
+        }
+        fn pair_mid(&self, _: &str) -> f64 {
+            0.0
+        }
+    }
+    let stub = recording().await;
+    let rpc = stub.rpc();
+    let f = fx();
+    let cx = DayCx {
+        rpc: &rpc,
+        registry: Registry::get(),
+        pricer: &StablesOnly,
+        open: f["open"].as_u64().unwrap(),
+        close: f["close"].as_u64().unwrap(),
+    };
+    assert!(Btr::default().lp_pnl_usd(&cx).await.is_err());
 }

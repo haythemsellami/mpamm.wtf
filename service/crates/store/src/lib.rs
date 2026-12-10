@@ -440,6 +440,17 @@ impl Store {
         Ok(())
     }
 
+    /// A closed day's stored LP PnL for a venue, if any.
+    pub fn lp_pnl(&self, day: &str, venue: &str) -> Result<Option<f64>> {
+        Ok(self
+            .conn
+            .query_row("SELECT lp_pnl_usd FROM daily_volume WHERE utc_day = ?1 AND venue_id = ?2", [day, venue], |r| {
+                r.get::<_, Option<f64>>(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
     /// Sets a day's gas for a venue with its method (migration).
     pub fn set_gas(&self, day: &str, venue: &str, g: VenueGasDaily, method: GasMethod) -> Result<()> {
         self.conn.execute(
