@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Fill } from '@shared';
+import { isIndicativeRef, pairOf, type Fill } from '@shared';
 import { useDashboard } from '../store';
 import { useViewport } from '../lib/viewport';
 import { C, venueColor } from '../theme';
@@ -7,6 +7,14 @@ import { Pills, SideTag, FieldLegend } from '../components/ui';
 import { fmtUsd, clockMs, clockSec, fmtInt, fmtPx, shortHex } from '../lib/format';
 
 const H = [0, 5, 10, 30, 60];
+
+/** A fill's market, with ≈ when its reference is indicative (a stable cross
+ *  read from Kraken's thin AUSD/USD book): its markouts are not precise. */
+function MarketLabel({ market }: { market: string }) {
+  const p = pairOf(market);
+  if (!p || !isIndicativeRef(p)) return <>{market}</>;
+  return <>{market}<span title="indicative reference: Kraken AUSD/USD is a thin book, so these markouts are approximate" style={{ color: C.amber }}> ≈</span></>;
+}
 const TAPE_GRID = '78px 78px 84px 84px 64px 92px 80px 88px 46px 80px 80px 52px 52px 52px 52px 52px';
 const OUT_GRID = '78px 82px 92px 84px 84px 46px 88px 88px 84px 96px 1fr 1fr';
 
@@ -131,7 +139,7 @@ export function MarkoutsTab() {
             <span style={{ color: C.text, fontWeight: 600 }}>SWAP_TAPE</span>{' '}
             <span style={{ color: C.faint }}>markout bps unless marked</span>
             <FieldLegend items={TAPE_FIELDS} note={<>
-              A <strong style={{ color: C.text3, fontWeight: 600 }}>markout</strong> is the fill price compared to the pair&rsquo;s CEX reference mid a set time later.{' '}Signed from the <strong style={{ color: C.text3, fontWeight: 600 }}>taker</strong> side, as fills are decoded: positive = the taker got a favorable fill vs the CEX reference, negative = adverse. (The Leaderboard aggregates per venue and flips this to the maker side.)
+              A <strong style={{ color: C.text3, fontWeight: 600 }}>markout</strong> is the fill price compared to the pair&rsquo;s CEX reference mid a set time later.{' '}Signed from the <strong style={{ color: C.text3, fontWeight: 600 }}>taker</strong> side, as fills are decoded: positive = the taker got a favorable fill vs the CEX reference, negative = adverse. (The Leaderboard aggregates per venue and flips this to the maker side.) A pair marked <span style={{ color: C.amber }}>≈</span> has an indicative reference (a stable cross read from Kraken&rsquo;s thin AUSD/USD book).
             </>} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -166,7 +174,7 @@ export function MarkoutsTab() {
                   style={{ display: 'block', padding: '10px 14px', borderBottom: `1px solid ${C.hair}` }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <SideTag side={f.side} />
-                    <span style={{ color: C.text2, fontSize: 12, fontWeight: 600 }}>{f.market}</span>
+                    <span style={{ color: C.text2, fontSize: 12, fontWeight: 600 }}><MarketLabel market={f.market} /></span>
                     <span style={{ marginLeft: 'auto', color: C.text, fontSize: 12, fontWeight: 600 }}>{fmtUsd(f.usd)}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
@@ -226,7 +234,7 @@ export function MarkoutsTab() {
                 <div style={{ color: C.faint2 }}>{f.to}</div>
                 <div style={{ color: catColor(f.category, f.router), fontSize: 9 }}>{catLabel(f.category, f.router)}</div>
                 <div style={{ color: venueColor(venuesById[f.venueId], d.theme), fontWeight: 600 }}>{dp}</div>
-                <div style={{ color: C.text2 }}>{f.market}</div>
+                <div style={{ color: C.text2 }}><MarketLabel market={f.market} /></div>
                 <div style={{ color: C.faint2 }}>{f.pool}</div>
                 <div><SideTag side={f.side} /></div>
                 <div style={{ textAlign: 'right', color: C.text }}>{fmtUsd(f.usd)}</div>
@@ -286,7 +294,7 @@ export function MarkoutsTab() {
               <div style={{ color: C.faint }}>{clockMs(f.ts).slice(0, 8)}</div>
               <div style={{ color: C.dim3 }}>{fmtInt(f.blockNumber)}</div>
               <div style={{ color: venueColor(venuesById[f.venueId], d.theme), fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{venueNameUpper(f)}</div>
-              <div style={{ color: C.text2 }}>{f.market}</div>
+              <div style={{ color: C.text2 }}><MarketLabel market={f.market} /></div>
               <div style={{ color: C.faint2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{f.pool}</div>
               <div><SideTag side={f.side} /></div>
               <div style={{ textAlign: 'right', color: C.text }}>{fmtUsd(f.usd)}</div>

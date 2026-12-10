@@ -397,9 +397,18 @@ export function createBtrAdapter(): VenueAdapter {
     // Pool v14 (block 128,886,293, 2026-12-08 02:09:50Z) emits Swap14, not
     // Swapped: every fill since then was dropped. Re-derive closed days from
     // 2026-12-08 (today's prefix is re-read as well).
+    // 'stable-crosses' lists a market BTR was already trading (its stable/stable
+    // swaps were dropped at decode before this build). A 'markets' revision adds
+    // only those fills; a lifetime replay would re-price the cross-quoted days and
+    // drop every closed-day markout curve (docs/adapters.md, listing a market).
+    // Chain recount (HyperSync, both pools, to block 129,632,764 on 2026-12-10):
+    // 505 fills, about $330.7k (USDC/USDT0 396 $247.6k, USDC/AUSD 90 $77.3k,
+    // USDT0/AUSD 19 $5.9k), all on pool v2, the first at block 122,749,761
+    // (2026-11-16); 397 Swapped and 108 Swap14.
     historyRevisions: [
       { id: 'fill-time-usd', from: '2026-10-13' },
       { id: 'swap14-fills', from: '2026-12-08' },
+      { id: 'stable-crosses', source: 'markets', from: '2026-10-01', markets: ['USDC/USDT0', 'USDC/AUSD', 'USDT0/AUSD'] },
     ],
 
     discover: refresh,

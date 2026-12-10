@@ -73,10 +73,16 @@ describe('BTR Swap14 decode', () => {
     }
   });
 
-  it('drops a fill whose pair is not a registered market (USDT0 against USDC has no ETH market)', () => {
+  it('books the recorded stable cross (USDT0 in, USDC out) on USDC/USDT0 as a buy of USDC', () => {
+    // tx 0x6468dfa7…, block 128,938,707: 3,203.367128 USDT0 in, 3,200.437925 USDC out
+    // (the pool's ERC-20 transfers in the same tx carry the same amounts)
     const usdt = FX.logs.find((l: any) => l.expected.tokenIn === USDT0);
-    const fill = decodeBtrSwap14(asCoreLog(usdt.log), 1_000, { tokenIn: usdt.expected.tokenIn, tokenOut: usdt.expected.tokenOut }, usdForToken);
-    expect(fill).toBeNull();
+    const fill = decodeBtrSwap14(asCoreLog(usdt.log), 1_000, { tokenIn: usdt.expected.tokenIn, tokenOut: usdt.expected.tokenOut }, usdForToken)!;
+    expect(fill.market).toBe('USDC/USDT0');
+    expect(fill.side).toBe('buy');
+    expect(fill.baseAmount).toBeCloseTo(3200.437925, 6);
+    expect(fill.usd).toBeCloseTo(3203.367128, 6); // the USDT0 leg, at $1
+    expect(fill.execPx).toBeCloseTo(3203.367128 / 3200.437925, 9); // USDT0 per USDC, fee-inclusive
   });
 
   it('reads the leg ids from the swap words (w0: inId@160, outId@168)', () => {
@@ -200,11 +206,15 @@ describe('BTR adapter decode, Swap14 around LegsRetiered in the same block', () 
     expect(got[0].side).toBe('buy');
   });
 
-  it('retier then swap in one block: the swap books the post-retier token (USDT0), which has no market', async () => {
+  it('retier then swap in one block: the swap books the post-retier token (USDT0), not WETH', async () => {
     const { client } = chainAt(legsHistory(100n));
     const { fills, notes } = decodeWith(client, [retier(0, retierArgs), at(swap.log, 100n, 1)]);
-    expect(await fills).toEqual([]);
-    expect(notes).toEqual([]); // not a permanent failure: an unregistered pair drops silently, as before
+    // leg 1 holds USDT0 after the retier, so USDC → leg 1 is a sale of USDC on USDC/USDT0
+    // (the amounts are the fixture's WETH swap: only the market and side are asserted)
+    const got = await fills;
+    expect(got.map((f) => f.market)).toEqual(['USDC/USDT0']);
+    expect(got[0].side).toBe('sell');
+    expect(notes).toEqual([]);
   });
 
   it('skips a permanent leg failure with a note naming the tx, and keeps decoding later logs', async () => {

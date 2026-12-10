@@ -19,7 +19,7 @@
 // A print is used only when it is the NEARER observation: closer in time to
 // the window than "now" is. Otherwise the caller falls back to the live
 // price, which is what a window at the tip gets anyway.
-import { pairOf, type Fill } from '@shared';
+import { isStableCross, pairOf, type Fill } from '@shared';
 
 interface Print { px: number; ts: number }
 
@@ -52,7 +52,8 @@ export class FillTimePrices {
     for (const f of fills) {
       if (f.pxApprox || !(f.execPx > 0) || !Number.isFinite(f.execPx)) continue;
       const pair = pairOf(f.market);
-      if (!pair || pair.quoteKind === 'asset') continue;
+      // a stable cross's base is a stable, not an asset: its price is no asset print
+      if (!pair || pair.quoteKind === 'asset' || isStableCross(pair)) continue;
       const prints = batch.get(pair.base);
       if (prints) prints.push({ px: f.execPx, ts: f.ts });
       else batch.set(pair.base, [{ px: f.execPx, ts: f.ts }]);

@@ -146,6 +146,9 @@ export interface WoofiMarket {
 export function woofiMarkets(): Map<string, WoofiMarket> {
   const out = new Map<string, WoofiMarket>();
   for (const pair of PAIRS) {
+    // Stable crosses included: WOOFi has never swapped two stables (WooSwap
+    // topic scan from its first swap to 2026-12-08), so there is no history to
+    // backfill. One that lands from now on is decoded like any other pair.
     const keys = tokenKeysForPair(pair);
     if (!keys) continue;
     const [baseKey, quoteKey] = keys;
