@@ -320,20 +320,14 @@ export const KNOWN_MEV: ReadonlyMap<string, string> = new Map([
   ['0xdf06acde6339651625a15746b4ebd0f3083d180f', 'Searcher 0xdf06'],
   ['0xe01496b1741e97c14f1eccb2c62593b51fb7b740', 'Searcher 0xe014'],
   ['0xfff2debbf1f650d2204999d6652156a3af3f47fd', 'Searcher 0xfff2'],
-  // BTR's coop-arb executors ("BTR Coop"): created by BTR's pool deployer through
-  // its vanity factory, each both tx.to and the pool's Swap sender, driven by
+  // BTR's coop-arb executor ("BTR Coop"): created by BTR's pool deployer through
+  // its vanity factory, both tx.to and the pool's Swap sender, driven by
   // one operator EOA (0xd1b33b54…) — atomic arbitrage against other venues,
   // no user entry. Searcher flow, not BTR's routed flow. Adding labels does not
   // relabel history: the volume replay and onboarding fill scan keep UNKNOWN.
-  ['0xbbbbbbb0d5cfe5bc7939ae0fce2cf21b95e806a7', 'BTR Coop'],
-  ['0xbbbbbbb0f219f537a64d41a907192ba41b5225be', 'BTR Coop'],
-  ['0xbbbbbbb1e1dabc155c79f4688cdb462a462f4040', 'BTR Coop'],
-  ['0xbbbbbbb0f8c5d06406a6ff39abe1d514e25ade2e', 'BTR Coop'],
-  ['0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf', 'BTR Coop'], // CoopArb V7 (current)
-  ['0xbbbbbbb1b6e6e1b035e0f9815c67e2968df8e827', 'BTR Coop'],
+  ['0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf', 'BTR Coop'], // CoopArb V7 (only live version)
   // 0xbbbbbbb38Bb56E3C5ee4a6742Ef54d658A46a08f is a CoopArb venue adapter leg
   // (143-v2.pools.json `coopArbAdapters`), not an executor: not listed.
-  ['0xbbbbbbbb4a77ced2902712a5d153da7bcd5942c6', 'BTR Coop'],
   // ── Searcher executors trading against BTR's pool (2026-12-08 sweep) ──────
   // Each sampled tx below is a closed loop: it starts and ends in one token,
   // BTR's pool is one leg, and no token moves to or from tx.from. Census
