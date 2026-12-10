@@ -53,8 +53,9 @@ const FLOW_ROUTERS: ReadonlyArray<readonly [brand: string, entry: string]> = [
   ['deBridge', '0x43de2d77bf8027e25dbd179b491e8d64f38398aa'],
 ];
 
-/** Every searcher executor added from the 7d census (2026-11-27), one brand
- *  each; exercised so a typo in any address fails here. */
+/** Every listed searcher executor (7d census 2026-11-27, then the 2026-12-08
+ *  sweep); a brand may cover several executors. Exercised so a typo in any
+ *  address fails here. */
 const FLOW_SEARCHERS: ReadonlyArray<readonly [brand: string, entry: string]> = [
   ['Searcher 0x050f', '0x050fa056bf556c023915e65392e136e7630ed860'],
   ['Searcher 0x1b5e', '0x1b5e936dff9970057f2ba38bbdc5800e813634d7'],
@@ -87,6 +88,15 @@ const FLOW_SEARCHERS: ReadonlyArray<readonly [brand: string, entry: string]> = [
   ['Searcher 0xdf06', '0xdf06acde6339651625a15746b4ebd0f3083d180f'],
   ['Searcher 0xe014', '0xe01496b1741e97c14f1eccb2c62593b51fb7b740'],
   ['Searcher 0xfff2', '0xfff2debbf1f650d2204999d6652156a3af3f47fd'],
+  // Executors trading against BTR's pool (2026-12-08 sweep, see attribution.ts);
+  // one brand per proven operator.
+  ['Searcher 0x3aa1', '0x3aa170eb8e94856c08458e8448f1376ccc0aacfe'],
+  ['Searcher 0x3aa1', '0x88f4d53234b41ba68e14e637806e81638f4e4b5a'],
+  ['Searcher 0x97ae', '0x97aecdfc0e22e6f132ed9f6685ad8381935cd551'],
+  ['Searcher 0x9384', '0x938490c3bc92f66d91f4606aff30ec490690d764'],
+  ['Searcher 0xf19d', '0xf19deea854456d23b8fc5e29c755a20f5ebcf34c'],
+  ['Searcher 0x9c8d', '0x9c8d15a4ce863aee115aa47016bdeb66342faa2c'],
+  ['Searcher 0x9c8d', '0x26720c3502152815bad54fa521bceaec08fb52da'],
 ];
 
 function fakeAdapter(): VenueAdapter {
@@ -299,10 +309,11 @@ describe('FillAttributor', () => {
   });
 
   it('registers the full vetted Monad flow set', () => {
-    // 112 router entries (BTR: current Router + superseded core Router), 43 MEV
-    // entries (7 BTR Coop executors); no duplicate keys. Bump with the maps.
+    // 112 router entries (BTR: current Router + superseded core Router), 50 MEV
+    // entries (7 BTR Coop executors + 7 searcher executors seen on BTR's pool);
+    // no duplicate keys. Bump with the maps.
     expect(KNOWN_ROUTERS.size).toBe(112);
-    expect(KNOWN_MEV.size).toBe(43);
+    expect(KNOWN_MEV.size).toBe(50);
     // every representative is on one of the two maps (disjointness is locked above)
     for (const [, entry] of [...FLOW_ROUTERS, ...FLOW_SEARCHERS]) {
       expect(KNOWN_ROUTERS.has(entry) || KNOWN_MEV.has(entry)).toBe(true);
