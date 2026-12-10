@@ -21,6 +21,17 @@
 //! From gen8 the keeper also bids through FastLane's shared AuctionHandler,
 //! matched on calldata word 5 (`searcherToAddress`), never on `to` alone.
 //!
+//! LP PnL (`lp_pnl_usd`, crate::lp): each book's proxy names the vault
+//! (LPManager) making it, `lpManagerAddress()`: the crypto vault (HJLP over
+//! WMON, USDC, WETH, cbBTC), the XAUt vault and one per xStock book. A
+//! vault's share token is `getLiquidityToken()` and a share holds the
+//! vault's token balances (its book orders are virtual) plus what it lent
+//! to yield vaults (`vaultTotalDeposits`, absent on the xStock
+//! implementation: a revert there reads as 0), pro rata. The high-water
+//! fee mints shares, so it shows through the supply. Deposits are
+//! whitelisted and nearly all shares sit with one address: in practice this
+//! is the vault's own PnL, not outside LPs'.
+//!
 //! Quotes: the book helper's `assembleOrderbooksFromOrders(proxy, 60)` per
 //! book (the proxy view includes the vault's virtual liquidity), walked
 //! within ±2000 bps of the pair mid, the taker fee on top. Today's adapter
@@ -41,8 +52,8 @@ use alloy_primitives::{
 use alloy_sol_types::sol;
 use async_trait::async_trait;
 use mpamm_core::{
-    ChainCx, DecodeCx, EntryPoint, FinalBlock, GasRelay, GasSources, HistoryRevision, QuoteCx, RevisionSource, Venue,
-    VenueError,
+    ChainCx, DayCx, DecodeCx, EntryPoint, FinalBlock, GasRelay, GasSources, HistoryRevision, QuoteCx, RevisionSource,
+    Venue, VenueError,
 };
 use mpamm_registry::{parse_address, Registry};
 use mpamm_ring::{Addr, TopicFilter, WatchSet};
@@ -64,6 +75,43 @@ sol! {
     event OrderPlaced(address indexed owner, address indexed initiator, uint64 order_id, bool indexed isAsk, uint128 quantity, uint72 price, uint128 passive_shares, uint128 passive_fee, uint128 aggressive_shares, uint128 aggressive_value, uint128 aggressive_fee, bool market_only, bool post_only);
     // The book helper: each side best level first, raw prices and shares.
     function assembleOrderbooksFromOrders(address lobAddress, uint24 maxPriceLevels) view returns (uint72[] bidPrices, uint128[] bidShares, uint72[] askPrices, uint128[] askShares);
+    // LP vaults (LPManager): a book proxy names its vault.
+    function lpManagerAddress() view returns (address);
+    function getLiquidityToken() view returns (address);
+    function getTokensCount() view returns (uint256);
+    // Eight words (the token, then its listing parameters).
+    function tokens(uint256 index) view returns (address token, uint256 f1, uint256 f2, uint256 f3, uint256 f4, uint256 f5, uint256 f6, bytes32 f7);
+    function vaultTotalDeposits(uint8 index) view returns (uint256);
+    function totalSupply() view returns (uint256);
+    function balanceOf(address owner) view returns (uint256);
+}
+
+/// The vaults' share supplies and every (vault, token) holding at one block,
+/// lent-out amounts included.
+async fn vault_reads(
+    rpc: &mpamm_chain::Rpc,
+    vaults: &[(Address, Address)],
+    slots: &[(usize, u8, Address)],
+    at: At,
+) -> Result<(Vec<U256>, Vec<U256>), VenueError> {
+    let supply: Vec<(Address, totalSupplyCall)> = vaults.iter().map(|&(_, lt)| (lt, totalSupplyCall {})).collect();
+    let bal: Vec<(Address, balanceOfCall)> =
+        slots.iter().map(|&(v, _, tk)| (tk, balanceOfCall { owner: vaults[v].0 })).collect();
+    let lent: Vec<(Address, vaultTotalDepositsCall)> =
+        slots.iter().map(|&(v, i, _)| (vaults[v].0, vaultTotalDepositsCall { index: i })).collect();
+    let supply = call_many(rpc, &supply, at).await?.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let bal = call_many(rpc, &bal, at).await?;
+    let lent = call_many(rpc, &lent, at).await?;
+    let mut held = Vec::with_capacity(slots.len());
+    for (b, l) in bal.into_iter().zip(lent) {
+        let l = match l {
+            Ok(x) => x,
+            Err(e) if e.to_string().contains("execution reverted") => U256::ZERO,
+            Err(e) => return Err(e),
+        };
+        held.push(b?.saturating_add(l));
+    }
+    Ok((supply, held))
 }
 
 /// Book depth asked per quote: enough for the largest probed notional.
@@ -575,6 +623,60 @@ impl Venue for Hanji {
 
     fn gas_sources(&self) -> Result<Option<GasSources>, VenueError> {
         Ok(Some(gas()))
+    }
+
+    async fn lp_pnl_usd(&self, cx: &DayCx<'_>) -> Result<Option<f64>, VenueError> {
+        let close = At::Number(cx.close);
+        let proxies: Vec<(Address, lpManagerAddressCall)> =
+            KNOWN_MARKETS.iter().map(|k| (from_addr(&addr(k.proxy)), lpManagerAddressCall {})).collect();
+        let mut managers: Vec<Address> = Vec::new();
+        for m in call_many(cx.rpc, &proxies, close).await? {
+            let m = m?;
+            if m != Address::ZERO && !managers.contains(&m) {
+                managers.push(m);
+            }
+        }
+        let lts: Vec<(Address, getLiquidityTokenCall)> =
+            managers.iter().map(|&m| (m, getLiquidityTokenCall {})).collect();
+        let counts: Vec<(Address, getTokensCountCall)> = managers.iter().map(|&m| (m, getTokensCountCall {})).collect();
+        let lts = call_many(cx.rpc, &lts, close).await?;
+        let counts = call_many(cx.rpc, &counts, close).await?;
+        let mut vaults = Vec::with_capacity(managers.len());
+        let mut index = Vec::new();
+        for (v, ((&m, lt), n)) in managers.iter().zip(lts).zip(counts).enumerate() {
+            vaults.push((m, lt?));
+            // Tokens listed by the close; one listed later holds 0 at the open.
+            for i in 0..u8::try_from(n?).map_err(|_| VenueError::Chain("Hanji: token count".into()))? {
+                index.push((v, i));
+            }
+        }
+        let toks: Vec<(Address, tokensCall)> =
+            index.iter().map(|&(v, i)| (vaults[v].0, tokensCall { index: U256::from(i) })).collect();
+        let toks = call_many(cx.rpc, &toks, close).await?;
+        let mut slots = Vec::with_capacity(index.len());
+        for (&(v, i), tk) in index.iter().zip(toks) {
+            slots.push((v, i, tk?.token));
+        }
+        let (supply_open, held_open) = vault_reads(cx.rpc, &vaults, &slots, At::Number(cx.open)).await?;
+        let (supply_close, held_close) = vault_reads(cx.rpc, &vaults, &slots, close).await?;
+        let mut days: Vec<crate::lp::VaultDay> = (0..vaults.len())
+            .map(|v| crate::lp::VaultDay {
+                supply_open: supply_open[v],
+                per_open: supply_open[v],
+                per_close: supply_close[v],
+                held: Vec::new(),
+            })
+            .collect();
+        for (s, &(v, _, tk)) in slots.iter().enumerate() {
+            let token = cx.registry.token_by_address(&to_addr(tk));
+            days[v].held.push(crate::lp::Held {
+                token_key: token.map(|(k, _)| k.to_string()),
+                decimals: token.map_or(0, |(_, t)| t.decimals),
+                open: held_open[s],
+                close: held_close[s],
+            });
+        }
+        crate::lp::vaults_pnl_usd(&days, |k| cx.pricer.usd_per_token(k)).map_err(VenueError::NotReady)
     }
 
     /// Today's `historyRevisions`, same ids (applied once per database).
