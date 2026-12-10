@@ -5,6 +5,7 @@ import { useDashboard } from '../store';
 import { hexA, venueColor, CH } from '../theme';
 import { continuousQuoteRuns, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
 import { QuoteClock, easeSpan, type Span } from '../lib/quote-viewport';
+import { STALE_AFTER_MS } from '../lib/freshness';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
 /** Animation repaint cap: 15–20 fps depending on where vsync lands. The trace
@@ -124,9 +125,11 @@ export function QuoteCanvas() {
   const paintRef = useRef<(fresh: boolean) => void>(() => {});
   const clock = useMemo(() => new QuoteClock(), []);
   const sceneRef = useRef<Scene | null>(null);
+  const buildRef = useRef<() => void>(() => {});
   const spanRef = useRef<{ key: string; span: Span; at: number } | null>(null);
-  // `dirty`: a paint is owed for new data; `plotW`: the last paint's plot width
-  const motion = useRef({ animating: false, visible: true, dirty: false, plotW: 0 });
+  // `dirty`: a paint is owed for new data; `plotW`: the last paint's plot width;
+  // `builtAt`: wall time of the last scene build
+  const motion = useRef({ animating: false, visible: true, dirty: false, plotW: 0, builtAt: 0 });
 
   const draw = () => {
     const now = Date.now();
@@ -289,7 +292,15 @@ export function QuoteCanvas() {
         w - padR - 4, above ? padT + 10 + slot * 11 : h - padB - 4 - slot * 11);
     }
   };
-  // rebuilt every render so it closes over the latest theme / quotes
+  // rebuilt every render so they close over the latest theme / quotes
+  buildRef.current = () => {
+    const now = Date.now();
+    const cexRef = d.referenceFor(d.pair);
+    const chips: VenueMeta[] = [...d.displayVenues, ...d.baselines, ...(cexRef ? [cexRef] : [])];
+    const active = chips.filter((v) => d.venueToggles[v.id]);
+    sceneRef.current = buildScene(active, d.series, d.quotes?.rows ?? [], d.pair, d.size, clock.endAt(now) - QUOTE_WINDOW_MS);
+    motion.current.builtAt = now;
+  };
   paintRef.current = (fresh) => {
     draw();
     if (fresh) recordCanvasDraw(d.quotes);
@@ -306,6 +317,9 @@ export function QuoteCanvas() {
       const gap = Math.max(FRAME_MS, MIN_SHIFT_PX * QUOTE_WINDOW_MS / (m.plotW || 1));
       if (!m.dirty && t - paintedAt < gap) return;
       paintedAt = t;
+      // a stalled stream still slides out of the window: rebuild so stale
+      // edge labels and the old range drop with it
+      if (Date.now() - m.builtAt > STALE_AFTER_MS) buildRef.current();
       const fresh = m.dirty;
       m.dirty = false;
       paintRef.current(fresh);
@@ -337,12 +351,8 @@ export function QuoteCanvas() {
   // only repaint. The loop paints it on its next frame; without the loop it
   // paints here, unless off-screen.
   useEffect(() => {
-    const now = Date.now();
-    if (d.quotes) clock.observe(quoteFrameTime(d.quotes), now);
-    const cexRef = d.referenceFor(d.pair);
-    const chips: VenueMeta[] = [...d.displayVenues, ...d.baselines, ...(cexRef ? [cexRef] : [])];
-    const active = chips.filter((v) => d.venueToggles[v.id]);
-    sceneRef.current = buildScene(active, d.series, d.quotes?.rows ?? [], d.pair, d.size, clock.endAt(now) - QUOTE_WINDOW_MS);
+    if (d.quotes) clock.observe(quoteFrameTime(d.quotes), Date.now());
+    buildRef.current();
   }, [d.frame, d.quotes, d.venueToggles, d.venues, d.pair, d.size, d.series]);
   useEffect(() => {
     const m = motion.current;

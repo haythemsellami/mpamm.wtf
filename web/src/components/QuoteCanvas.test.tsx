@@ -157,6 +157,19 @@ describe('QuoteCanvas motion', () => {
     expect(runCalls.n).toBe(2 * built);
   });
 
+  it('rebuilds the scene during a stall, once per stale period', () => {
+    act(() => root.render(<QuoteCanvas />));
+    const built = runCalls.n;
+    vi.setSystemTime(101_000);
+    frame();
+    expect(runCalls.n).toBe(built); // 1 s since the last build
+    vi.setSystemTime(102_000);
+    frame();
+    expect(runCalls.n).toBe(2 * built); // past 1.5 s: window and labels move on
+    frame();
+    expect(runCalls.n).toBe(2 * built);
+  });
+
   it('pauses while the canvas is off-screen and resumes on return', () => {
     let observe: IntersectionObserverCallback = () => {};
     vi.stubGlobal('IntersectionObserver', class {

@@ -1,7 +1,7 @@
 /**
- * Viewport math for the live quote chart. The canvas repaints every animation
- * frame, so the time window and the value axis must be continuous functions of
- * wall time rather than jumps on data arrival. Quote LEVELS stay step-drawn
+ * Viewport math for the live quote chart. The canvas repaints between data
+ * frames (capped, see QuoteCanvas), so the time window and the value axis must
+ * be continuous functions of wall time rather than jumps on data arrival. Quote LEVELS stay step-drawn
  * (a quote holds until replaced; interpolating between two quotes would invent
  * prices that never existed) — only the viewport is smoothed.
  */
