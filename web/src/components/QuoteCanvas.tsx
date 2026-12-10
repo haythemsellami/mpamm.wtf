@@ -3,18 +3,18 @@ import { useEffect, useMemo, useRef } from 'react';
 import { QUOTE_CHART_WINDOW_MS, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
 import { hexA, venueColor, CH } from '../theme';
-import { continuousQuoteRuns, heldAtEdge, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, type QuotePoint } from '../lib/quote-series';
+import { continuousQuoteRuns, heldAtEdge, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, type QuotePoint } from '../lib/quote-series';
 import { QuoteClock, easeSpan, type Span } from '../lib/quote-viewport';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
 
-/** A run ending at the venue's newest sample holds that level to the right edge
- *  (a quote holds until replaced). Earlier runs end where their level was
- *  replaced or lost, so they stop there. */
+/** A run ending at the venue's newest sample holds that level toward the right
+ *  edge (`holdEnd`: a quote holds until replaced, or until it goes stale).
+ *  Earlier runs end where their level was replaced or lost, so they stop there. */
 function holdToEdge(run: QuotePoint[], points: readonly QuotePoint[], endTs: number): QuotePoint[] {
   const last = run[run.length - 1];
   if (!last || last !== points[points.length - 1]) return run;
-  return [...run, { ...last, ts: Math.max(last.ts, endTs) }];
+  return [...run, { ...last, ts: holdEnd(last.ts, endTs) }];
 }
 
 /**

@@ -1,4 +1,5 @@
 import { QUOTE_CHART_WINDOW_MS, type QuoteRow, type QuoteSnapshot } from '@shared';
+import { STALE_AFTER_MS } from './freshness';
 
 export interface QuotePoint {
   block: number;
@@ -67,8 +68,8 @@ export function appendQuoteSnapshot(
  *  Points before `fromTs` are not dropped: the last one stays as the ANCHOR of
  *  the run that continues into the window, so the level held across the left
  *  edge is drawn from the edge instead of popping in at the first in-window
- *  sample. A run made only of pre-window points is discarded (its level ended
- *  before the window began), except that a live run is kept so it can hold. */
+ *  sample. A run made only of pre-window points is discarded, the venue's newest
+ *  run included: its last quote is older than the window, so nothing holds. */
 export function continuousQuoteRuns(
   points: readonly QuotePoint[],
   side: 'bid' | 'ask' | 'both',
@@ -99,7 +100,7 @@ export function continuousQuoteRuns(
     else run.push(point);
     prior = point;
   }
-  if (run.length) runs.push(run);
+  flush();
   return runs;
 }
 
@@ -112,6 +113,13 @@ export function heldAtEdge(points: readonly QuotePoint[], fromTs: number): Quote
   }
   return held;
 }
+
+/** Where the newest level stops being drawn: held to the window edge `endTs`
+ *  (a quote holds until replaced), but no longer than the stale-badge threshold
+ *  past its own sample, so a stalled stream shows a gap instead of live-looking
+ *  flat lines. */
+export const holdEnd = (lastTs: number, endTs: number): number =>
+  Math.max(lastTs, Math.min(endTs, lastTs + STALE_AFTER_MS));
 
 /**
  * OFF-SCALE quotes. One backstop side (Capricorn's one-sided bid at −1529bps)
