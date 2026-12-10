@@ -597,6 +597,39 @@ export interface Fill {
   markoutsBps: (number | null)[];
 }
 
+/** Log index carried by a fill's deterministic `venue-txHash-logIndex` id (its
+ *  trailing digits; 0 when there are none — same rule as `FILL_LOG_INDEX_SQL`
+ *  in the server store). Log indexes are block-wide, so within one block they
+ *  also order the transactions. */
+export function fillLogIndex(id: string): number {
+  const m = /(\d+)$/.exec(id);
+  return m ? Number(m[1]) : 0;
+}
+
+/** Newest-first chain order: ts, then block, then log index, then id (total).
+ *  `ts` is the block timestamp in whole seconds and Monad lands several blocks
+ *  per second, so ts alone left same-second blocks in arbitrary order (the
+ *  tape showed block N above N+1). ts leads only because it is indexed; on one
+ *  chain it never disagrees with block order. */
+export function compareFillsDesc(a: FillCursor, b: FillCursor): number {
+  return b.ts - a.ts || b.blockNumber - a.blockNumber || fillLogIndex(b.id) - fillLogIndex(a.id)
+    || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+}
+
+/** A fill's position in `compareFillsDesc` order — the /api/fills keyset cursor. */
+export type FillCursor = Pick<Fill, 'id' | 'ts' | 'blockNumber'>;
+
+/** `?before=` value `<ts>:<block>:<id>`: self-contained (no row lookup), so it
+ *  keeps paging even when that row was pruned or never persisted. */
+export function fillCursor(f: FillCursor): string {
+  return `${f.ts}:${f.blockNumber}:${f.id}`;
+}
+
+export function parseFillCursor(s: string): FillCursor | undefined {
+  const m = /^(\d{1,16}):(\d{1,16}):(.{1,128})$/.exec(s);
+  return m ? { ts: Number(m[1]), blockNumber: Number(m[2]), id: m[3] } : undefined;
+}
+
 // ──────────────────────────────────────────────────────────────────────────
 // Volume (docs/architecture.md: data model)
 // ──────────────────────────────────────────────────────────────────────────
