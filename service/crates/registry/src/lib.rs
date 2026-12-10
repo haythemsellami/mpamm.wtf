@@ -54,6 +54,13 @@ pub struct Token {
     pub base_asset: Option<String>,
     /// The rebasing xStock an ERC-4626 share holds.
     pub underlying_x_stock: Option<String>,
+    /// Tether's own USDT (USDT0): its USDT-terms price is 1, read from no book.
+    #[serde(default)]
+    pub is_usdt: bool,
+    /// Its `usd_cross` book is too thin to anchor bp-scale spreads: a stable
+    /// cross priced from it is indicative.
+    #[serde(default)]
+    pub thin_usd_cross: bool,
 }
 
 impl Token {
@@ -96,6 +103,10 @@ pub struct Pair {
     pub wrap_basis_override: Option<String>,
     /// Wrapper basis on an asset quote leg (e.g. WBTCBTC).
     pub quote_wrap_basis_symbol: Option<String>,
+    /// A stable/stable market (USDC/USDT0): `base` and `quote` are token keys,
+    /// and its reference is the ratio of the legs' USDT-terms prices.
+    #[serde(default)]
+    pub stable_cross: bool,
 }
 
 impl Pair {
@@ -117,6 +128,9 @@ pub struct Registry {
     pub tokens: IndexMap<String, Token>,
     pub assets: IndexMap<String, Asset>,
     pub pairs: Vec<Pair>,
+    /// Registry markets this build does not serve, held out of `pairs`.
+    #[serde(skip)]
+    pub unported: Vec<String>,
 }
 
 /// `0x` + 40 hex digits, any case.
@@ -134,7 +148,13 @@ pub fn parse_address(s: &str) -> Option<[u8; 20]> {
 
 impl Registry {
     pub fn parse(json: &str) -> Result<Self, String> {
-        let r: Registry = serde_json::from_str(json).map_err(|e| format!("registry: {e}"))?;
+        let mut r: Registry = serde_json::from_str(json).map_err(|e| format!("registry: {e}"))?;
+        // Stable/stable crosses (the TypeScript service's #182) need a
+        // reference this service doesn't compute yet (the USDT-terms ratio of
+        // the legs, from Binance and Kraken books). Held out, they are
+        // unregistered here: venues drop their trades, the API never lists them.
+        r.unported = r.pairs.iter().filter(|p| p.stable_cross).map(|p| p.symbol.clone()).collect();
+        r.pairs.retain(|p| !p.stable_cross);
         r.validate()?;
         Ok(r)
     }
@@ -280,6 +300,15 @@ mod tests {
         assert_eq!(r.markout_horizons_s, [0, 5, 10, 30, 60]);
         assert_eq!(r.tokens["XAUT0"].address, "0x01bFF41798a0BcF287b996046Ca68b395DbC1071", "checksum case kept");
         assert_eq!(r.tokens["WSPYX"].underlying_x_stock.as_deref(), Some("SPYx"));
+        assert!(r.tokens["USDT0"].is_usdt && r.tokens["AUSD"].thin_usd_cross && !r.tokens["USDC"].is_usdt);
+    }
+
+    #[test]
+    fn stable_crosses_are_held_back() {
+        let r = Registry::get();
+        assert_eq!(r.unported, ["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]);
+        assert!(r.pairs.iter().all(|p| !p.stable_cross));
+        assert!(r.pair_of("USDC/USDT0").is_none() && r.markets().all(|m| m != "USDT0/AUSD"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import type { PublicClient } from 'viem';
-import type { Fill, NoteCode, QuoteRow, VenueMeta } from '@shared';
+import type { CexId, Fill, NoteCode, QuoteRow, VenueMeta } from '@shared';
 import type { getLogsChunked } from '../chain/rpc.js';
 import type { UsdPricer } from '../pricer.js';
 import type { Config } from '../config.js';
@@ -347,6 +347,10 @@ export interface ReferenceRegistry {
    *  the quote asset or stable cross. This is the bps anchor + markout mark —
    *  like-for-like with what actually trades on-chain (docs/legacy/architecture.md: pair-terms reference). */
   midForPair(market: string): number;
+  /** The mid of one book a stable/stable cross's leg is read from
+   *  (stableLegBooks: Binance USDCUSDT, Kraken AUSD/USD and USDT/USD). 0 while
+   *  that book is down: every cross priced from it is then unmarked. */
+  stableBookMid(cex: CexId, symbol: string): number;
   /** 24h change % for a base asset. */
   changePctFor(base: string): number;
   /** taker-walk benchmark rows for every tracked pair, each routed to and tagged

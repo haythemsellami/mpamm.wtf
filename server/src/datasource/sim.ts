@@ -1,6 +1,6 @@
 import { BaseSource } from './index.js';
 import {
-  MARKETS, SIZES_USD, HISTORY_START_UTC, ASSETS, pairOf, cexForBase, depthSizes, CURVE_OFFSETS_S,
+  MARKETS, SIZES_USD, HISTORY_START_UTC, ASSETS, pairOf, refCexOf, isStableCross, depthSizes, CURVE_OFFSETS_S,
   type DataSourceMode, type DepthSnapshot, type MarketState, type QuoteSnapshot, type QuoteRow,
   type Fill, type DailyVolume, type VenueMeta, type Side, type FillCategory,
   type GasResponse, type VenueGasDaily,
@@ -68,7 +68,7 @@ export class SimDataSource extends BaseSource {
   private get mon(): number { return this.px.MON; }
   private set mon(v: number) { this.px.MON = v; }
   /** synthetic USD price for a market's base asset. */
-  private basePx(market: string): number { const b = pairOf(market)?.base; return (b && this.px[b]) || this.px.MON || 1; }
+  private basePx(market: string): number { const p = pairOf(market); if (p && isStableCross(p)) return 1; const b = p?.base; return (b && this.px[b]) || this.px.MON || 1; }
   /** synthetic USD price of a market's quote token — $1 for stables, the
    *  asset's own price when the pair is quoted in a crypto asset. */
   private quotePx(market: string): number { const p = pairOf(market); return (p?.quoteKind === 'asset' && this.px[p.quote]) || 1; }
@@ -280,9 +280,10 @@ export class SimDataSource extends BaseSource {
     const refIds = new Set(this.references.map((r) => r.id));
     for (const market of MARKETS) {
       if (baseline === true || (markets && !markets.has(market))) continue;
-      const base = pairOf(market)?.base ?? 'MON';
-      const refId = cexForBase(base);
-      if (!refIds.has(refId)) continue;
+      const pair = pairOf(market);
+      // a stable cross has no CEX walk (refCexOf undefined): live sends no row for it
+      const refId = pair ? refCexOf(pair) : 'bybit';
+      if (!refId || !refIds.has(refId)) continue;
       const takerBps = refId === 'kraken' ? config.krakenXstockTakerBps : refId === 'binance' ? config.binanceTakerBps : config.takerBps;
       const mid = this.midPx(market);
       for (const size of sizes) {

@@ -296,6 +296,11 @@ export function createThogammAdapter(): VenueAdapter {
       { id: 'xaut-wbtc-quote-basis', source: 'markets', from: '2026-09-04', markets: ['XAUt/BTC'] },
       { id: 'november-xstocks', source: 'markets', from: '2026-11-17', markets: PAIRS.filter((p) => ['SMHx', 'SPCXx', 'MUx', 'SKHYx'].includes(p.base)).map((p) => p.symbol) },
       { id: 'anthropic-xstock', source: 'markets', from: '2026-11-27', markets: PAIRS.filter((p) => p.base === 'ANTX').map((p) => p.symbol) },
+      // The stable/stable crosses, listed when the registry gained them. The
+      // first MakerSwapExecuted between two of USDC/USDT0/AUSD is block
+      // 109,280,211 (2026-09-30); a lifetime topic scan found 1,999 of them to
+      // 2026-12-08, about $2.40M (AUSD/USDC 1,779, AUSD/USDT0 123, USDC/USDT0 97).
+      { id: 'stable-crosses', source: 'markets', from: '2026-09-30', markets: ['USDC/USDT0', 'USDC/AUSD', 'USDT0/AUSD'] },
     ],
 
     discover: refresh,

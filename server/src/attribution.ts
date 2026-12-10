@@ -334,6 +334,56 @@ export const KNOWN_MEV: ReadonlyMap<string, string> = new Map([
   // 0xbbbbbbb38Bb56E3C5ee4a6742Ef54d658A46a08f is a CoopArb venue adapter leg
   // (143-v2.pools.json `coopArbAdapters`), not an executor: not listed.
   ['0xbbbbbbbb4a77ced2902712a5d153da7bcd5942c6', 'BTR Coop'],
+  // ── Searcher executors trading against BTR's pool (2026-12-08 sweep) ──────
+  // Each sampled tx below is a closed loop: it starts and ends in one token,
+  // BTR's pool is one leg, and no token moves to or from tx.from. Census
+  // figures count every tx with that tx.to over blocks 125,000,000–129,632,040
+  // (2026-11-24 to 2026-12-10). None is verified on Sourcify; function and
+  // error names are openchain selector lookups, and each gate was checked by
+  // replaying an evidence tx from another caller at its parent block. No
+  // caller wallet goes in KNOWN_MEV_OPERATORS: admission there needs a proven
+  // deployer or sole caller, and none is proven for these rows (0x9c8d…'s
+  // operator alone trades through 114 other wallets).
+  //
+  // 0x3aa1… and 0x88f4… — same bytecode, one owner (0x7296d0c5…), one brand.
+  // The owner made the first call to each, `0xc9187373(address)` naming its
+  // trading caller (0x082ed83b… on 0x3aa1…, 0x69a19057… on 0x88f4…), and is
+  // the only sender of `withdrawAll(address,address)` on both, paid to
+  // itself. Any other caller gets `Unauthorized()`, 0x88f4…'s caller on 0x3aa1…
+  // included: separate hot wallets, one operator. Census: 0x3aa1… 29,141 txs,
+  // 29,019 from 0x082ed83b…, last seen 2026-12-05; 0x88f4… 1,672 txs, 1,659
+  // of them `0x37ef4151` from 0x69a19057…, the rest the owner's admin calls.
+  // Profit stays in the executor until the owner withdraws.
+  ['0x3aa170eb8e94856c08458e8448f1376ccc0aacfe', 'Searcher 0x3aa1'],
+  ['0x88f4d53234b41ba68e14e637806e81638f4e4b5a', 'Searcher 0x3aa1'],
+  // 0x97ae… — 1,029 txs from five wallets (four send 216–288 each; nonces
+  // 554–5,060), packed calldata with no ABI selector; any other caller gets
+  // `NotSearcher()`. ERC-6909 netting on the v4 PoolManager, closed ERC20
+  // loops on the rest. Profit stays in the executor.
+  ['0x97aecdfc0e22e6f132ed9f6685ad8381935cd551', 'Searcher 0x97ae'],
+  // 0x9384… — the one row here that ANYONE can call: its txs replayed from an
+  // unrelated address at the parent block succeed. It is listed on trade shape
+  // alone. Its only function, `main_all(uint256,(address,address[],bytes32)[],
+  // uint256)` (0x05ee6a22), flash-borrows from the v4 PoolManager 0x188d586d…,
+  // loops through BTR's pool and a Curve pool, repays, and pays the profit
+  // (0.000517 USDC in tx 0x35400c7d…) to 0xe16428a3…, an address the calldata
+  // never names, so the contract hard-codes it. Census: 1,305 txs since
+  // 2026-12-07, all `main_all`, 80 succeeded, from 47 wallets at nonces
+  // 12,072–17,785: long-running bot wallets, not one-off users.
+  ['0x938490c3bc92f66d91f4606aff30ec490690d764', 'Searcher 0x9384'],
+  // 0xf19d… — 62 txs (2026-12-04 to 2026-12-05), all `0xa4ced7ff`, all from
+  // 0x1d917a87…; any other caller gets `Unauthorized()`. The sampled profit
+  // (0.44 USDC) is paid to that caller.
+  ['0xf19deea854456d23b8fc5e29c755a20f5ebcf34c', 'Searcher 0xf19d'],
+  // 0x9c8d… and 0x2672… — one operator (0x256ff38d…), one brand. Its
+  // `setOperatorRoot(bytes32)` (0x1ff76843) is the first tx to each, and an
+  // unrelated caller gets `NotOwner()`: only wallets the operator admits can
+  // trade, so its low-nonce fleet (114 wallets besides the operator, nonces
+  // 0–12, median 2) is its own. That gate is what separates it from the
+  // 0xb995… user-wallet fleet left out above. Census: 0x9c8d… 488 txs,
+  // 0x2672… 46. Profit stays in the executor.
+  ['0x9c8d15a4ce863aee115aa47016bdeb66342faa2c', 'Searcher 0x9c8d'],
+  ['0x26720c3502152815bad54fa521bceaec08fb52da', 'Searcher 0x9c8d'],
 ]);
 
 /** Searcher OPERATOR wallets → brand, matched against tx.FROM as the LAST

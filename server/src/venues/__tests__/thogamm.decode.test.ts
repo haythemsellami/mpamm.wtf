@@ -72,7 +72,7 @@ describe('ThogAMM pool discovery', () => {
 });
 
 describe('ThogAMM registered-market coverage', () => {
-  it('lists every base/stable and crypto/crypto pair supported by the reference model', () => {
+  it('lists every base/stable, crypto/crypto and stable/stable pair supported by the reference model', () => {
     expect(MARKETS.map((market) => market.market)).toEqual([
       'MON/USDC',
       'BTC/USDC',
@@ -92,6 +92,9 @@ describe('ThogAMM registered-market coverage', () => {
       'cbBTC/MON',
       'cbBTC/ETH',
       'WBTC/cbBTC',
+      'USDC/USDT0',
+      'USDC/AUSD',
+      'USDT0/AUSD',
       'XAUt/USDC',
       'XAUt/USDT0',
       'XAUt/AUSD',
@@ -100,9 +103,9 @@ describe('ThogAMM registered-market coverage', () => {
       'XAUt/BTC',
       'XAUt/cbBTC',
     ]);
-    expect(MARKETS).toHaveLength(25);
+    expect(MARKETS).toHaveLength(28);
     expect(new Set(MARKETS.flatMap((market) => [market.base.address, market.quote.address]))).toEqual(new Set(LIVE_TOKEN_ADDRESSES));
-    expect(BY_DIRECTION.size).toBe(50);
+    expect(BY_DIRECTION.size).toBe(56);
   });
 
   it('does not advertise pairs for a token absent from the on-chain registry', () => {
@@ -266,19 +269,19 @@ describe('ThogAMM fail-closed before discovery', () => {
 describe('ThogAMM mutable registry and xStocks', () => {
   const stockKeys = ['SPYX', 'QQQX', 'EWYX', 'NVDAX', 'TSLAX'];
   const current = [...LIVE_TOKEN_ADDRESSES, ...stockKeys.map((k) => TOKENS[k].address)];
-  it('covers all 75 non-stable crosses in the 13-token registry without duplicates', () => {
+  it('covers all 78 crosses in the 13-token registry (3 stable/stable) without duplicates', () => {
     const markets = thogammMarketsForTokens(current);
-    expect(markets).toHaveLength(75);
-    expect(indexThogammMarkets(markets).size).toBe(150);
+    expect(markets).toHaveLength(78);
+    expect(indexThogammMarkets(markets).size).toBe(156);
     expect(markets.filter((m) => stockKeys.includes(m.baseKey))).toHaveLength(50);
     for (const m of markets) if (stockKeys.includes(m.baseKey)) expect(m.base.decimals).toBe(18);
   });
   const novemberKeys = ['SMHX', 'SPCXX', 'MUX', 'SKHYX', 'ANTX'];
   const expanded = [...current, ...novemberKeys.map((key) => TOKENS[key].address)];
-  it('discovers 150 markets in the 18-token pool and keeps wrapped shares separate', () => {
+  it('discovers 153 markets in the 18-token pool and keeps wrapped shares separate', () => {
     const markets = thogammMarketsForTokens(expanded);
-    expect(markets).toHaveLength(150);
-    expect(indexThogammMarkets(markets).size).toBe(300);
+    expect(markets).toHaveLength(153);
+    expect(indexThogammMarkets(markets).size).toBe(306);
     for (const key of novemberKeys) {
       const token = TOKENS[key];
       expect(markets.find((m) => m.market === `${token.symbol}/USDC`)).toMatchObject({ baseKey: key, base: token });
@@ -386,5 +389,37 @@ describe('ThogAMM mutable registry and xStocks', () => {
     const oldMarkets = new Set(thogammMarketsForTokens(current).map((m) => m.market));
     expect(november).toEqual(thogammMarketsForTokens(expanded).map((m) => m.market).filter((m) => !oldMarkets.has(m)).sort());
     expect(adapter.gasRevisions).toEqual([{ id: 'params-pushed-topic', from: '2026-10-22' }]);
+  });
+});
+
+describe('ThogAMM stable/stable crosses', () => {
+  /**
+   * A real cross fill, recorded (fixtures/thogamm-stable-cross-fill.json):
+   * https://monadscan.com/tx/0x7a9ad43ddf6f1e756b6ca0de82936e333da962b997bca425a0e965b5566a0a57
+   * block 116,417,480 · log 59. 933.557939 AUSD in, 933.338147 USDC out: a buy
+   * of USDC on USDC/AUSD at 1.000235 AUSD per USDC.
+   */
+  it('decodes a recorded AUSD -> USDC swap on USDC/AUSD, units checked against its transfers', () => {
+    const fx = JSON.parse(readFileSync(new URL('./fixtures/thogamm-stable-cross-fill.json', import.meta.url), 'utf8'));
+    const swaps = createThogammAdapter().logSources().find((s) => s.key === 'swaps')!;
+    const decoded = decodeEventLog({ abi: swaps.events as any, data: fx.log.data, topics: fx.log.topics, strict: true }) as any;
+    expect(decoded.eventName).toBe('MakerSwapExecuted');
+    const moved = (token: string) => BigInt(fx.transfers.find((t: any) => t.token === token.toLowerCase()).value);
+    expect(moved(TOKENS.AUSD.address)).toBe(decoded.args.amountIn);
+    expect(moved(TOKENS.USDC.address)).toBe(decoded.args.amountOut);
+
+    const log = { ...fx.log, ...decoded, transactionHash: fx.transactionHash, blockNumber: BigInt(fx.blockNumber) };
+    const fill = decodeThogammSwap(log, BY_DIRECTION, fx.timestamp * 1000, usdForToken)!;
+    expect(fill).toMatchObject({ id: `thogamm-${fx.transactionHash}-59`, market: 'USDC/AUSD', side: 'buy', blockNumber: 116_417_480 });
+    expect(fill.baseAmount).toBeCloseTo(933.338147, 6);
+    expect(fill.usd).toBeCloseTo(933.557939, 6);                    // the AUSD leg, at $1
+    expect(fill.execPx).toBeCloseTo(933.557939 / 933.338147, 12);   // AUSD per USDC
+  });
+
+  it('lists the three crosses for its live pool and backfills them from its first cross swap', () => {
+    expect(MARKETS.map((m) => m.market)).toEqual(expect.arrayContaining(['USDC/USDT0', 'USDC/AUSD', 'USDT0/AUSD']));
+    expect(createThogammAdapter().historyRevisions).toContainEqual(
+      { id: 'stable-crosses', source: 'markets', from: '2026-09-30', markets: ['USDC/USDT0', 'USDC/AUSD', 'USDT0/AUSD'] },
+    );
   });
 });

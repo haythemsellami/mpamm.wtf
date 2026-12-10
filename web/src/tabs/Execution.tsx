@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { SIZES_USD, TOKENS, baseTokenOf, cexForBase, pairOf, wrapBasisFor, type DepthSnapshot, type VenueMeta, type QuoteRow } from '@shared';
+import { SIZES_USD, TOKENS, baseTokenOf, cexForBase, isIndicativeRef, isStableCross, pairOf, stableCrossRefLabel, stableLegBooks, wrapBasisFor, type DepthSnapshot, type VenueMeta, type QuoteRow } from '@shared';
 import { useDashboard } from '../store';
 import { connectLiveDepth } from '../lib/api';
 import { useViewport } from '../lib/viewport';
@@ -81,7 +81,11 @@ export function ExecutionTab() {
   const chips: VenueMeta[] = [...shown, ...pairBaselines, ...(ref ? [ref] : [])];
   // active = chips the user has enabled (all registry venues default on).
   const active = chips.filter((v) => d.venueToggles[v.id]);
-  const refName = ref?.name ?? 'the CEX reference';
+  // a stable cross has no CEX venue: its reference is named by the books its legs read
+  const pairInfo = pairOf(pair);
+  const crossRef = pairInfo && isStableCross(pairInfo) ? stableCrossRefLabel(pairInfo) : undefined;
+  const indicative = !!pairInfo && isIndicativeRef(pairInfo);
+  const refName = crossRef ?? ref?.name ?? 'the CEX reference';
   const refLabel = ref ? ref.name : 'The reference';
   // taker fee shown = the selected pair's CEX row fee (Bybit ~10bps, Binance VIP9 ~2.25bps),
   // else that CEX's configured fee: no row is live during a Kraken closure.
@@ -165,6 +169,13 @@ export function ExecutionTab() {
     const p = pairOf(pair);
     if (!p) return [];
     const notes: string[] = [];
+    if (isStableCross(p)) {
+      // no base-asset book and no CEX walk: the mid is the USDT-terms ratio of the two legs
+      notes.push(`${pair} is a stable/stable cross. Its reference is the USDT-terms ratio of its two legs: ${refName}. No CEX book is walked, so there is no taker benchmark row.`);
+      if (indicative) notes.push(`Indicative only: Kraken AUSD/USD is a thin book (about 1.7 bps wide with about $0.9k at the touch on 2026-12-08), so one $1k order moves the AUSD mid by about ±0.85 bps, the size of the spreads measured here. Read this pair’s bps and markouts as indicative, not as a precise benchmark.`);
+      if ([p.base, p.quote].some((k) => stableLegBooks(k)?.some((b) => b.cex === 'kraken'))) notes.push('Historical markouts need an archive of both legs, and Kraken keeps no keyless one, so this pair is marked live only.');
+      return notes;
+    }
     const wrapSym = wrapBasisFor(p); // per-pair: WBTC pairs adjust, cbBTC pairs are parity
     const baseSym = p.symbol.split('/')[0];
     const underlying = baseTokenOf(p.base)?.underlyingXStock;
@@ -182,15 +193,17 @@ export function ExecutionTab() {
     }
     if (usdBase) notes.push(`The reference uses ${underlying ? `the ${underlying} token book` : 'the actual xStock token book'} on Kraken, with its market hours and status. Historical markouts are unavailable without a matching book archive; live markouts are collected while the feed is running.`);
     return notes;
-  }, [pair, refName]);
+  }, [pair, refName, indicative]);
 
   return (
     <div>
       <div style={{ padding: '18px 18px 10px' }}>
         <div style={{ fontSize: 14, fontWeight: 600, letterSpacing: '.06em' }}>REALTIME EXECUTION COMPARISON</div>
         <div style={{ fontSize: 11, color: C.dim3, marginTop: 6, lineHeight: 1.55, maxWidth: 880 }}>
-          Last 60s of quotes for the selected pair at the chosen notional. Spreads are quoted vs the <span style={{ color: C.text3 }}>{refName}</span> reference BBO mid.{' '}
-          <span style={{ color: C.text3 }}>{refLabel}</span> walks the live book for the requested size and overlays the configured taker fee ({taker} bps each side) for a size-sensitive execution comparison.
+          Last 60s of quotes for the selected pair at the chosen notional. Spreads are quoted vs the <span style={{ color: C.text3 }}>{refName}</span> reference {crossRef ? 'mid' : 'BBO mid'}{indicative ? <span style={{ color: C.amber }}> (indicative)</span> : null}.{' '}
+          {crossRef
+            ? 'A stable/stable cross has no CEX book to walk, so no taker benchmark is shown.'
+            : <><span style={{ color: C.text3 }}>{refLabel}</span> walks the live book for the requested size and overlays the configured taker fee ({taker} bps each side) for a size-sensitive execution comparison.</>}
         </div>
       </div>
 
@@ -248,7 +261,7 @@ export function ExecutionTab() {
 
       {/* QUOTE */}
       <Panel style={{ margin: '0 18px 14px' }}>
-        <PanelHead icon="~" title="QUOTE" sub={`${pair} · ${sizeLabel(size)} · last 60s`}
+        <PanelHead icon="~" title="QUOTE" sub={`${pair} · ${sizeLabel(size)} · last 60s${indicative ? ' · indicative reference' : ''}`}
           right={<div style={{ fontSize: 9, color: C.faint2 }}>solid = ask · dashed = bid · ★ = tightest · vs CEX = realized buy vs {refName} (+ = worse)</div>} />
         {/* flex row: the plot ends where the legend column begins, so quotes can
             never render underneath it (no absolute overlay). The canvas re-measures
