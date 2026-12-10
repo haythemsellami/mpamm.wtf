@@ -9,7 +9,7 @@ import { createServer, type Server } from 'node:http';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
-import { MARKETS, STREAM_PATH, LEADERBOARD_WINDOW_DAYS, type MarketsResponse, type MarketState, type StreamMessage, type StreamState } from '@shared';
+import { MARKETS, STREAM_PATH, LEADERBOARD_WINDOW_DAYS, type DailyVolume, type MarketsResponse, type MarketState, type StreamMessage, type StreamState } from '@shared';
 import type { DataSource } from './datasource/index.js';
 import { config } from './config.js';
 import { venueMeta } from './venues/registry.js';
@@ -335,7 +335,19 @@ export function startServer(source: DataSource): Server {
     // ?scope is accepted but informational (audit I7).
     const from = typeof req.query.from === 'string' ? req.query.from : undefined;
     const to = typeof req.query.to === 'string' ? req.query.to : undefined;
-    let days = source.getVolume();
+    // BTR LP PnL rides on each day, with its breakdown where one exists; a day
+    // with LP PnL but no volume still appears, so no LP day is dropped.
+    const lpByDay = new Map(source.lpNavSeries().map((d) => [d.utcDay, d]));
+    // a day with no LP row carries no LP key (the client shows a dash); a row with no price carries btr: null (unpriced)
+    const withLp = (d: DailyVolume): DailyVolume => {
+      const lp = lpByDay.get(d.utcDay);
+      return lp ? { ...d, lpPnlNavUsd: { btr: lp.pnlUsd }, lpPnlBreakdownUsd: { btr: lp.breakdown } } : d;
+    };
+    const volume = source.getVolume();
+    const seen = new Set(volume.map((d) => d.utcDay));
+    let days = [...volume, ...[...lpByDay.keys()].filter((k) => !seen.has(k)).map((utcDay) => ({ utcDay, byVenue: {}, partial: false }))]
+      .sort((a, b) => (a.utcDay < b.utcDay ? -1 : a.utcDay > b.utcDay ? 1 : 0))
+      .map(withLp);
     if (from) days = days.filter((d) => d.utcDay >= from);
     if (to) days = days.filter((d) => d.utcDay <= to);
     res.json(days);

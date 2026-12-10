@@ -273,6 +273,11 @@ export const config = {
   gasSliceChunks: num('GAS_SLICE_CHUNKS', 600),
   /** idle sleep between gas tail passes once caught up to head (ms). */
   gasTailMs: num('GAS_TAIL_MS', 60_000),
+  /** BTR LP NAV tracker: re-arm delay once caught up (lp-nav-tracker.ts). */
+  lpNavTailMs: num('LP_NAV_TAIL_MS', 300_000),
+  /** BTR LP NAV tracker, opt-in (LP_NAV_METRIC=on, default off). Its pre-v14 walk reads
+   *  archive logs (archive RPC) and its v14 sampler makes eth_calls, so it runs only when enabled. */
+  lpNavMetric: (env.LP_NAV_METRIC ?? 'off').toLowerCase() === 'on',
 } as const;
 
 // Archive backups without an archive primary are a no-op that LOOKS configured:

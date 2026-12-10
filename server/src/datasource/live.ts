@@ -17,6 +17,9 @@ import { FillAttributor } from '../attribution.js';
 import { pairMidSeries, supportsHistoricalReference } from '../history/cex.js';
 import { curveComplete, curvePoints } from '../markout-curves.js';
 import { GasTracker } from '../gas.js';
+import { LP_NAV_CURSOR_KEY, LpNavTracker } from '../lp-nav-tracker.js';
+import { LpNavDaysCache, type LpNavDay } from '../lp-nav.js';
+import { BTR_POOL } from '../venues/btr.js';
 import { DepthWorkerClient } from '../depth/worker-client.js';
 import { config } from '../config.js';
 import {
@@ -1804,6 +1807,20 @@ export class LiveDataSource extends BaseSource {
     config.gasSliceChunks,
     archiveRpcGeneration,
   );
+  /** BTR LP PnL (lp-nav-tracker.ts). Its own cursor and loop, like gas: a read
+   *  failure here never holds the fill cursor. A sample under 10 min old is priced
+   *  at the live price; an older one at the closed-day CEX archive at its own time
+   *  (never the live price for the past). */
+  private lpNav = new LpNavTracker(
+    archiveClient,
+    this.store,
+    (code, msg, venue) => this.noteOnce(code, msg, venue),
+    BTR_POOL,
+    { usdPerToken: (symbol: string) => this.pricer.usdPerToken(symbol) },
+    this.closedPrices,
+    () => archiveUnavailable(),
+    archiveRpcGeneration,
+  );
   /** fill attribution — UNKNOWN → DIRECT / "Router - X" from tx.to (best-effort;
    *  stays on during failover — per-fill lookups are live-path cheap, unlike crawls). */
   private attributor = new FillAttributor(publicClient, ADAPTERS);
@@ -2087,6 +2104,7 @@ export class LiveDataSource extends BaseSource {
     this.snapshotWriter = new SnapshotWriter(config.dbPath);
     this.storeWriter = this.snapshotWriter;
     this.gas.setWriter(this.snapshotWriter);
+    this.lpNav.setWriter(this.snapshotWriter);
     this.store.sealWrites();
     // every venue an adapter declares, not just its first: a reset can name any of them
     for (const vid of ADAPTERS.flatMap((a) => a.venues().map((v) => v.id))) {
@@ -2167,6 +2185,7 @@ export class LiveDataSource extends BaseSource {
     // history horizon, later passes tail forward) — independent of the fills
     // pipeline on purpose: a gas-source failure must never hold the fill cursor.
     if (config.gasMetric) this.gas.start();
+    if (config.lpNavMetric) this.lpNav.start();
     // Deferred markout backfills retry on a TIMER, not just at boot: a day's
     // CEX archive publishes after the day closes, and "marks itself when it
     // lands" must not depend on a deploy happening to restart the process. Each
@@ -2321,6 +2340,7 @@ export class LiveDataSource extends BaseSource {
     if (this.rediscoverTimer) clearInterval(this.rediscoverTimer);
     if (this.remarkTimer) clearInterval(this.remarkTimer);
     this.gas.stop();
+    this.lpNav.stop();
     const finalPersist = this.persist(true);
     const depthStop = this.depthWorker.stop();
     REFERENCES.stop();
@@ -2337,6 +2357,14 @@ export class LiveDataSource extends BaseSource {
       return;
     }
     this.depthWorker.setDemand(market, active);
+  }
+
+  /** BTR LP PnL per UTC day, from the stored increments (lp-nav.ts lpNavDays).
+   *  A day with an unpriced non-zero increment carries pnlUsd null, never 0.
+   *  Recomputed only when the tracker's cursor has moved (LpNavDaysCache). */
+  private lpNavDaysCache = new LpNavDaysCache();
+  lpNavSeries(): LpNavDay[] {
+    return this.lpNavDaysCache.get(String(this.store.getMeta(LP_NAV_CURSOR_KEY) ?? ''), () => this.store.lpNavDayGroups(BTR_POOL));
   }
 
   /** QUOTE_UPDATE_BURN series — straight from daily_gas (tiny table). */

@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { MARKOUT_HORIZONS, type DailyVolume, type Fill, type GasDay } from '@shared';
 import type { CurveRow } from './markout-curves.js';
+import type { LpNavGroup, LpNavKind } from './lp-nav.js';
 
 type Stmt = ReturnType<DatabaseSync['prepare']>;
 /** One fill's derived markout curve (server/src/markout-curves.ts). */
@@ -13,6 +14,30 @@ export type CurveWrite = { id: string; curveBps: (number | null)[] };
  *  error, so a deleted fill can't wedge every later snapshot; the caller
  *  decides whether to retry. */
 export type SnapshotResult = { unmatchedCurves: string[] };
+/** One LP NAV increment of one leg (lp-nav.ts): the change in value per share at
+ *  one index event (pre-v14, logIndex ≥ 0) or one sampled v14 step (logIndex −1).
+ *  Key (pool, leg, block, logIndex). `raw` is a decimal string (signed). `usd` is
+ *  null when the value is non-zero and has no price. */
+export interface LpNavIncRow {
+  pool: string;
+  leg: string;
+  block: number;
+  logIndex: number;
+  ts: number;
+  kind: LpNavKind;
+  raw: string;
+  usd: number | null;
+}
+/** The LP state of one leg as of the tracker cursor (seeds the next pass). */
+export interface LpNavStateRow {
+  pool: string;
+  leg: string;
+  block: number;
+  indexWad: string;
+  supply: string;
+  decimals: number;
+  lpToken: string | null;
+}
 
 /**
  * SQLite persistence (docs/architecture.md: data model). The DB is the source of truth for history:
@@ -164,6 +189,8 @@ export class VolumeStore {
   private fillStmt!: Stmt;
   private gasStmt!: Stmt;
   private curveStmt!: Stmt;
+  private lpNavIncStmt!: Stmt;
+  private lpNavStateStmt!: Stmt;
 
   constructor(path = 'data/mpamm.db', readOnly = false) {
     if (readOnly) {
@@ -247,6 +274,30 @@ export class VolumeStore {
         txs      INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (utc_day, venue_id)
       );
+      -- BTR LP NAV increments (lp-nav-tracker.ts): one row per index event or sampled step.
+      -- Additive table, no SCHEMA_VERSION bump: existing history is untouched.
+      CREATE TABLE IF NOT EXISTS lp_nav_inc (
+        pool      TEXT    NOT NULL,
+        leg       TEXT    NOT NULL,
+        block     INTEGER NOT NULL,
+        log_index INTEGER NOT NULL,
+        ts        INTEGER NOT NULL,
+        kind      TEXT    NOT NULL,
+        raw       TEXT    NOT NULL,
+        usd       REAL,
+        PRIMARY KEY (pool, leg, block, log_index)
+      );
+      CREATE INDEX IF NOT EXISTS lp_nav_inc_pool_ts ON lp_nav_inc (pool, ts);
+      CREATE TABLE IF NOT EXISTS lp_nav_state (
+        pool       TEXT    NOT NULL,
+        leg        TEXT    NOT NULL,
+        block      INTEGER NOT NULL,
+        index_wad  TEXT    NOT NULL,
+        supply     TEXT    NOT NULL,
+        decimals   INTEGER NOT NULL,
+        lp_token   TEXT,
+        PRIMARY KEY (pool, leg)
+      );
     `);
     // additive migration (PRAGMA-guarded, no reset): fills gained px_approx so a
     // persisted approximate-price fill keeps its exclusion flag across restarts —
@@ -307,6 +358,12 @@ export class VolumeStore {
       INSERT INTO daily_gas (utc_day, venue_id, mon, txs) VALUES (?, ?, ?, ?)
       ON CONFLICT(utc_day, venue_id) DO UPDATE SET mon = mon + excluded.mon, txs = txs + excluded.txs`);
     this.curveStmt = this.db.prepare(`UPDATE fills SET curve_bps = ? WHERE id = ?`);
+    this.lpNavIncStmt = this.db.prepare(`
+      INSERT INTO lp_nav_inc (pool, leg, block, log_index, ts, kind, raw, usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(pool, leg, block, log_index) DO NOTHING`);
+    this.lpNavStateStmt = this.db.prepare(`
+      INSERT INTO lp_nav_state (pool, leg, block, index_wad, supply, decimals, lp_token) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(pool, leg) DO UPDATE SET block = excluded.block, index_wad = excluded.index_wad, supply = excluded.supply, decimals = excluded.decimals, lp_token = excluded.lp_token`);
   }
 
   async readSnapshot<T>(read: () => Promise<T>): Promise<T> {
@@ -468,6 +525,46 @@ export class VolumeStore {
       this.db.exec('ROLLBACK');
       throw e;
     }
+  }
+
+  /**
+   * LP NAV increments AND the tracker cursor in ONE transaction (lp-nav-tracker.ts).
+   * Keyed on (pool, leg, block, logIndex): re-walking a range inserts nothing new,
+   * so a retry never duplicates. Leg state is replaced as of the cursor.
+   */
+  applyLpNav(rows: LpNavIncRow[], states: LpNavStateRow[], cursorKey: string, cursorVal: string): void {
+    this.assertWritable();
+    this.db.exec('BEGIN');
+    try {
+      for (const r of rows) {
+        this.lpNavIncStmt.run(r.pool.toLowerCase(), r.leg.toLowerCase(), r.block, r.logIndex, r.ts, r.kind, r.raw, r.usd);
+      }
+      for (const s of states) {
+        this.lpNavStateStmt.run(s.pool.toLowerCase(), s.leg.toLowerCase(), s.block, s.indexWad, s.supply, s.decimals, s.lpToken);
+      }
+      this.metaStmt.run(cursorKey, cursorVal);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  /** Stored LP state of every leg of one pool (empty before the first commit). */
+  lpNavStates(pool: string): LpNavStateRow[] {
+    const rows = this.db.prepare(`SELECT pool, leg, block, index_wad, supply, decimals, lp_token FROM lp_nav_state WHERE pool = ?`)
+      .all(pool.toLowerCase()) as Array<Record<string, any>>;
+    return rows.map((r) => ({ pool: r.pool, leg: r.leg, block: Number(r.block), indexWad: String(r.index_wad), supply: String(r.supply), decimals: Number(r.decimals), lpToken: r.lp_token ?? null }));
+  }
+
+  /** Per (UTC day, kind) totals of one pool's increments, for lpNavDays. */
+  lpNavDayGroups(pool: string): LpNavGroup[] {
+    const rows = this.db.prepare(`
+      SELECT ts - (ts % 86400) AS day, kind, COUNT(*) AS n, COALESCE(SUM(usd), 0) AS usd,
+             SUM(CASE WHEN usd IS NULL THEN 1 ELSE 0 END) AS unpriced
+      FROM lp_nav_inc WHERE pool = ? GROUP BY day, kind`)
+      .all(pool.toLowerCase()) as Array<Record<string, any>>;
+    return rows.map((r) => ({ day: Number(r.day), kind: r.kind as LpNavKind, n: Number(r.n), usd: Number(r.usd), unpriced: Number(r.unpriced) }));
   }
 
   /** Wipe one venue's gas series AND its scan metas in one transaction — the

@@ -5,6 +5,7 @@ import type {
 } from '@shared';
 import { QUOTE_CHART_WINDOW_MS } from '@shared';
 import { ExecutionHistory } from '../execution-history.js';
+import type { LpNavDay } from '../lp-nav.js';
 import { computeLeaderboard } from '../analytics.js';
 import { computeMarkoutCurves, type CurveRow } from '../markout-curves.js';
 
@@ -47,6 +48,8 @@ export interface DataSource {
   quoteStats(market: string, size: number): QuoteStatsResponse;
   /** QUOTE_UPDATE_BURN: per-venue quote-update gas per UTC day (Volume tab). */
   gasSeries(): GasResponse;
+  /** BTR LP PnL as NAV change per UTC day (lp-nav.ts). Empty where no tracker runs. */
+  lpNavSeries(): LpNavDay[];
   /** Last completed high-resolution depth snapshot, already serialized so an
    *  arbitrary number of viewers do not repeat JSON work on the main loop. */
   getDepth(market: string): DepthPublication | undefined;
@@ -125,6 +128,7 @@ export abstract class BaseSource extends EventEmitter implements DataSource {
 
   /** Default: no gas series. Live reads daily_gas; sim synthesizes one. */
   gasSeries(): GasResponse { return { days: [], approx: [] }; }
+  lpNavSeries(): LpNavDay[] { return []; }
 
   getDepth(market: string): DepthPublication | undefined { return this.depthLatest.get(market); }
 
