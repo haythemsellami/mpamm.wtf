@@ -42,8 +42,8 @@ describe('stable/stable markets in the registry', () => {
     expect(crosses.every((p) => tokenKeysForPair(p)?.[0] === p.base)).toBe(true);
   });
 
-  it('is referenced on Binance', () => {
-    expect(refCexOf(pairOf('USDC/USDT0')!)).toBe('binance');
+  it('has no CEX benchmark venue (no walk): its mid is a leg-book ratio', () => {
+    expect(refCexOf(pairOf('USDC/USDT0')!)).toBeUndefined();
     expect(refCexOf(pairOf('ETH/USDC')!)).toBe('binance');
     expect(refCexOf(pairOf('MON/USDC')!)).toBe('bybit');
   });

@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pairOf, assetOf, TOKENS, wrapBasisFor, isStableCross, type Pair } from '@shared';
+import { pairOf, assetOf, TOKENS, wrapBasisFor, isStableCross, stableLegBooks, type Pair } from '@shared';
 import { config } from '../config.js';
 
 /**
@@ -448,21 +448,23 @@ export function supportsHistoricalReference(market: string): boolean {
     && !(p.quoteKind === 'asset' && assetOf(p.quote)?.cex === 'kraken');
 }
 
-/** A stable leg's USDT-terms price has a keyless history: Binance's USDT book
- *  (USDC, USD1), or Tether's own USDT (USDT0, exactly 1). AUSD has none: Kraken
- *  keeps no keyless archive of AUSD/USD, so its stable crosses are live-only. */
+/** A stable leg's USDT-terms price has a keyless history when every book it
+ *  is read from is Binance's (USDC, USD1), or it has none (Tether's USDT0, 1).
+ *  AUSD has none: Kraken keeps no keyless archive of AUSD/USD, so its stable
+ *  crosses are live-only. */
 function stableLegHasHistory(token: string): boolean {
-  const t = TOKENS[token];
-  return !!t && (!!t.usdtCross || t.usdCross === 'USDT/USD');
+  const books = stableLegBooks(token);
+  return !!books && books.every((b) => b.cex === 'binance');
 }
 
-/** A stable leg's USDT-terms series over [fromMs, toMs), 1m closes like the
- *  live cross. Mirrors reference.ts usdtPerStable. */
+/** A stable leg's USDT-terms series over [fromMs, toMs): Binance 1s closes,
+ *  like a base leg, so every markout offset inside a minute reads its own
+ *  second. Mirrors reference.ts usdtPerStable. */
 async function stableUsdtSeries(token: string, fromMs: number, toMs: number): Promise<StepSeries | null> {
-  const t = TOKENS[token];
-  if (!t) return null;
-  if (t.usdtCross) return binanceKlineSeries(t.usdtCross, '1m', fromMs - STALE_SLOW_MS, toMs);
-  return t.usdCross === 'USDT/USD' ? { at: () => 1 } : null;
+  const books = stableLegBooks(token);
+  if (!books || !stableLegHasHistory(token)) return null;
+  if (!books.length) return { at: () => 1 };
+  return binanceKlineSeries(books[0].symbol, '1s', fromMs - STALE_BASE_MS, toMs);
 }
 
 /** A stable/stable market's mid: usdtPer(base) ÷ usdtPer(quote), like the live reference. */

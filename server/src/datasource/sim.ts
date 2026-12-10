@@ -281,8 +281,9 @@ export class SimDataSource extends BaseSource {
     for (const market of MARKETS) {
       if (baseline === true || (markets && !markets.has(market))) continue;
       const pair = pairOf(market);
+      // a stable cross has no CEX walk (refCexOf undefined): live sends no row for it
       const refId = pair ? refCexOf(pair) : 'bybit';
-      if (!refIds.has(refId)) continue;
+      if (!refId || !refIds.has(refId)) continue;
       const takerBps = refId === 'kraken' ? config.krakenXstockTakerBps : refId === 'binance' ? config.binanceTakerBps : config.takerBps;
       const mid = this.midPx(market);
       for (const size of sizes) {

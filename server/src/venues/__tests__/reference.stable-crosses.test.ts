@@ -58,13 +58,14 @@ describe('stable/stable quotes', () => {
   });
 });
 
-describe('stable legs (stableUsdt)', () => {
-  it('prices USDT0 at 1, USDC on Binance, AUSD via Kraken over USDT/USD', () => {
+describe('stable leg books (stableBookMid)', () => {
+  it('reads each leg book from its own CEX feed, 0 while it is down', () => {
     const r = createReferenceRegistry();
-    expect(r.stableUsdt('USDT0')).toBe(1);
-    expect(r.stableUsdt('USDC')).toBeCloseTo(USDC_USDT, 12);
-    expect(r.stableUsdt('AUSD')).toBeCloseTo(AUSD_IN_USDT, 12);
-    mids.delete('AUSD/USD');
-    expect(r.stableUsdt('AUSD')).toBe(0);
+    expect(r.stableBookMid('binance', 'USDCUSDT')).toBeCloseTo(USDC_USDT, 12);
+    expect(r.stableBookMid('kraken', 'AUSD/USD')).toBeCloseTo(AUSD_USD, 12);
+    expect(r.stableBookMid('kraken', 'USDT/USD')).toBeCloseTo(USDT_USD, 12);
+    mids.delete('USDT/USD');
+    expect(r.stableBookMid('kraken', 'USDT/USD')).toBe(0);
+    expect(r.midForPair('USDT0/AUSD')).toBe(0);
   });
 });

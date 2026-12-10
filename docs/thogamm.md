@@ -38,7 +38,12 @@ pairs (306 directions): the 150 non-stable/stable or non-stable/non-stable
 pairs, including 125 xStock pairs and XAUt/WBTC, plus the three stable/stable
 crosses (USDC/USDT0, USDC/AUSD, USDT0/AUSD). The crosses' history is backfilled by the
 `stable-crosses` markets revision from 2026-09-30, ThogAMM's first stable/stable
-swap: 1,999 swaps, about $2.40M, to 2026-12-08.
+swap: 1,999 swaps, about $2.40M, to 2026-12-08. A cross's reference is the
+ratio of its legs' USDT-terms books (Binance USDCUSDT; USDT0 = 1; Kraken
+AUSD/USD ÷ USDT/USD). Kraken's AUSD/USD is thin (about 1.7 bps wide with about
+$0.9k at the touch on 2026-12-08), so the two AUSD crosses are marked
+indicative and their markouts are live only; USDC/USDT0 is backfilled on
+Binance 1s klines.
 
 | Token | Monad ERC-20 (18 decimals) | Kraken v2 book |
 | --- | --- | --- |

@@ -7,10 +7,10 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
-  MARKETS, SIZES_USD, MARKOUT_HORIZONS, ASSETS, PAIRS, TOKENS, isStableCross, pairOf, refCexOf, CURVE_OFFSETS_S, curveMarkMs,
+  MARKETS, SIZES_USD, MARKOUT_HORIZONS, ASSETS, PAIRS, isStableCross, pairOf, refCexOf, stableLegBooks, CURVE_OFFSETS_S, curveMarkMs,
   type DataSourceMode, type MarkoutCurvesResponse, type MarketState, type QuoteSnapshot, type QuoteRow, type Fill, type DailyVolume,
   type LeaderboardResponse, type GasResponse, type NoteCode, type QuoteFrameTelemetry,
-  type QuoteHeadSource, type RealtimeHealth, type TailStatus, type Pair,
+  type QuoteHeadSource, type RealtimeHealth, type TailStatus, type Pair, type CexId,
 } from '@shared';
 import { allPreferAvailability, guardRpcRead, guardedClient, isAvailabilityFailure } from '../chain/failover.js';
 import { FillAttributor } from '../attribution.js';
@@ -112,37 +112,45 @@ export function realtimeCoverage(
   };
 }
 
-/** The stable tokens a stable/stable market prices from (USDC, USDT0, AUSD). */
-const STABLE_LEGS = [...new Set(PAIRS.filter(isStableCross).flatMap((p) => [p.base, p.quote]))];
-/** Each stable leg's book, in the shape checkReferenceStarvation reads. A leg
- *  with no Binance USDT book is Kraken's USD book (AUSD/USD). */
-const STABLE_LEG_BOOKS = STABLE_LEGS.map((key) => {
-  const t = TOKENS[key];
-  return t.usdtCross
-    ? { key, cex: 'binance', cexSymbol: t.usdtCross, symbol: key }
-    : { key, cex: 'kraken', cexSymbol: t.usdCross ?? key, symbol: key };
-});
+/** Every book a stable/stable cross's legs are read from (Binance USDCUSDT,
+ *  Kraken AUSD/USD and USDT/USD), once each, in the shape
+ *  checkReferenceStarvation reads. `symbol` lists the crosses a down book
+ *  unmarks, so the note names the book that is actually down. */
+export const STABLE_LEG_BOOKS = (() => {
+  const books = new Map<string, { key: string; cex: CexId; cexSymbol: string; crosses: string[] }>();
+  for (const pair of PAIRS.filter(isStableCross)) {
+    for (const leg of [pair.base, pair.quote]) {
+      for (const b of stableLegBooks(leg) ?? []) {
+        const key = `${b.cex}:${b.symbol}`;
+        const book = books.get(key) ?? { key, cex: b.cex, cexSymbol: b.symbol, crosses: [] };
+        if (!book.crosses.includes(pair.symbol)) book.crosses.push(pair.symbol);
+        books.set(key, book);
+      }
+    }
+  }
+  return [...books.values()].map(({ crosses, ...b }) => ({ ...b, symbol: crosses.join(', ') }));
+})();
 
 /** Capture the mutable CEX feeds synchronously, before the first RPC await in a
  *  frame. JavaScript cannot run feed callbacks inside this turn, so every
  *  adapter receives one immutable sizing/bps view even if the books move while
  *  its pinned chain calls are in flight. */
 export function captureReferenceFrame(
-  references: Pick<ReferenceRegistry, 'assetUsd' | 'midForPair' | 'quote'> & Partial<Pick<ReferenceRegistry, 'marketClosed' | 'stableUsdt'>>,
+  references: Pick<ReferenceRegistry, 'assetUsd' | 'midForPair' | 'quote'> & Partial<Pick<ReferenceRegistry, 'marketClosed' | 'stableBookMid'>>,
   sizesUsd: readonly number[],
   markets?: ReadonlySet<string>,
 ): {
   pricer: UsdPricer; monUsd: number; rows: QuoteRow[]; assetPrices: Map<string, number>; pairMids: Map<string, number>;
   /** base assets whose CEX reports the market closed at capture time */
   closedAssets: Set<string>;
-  /** stable legs' USDT-terms prices at capture time (0 = the leg's book is down) */
-  legUsdt: Map<string, number>;
+  /** STABLE_LEG_BOOKS' mids at capture time, by key (0 = that book is down) */
+  legBookMids: Map<string, number>;
 } {
   const assetPrices = new Map<string, number>();
   for (const key of Object.keys(ASSETS)) assetPrices.set(key, references.assetUsd(key));
   const closedAssets = new Set(Object.keys(ASSETS).filter((key) => references.marketClosed?.(key)));
   const pairMids = new Map(PAIRS.map((pair) => [pair.symbol, references.midForPair(pair.symbol)]));
-  const legUsdt = new Map(STABLE_LEGS.map((key) => [key, references.stableUsdt?.(key) ?? 0]));
+  const legBookMids = new Map(STABLE_LEG_BOOKS.map((b) => [b.key, references.stableBookMid?.(b.cex, b.cexSymbol) ?? 0]));
   const rows = references.quote(sizesUsd, markets);
   return {
     pricer: new UsdPricer(
@@ -154,7 +162,7 @@ export function captureReferenceFrame(
     assetPrices,
     pairMids,
     closedAssets,
-    legUsdt,
+    legBookMids,
   };
 }
 
@@ -163,7 +171,8 @@ export function captureReferenceFrame(
  *  xStock closure). Their rows are absent by design, and flagging the venue
  *  MISSING on every frame of every closure would be a false alarm. */
 export function expectedReferenceVenues(closedAssets: ReadonlySet<string>): string[] {
-  return [...new Set(PAIRS.filter((pair) => !closedAssets.has(pair.base)).map((pair) => refCexOf(pair)))];
+  // a stable cross has no CEX rows (no walk), so it expects no venue
+  return [...new Set(PAIRS.filter((pair) => !closedAssets.has(pair.base)).map(refCexOf).filter((id): id is CexId => !!id))];
 }
 
 /** Cursor-preserving availability retries use a real outage cadence, not the
@@ -4586,7 +4595,7 @@ export class LiveDataSource extends BaseSource {
     // Every registered pair/size is sampled once per block, even with no
     // viewers. Subscriptions control delivery only, never the retained dataset.
     const referenceFrame = captureReferenceFrame(REFERENCES, config.sizesUsd);
-    const { pricer: framePricer, monUsd, rows: refRows, assetPrices, pairMids, closedAssets, legUsdt } = referenceFrame;
+    const { pricer: framePricer, monUsd, rows: refRows, assetPrices, pairMids, closedAssets, legBookMids } = referenceFrame;
     // Surface a starving reference feed LOUDLY (state.notes): with no base mid
     // there are no reference rows, no venue bps anchors and no markouts for that
     // asset's pairs — they silently vanish from the UI otherwise (this is exactly
@@ -4604,9 +4613,9 @@ export class LiveDataSource extends BaseSource {
       };
       checkReferenceStarvation(Object.values(ASSETS), (k) => assetPrices.get(k) ?? 0, this.starvedSince, quoteStartedAt, starveIo,
         (k) => closedAssets.has(k) || !(WRAPPER_RATES.rate(ASSETS[k].token) > 0));
-      // A stable cross is unmarked while either leg's book is down (its mid
-      // reads 0 and its quote skips), so each leg is starvation-checked too.
-      checkReferenceStarvation(STABLE_LEG_BOOKS, (k) => legUsdt.get(k) ?? 0, this.starvedSince, quoteStartedAt, starveIo);
+      // A stable cross is unmarked while any of its legs' books is down (its
+      // mid reads 0 and its quote skips), so each book is starvation-checked too.
+      checkReferenceStarvation(STABLE_LEG_BOOKS, (k) => legBookMids.get(k) ?? 0, this.starvedSince, quoteStartedAt, starveIo);
     }
     const pinned = await resolveQuoteBlock(blockNumber, trigger.identity ?? this.headWatcher.identity(blockNumber));
     trigger.identity = pinned;

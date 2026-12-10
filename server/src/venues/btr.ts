@@ -401,6 +401,10 @@ export function createBtrAdapter(): VenueAdapter {
     // swaps were dropped at decode before this build). A 'markets' revision adds
     // only those fills; a lifetime replay would re-price the cross-quoted days and
     // drop every closed-day markout curve (docs/adapters.md, listing a market).
+    // Chain recount (HyperSync, both pools, to block 129,632,764 on 2026-12-10):
+    // 505 fills, about $330.7k (USDC/USDT0 396 $247.6k, USDC/AUSD 90 $77.3k,
+    // USDT0/AUSD 19 $5.9k), all on pool v2, the first at block 122,749,761
+    // (2026-11-16); 397 Swapped and 108 Swap14.
     historyRevisions: [
       { id: 'fill-time-usd', from: '2026-10-13' },
       { id: 'swap14-fills', from: '2026-12-08' },

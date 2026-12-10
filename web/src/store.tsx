@@ -477,10 +477,13 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       venuesById: byId,
     };
   }, [venues]);
-  // the CEX benchmark for a market, routed by base asset (Bybit for MON, Binance for BTC/ETH and stable crosses).
+  // the CEX benchmark for a market, routed by base asset (Bybit for MON, Binance
+  // for BTC/ETH). A stable cross has none: no CEX walk, its mid is a leg ratio.
   const referenceFor = useMemo(() => (market: string): VenueMeta | undefined => {
     const pair = pairOf(market);
-    return pair ? venuesById[refCexOf(pair)] : reference;
+    if (!pair) return reference;
+    const id = refCexOf(pair);
+    return id ? venuesById[id] : undefined;
   }, [venuesById, reference]);
 
   const api = useMemo<Dashboard>(() => ({

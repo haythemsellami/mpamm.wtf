@@ -101,6 +101,13 @@ export interface TokenInfo {
   usdtCross?: string;
   /** Kraken USD cross for USD-quoted xStock references; no assumed stable peg. */
   usdCross?: string;
+  /** This token IS Tether's USDT (USDT0 on Monad): its USDT-terms price is 1
+   *  exactly, read from no book. */
+  isUsdt?: true;
+  /** Its `usdCross` book is too thin to anchor bp-scale spreads (Kraken
+   *  AUSD/USD, 2026-12-08: ~1.7 bps wide, ~$0.9k at the touch, so one $1k order
+   *  moves the mid ~±0.85 bps). A stable cross priced from it is indicative. */
+  thinUsdCross?: true;
   /** the base ASSET this (non-stable) token represents when it is NOT the
    *  asset's canonical wrapper (e.g. cbBTC → 'BTC'; WBTC is already
    *  ASSETS.BTC.token). Lets `assetForToken` price alternative wrappers. */
@@ -156,8 +163,8 @@ const shareAssets = wrappedXStocks.map(([underlying, address]) => {
 
 export const TOKENS: Record<string, TokenInfo> = {
   USDC: { symbol: 'USDC', address: '0x754704bc059f8c67012fed69bc8a327a5aafb603', decimals: 6, stable: true, usdtCross: 'USDCUSDT', usdCross: 'USDC/USD' },
-  USDT0: { symbol: 'USDT0', address: '0xe7cd86e13ac4309349f30b3435a9d337750fc82d', decimals: 6, stable: true, usdCross: 'USDT/USD' }, // Tether's omnichain USDT — ≡ USDT, no cross
-  AUSD: { symbol: 'AUSD', address: '0x00000000efe302beaa2b3e6e1b18d08d69a9012a', decimals: 6, stable: true, usdCross: 'AUSD/USD' }, // no USDT cross; Kraken lists AUSD/USD
+  USDT0: { symbol: 'USDT0', address: '0xe7cd86e13ac4309349f30b3435a9d337750fc82d', decimals: 6, stable: true, usdCross: 'USDT/USD', isUsdt: true }, // Tether's omnichain USDT — ≡ USDT, no cross
+  AUSD: { symbol: 'AUSD', address: '0x00000000efe302beaa2b3e6e1b18d08d69a9012a', decimals: 6, stable: true, usdCross: 'AUSD/USD', thinUsdCross: true }, // no USDT cross; Kraken lists AUSD/USD
   USD1: { symbol: 'USD1', address: '0x111111d2bf19e43c34263401e0cad979ed1cdb61', decimals: 18, stable: true, usdtCross: 'USD1USDT' },
   WMON: { symbol: 'WMON', address: WMON_ADDRESS, decimals: 18, stable: false },
   MON: { symbol: 'MON', address: NATIVE_MON, decimals: 18, stable: false },
@@ -383,11 +390,37 @@ export function cexForBase(baseKey: string): CexId {
 export function isStableCross(pair: Pair): boolean {
   return pair.stableCross === true;
 }
-/** The CEX a market's reference is read from. A stable cross has no base-asset
- *  book, so it is benchmarked on Binance's USDT books (AUSD's leg is Kraken's
- *  AUSD/USD, see the reference registry). Every other market: its base asset's CEX. */
-export function refCexOf(pair: Pair): CexId {
-  return isStableCross(pair) ? 'binance' : cexForBase(pair.base);
+/** The CEX venue whose taker rows benchmark a market: its base asset's CEX.
+ *  A stable cross has none (no base-asset book, no CEX walk); its mid is the
+ *  ratio of its legs' books (stableLegBooks). */
+export function refCexOf(pair: Pair): CexId | undefined {
+  return isStableCross(pair) ? undefined : cexForBase(pair.base);
+}
+/** The books a stable's USDT-terms price is read from, in order: none for
+ *  Tether's USDT itself (1), its Binance USDT book (USDC, USD1), or its Kraken
+ *  USD book over Kraken's USDT/USD (AUSD). undefined = no source. */
+export function stableLegBooks(key: string): { cex: CexId; symbol: string }[] | undefined {
+  const t = TOKENS[key];
+  if (!t) return undefined;
+  if (t.isUsdt) return [];
+  if (t.usdtCross) return [{ cex: 'binance', symbol: t.usdtCross }];
+  return t.usdCross ? [{ cex: 'kraken', symbol: t.usdCross }, { cex: 'kraken', symbol: 'USDT/USD' }] : undefined;
+}
+/** A stable cross with a leg read from a thin book (TokenInfo.thinUsdCross):
+ *  its reference, bps anchor and markouts are indicative only. */
+export function isIndicativeRef(pair: Pair): boolean {
+  return isStableCross(pair) && [pair.base, pair.quote].some((k) => TOKENS[k]?.thinUsdCross === true);
+}
+/** "Kraken AUSD/USD ÷ USDT/USD over Binance USDCUSDT": where a stable cross's mid comes from. */
+export function stableCrossRefLabel(pair: Pair): string {
+  const leg = (key: string): string => {
+    const books = stableLegBooks(key);
+    if (!books) return `${key} (no source)`;
+    if (!books.length) return `${key} = 1`;
+    const cex = books[0].cex === 'binance' ? 'Binance' : 'Kraken';
+    return `${cex} ${books.map((b) => b.symbol).join(' ÷ ')}`;
+  };
+  return `${leg(pair.base)} over ${leg(pair.quote)}`;
 }
 
 /** Notional sizes (USD) probed per pair×side in the exec matrix. */
