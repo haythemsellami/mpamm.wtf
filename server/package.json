@@ -20,6 +20,5 @@
     "@mpamm/shared": "*",
     "viem": "^2.57.4"
   },
-  "devDependencies": {},
   "license": "AGPL-3.0-only"
 }

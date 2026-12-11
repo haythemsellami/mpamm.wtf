@@ -27,5 +27,8 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/haythemsellami/mpamm.wtf.git"
+  },
+  "overrides": {
+    "ws": "file:./shims/ws"
   }
 }
