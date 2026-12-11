@@ -1,0 +1,9 @@
+{
+  "name": "@mpamm/ws-shim",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Stands in for the `ws` package: Bun and browsers ship a native WebSocket, so nothing may download ws.",
+  "main": "index.js",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" }
+}
