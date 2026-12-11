@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { StreamSocket } from './stream-socket.js';
@@ -35,7 +34,7 @@ export function streamQuotes(quotes: QuoteSnapshot): QuoteSnapshot {
 /** Public frames are encoded once per topic. Slow snapshots replace pending
  * snapshots; durable fill updates either arrive in order or force a resync. */
 export class SubscriptionGateway {
-  readonly epoch = randomUUID();
+  readonly epoch = crypto.randomUUID();
   readonly metrics = { connections: 0, topics: 0, encodes: 0, rawBytes: 0, encodedBytes: 0, sentBytes: 0, coalesced: 0, slowClients: 0 };
   private groups = new Map<string, Group>();
   private sequences = new Map<string, number>();
