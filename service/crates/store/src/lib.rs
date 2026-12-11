@@ -283,6 +283,15 @@ impl Store {
             _ => {}
         }
         self.conn.execute_batch(SCHEMA)?;
+        // Added after schema 1 shipped: the column is added in place, so a
+        // database of this schema keeps its version.
+        let has_lp_pnl = self
+            .conn
+            .prepare("SELECT 1 FROM pragma_table_info('daily_volume') WHERE name = 'lp_pnl_usd'")?
+            .exists([])?;
+        if !has_lp_pnl {
+            self.conn.execute_batch("ALTER TABLE daily_volume ADD COLUMN lp_pnl_usd REAL;")?;
+        }
         history::migrate(&self.conn)?;
         self.set_meta("schema_version", SCHEMA_VERSION)?;
         Ok(())
@@ -420,6 +429,28 @@ impl Store {
         Ok(())
     }
 
+    /// Sets a closed day's LP PnL for a venue (a day with no trades gets a
+    /// zero-volume row). Volume upserts leave it alone.
+    pub fn set_lp_pnl(&self, day: &str, venue: &str, usd: f64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO daily_volume (utc_day, venue_id, lp_pnl_usd) VALUES (?1, ?2, ?3)
+             ON CONFLICT(utc_day, venue_id) DO UPDATE SET lp_pnl_usd = excluded.lp_pnl_usd",
+            params![day, venue, usd],
+        )?;
+        Ok(())
+    }
+
+    /// A closed day's stored LP PnL for a venue, if any.
+    pub fn lp_pnl(&self, day: &str, venue: &str) -> Result<Option<f64>> {
+        Ok(self
+            .conn
+            .query_row("SELECT lp_pnl_usd FROM daily_volume WHERE utc_day = ?1 AND venue_id = ?2", [day, venue], |r| {
+                r.get::<_, Option<f64>>(0)
+            })
+            .optional()?
+            .flatten())
+    }
+
     /// Sets a day's gas for a venue with its method (migration).
     pub fn set_gas(&self, day: &str, venue: &str, g: VenueGasDaily, method: GasMethod) -> Result<()> {
         self.conn.execute(
@@ -443,16 +474,23 @@ impl Store {
     /// migrated history flagged.
     pub fn volume_days(&self, today: &str) -> Result<Vec<DailyVolume>> {
         let mut days: BTreeMap<String, DailyVolume> = BTreeMap::new();
-        let mut stmt = self.conn.prepare("SELECT utc_day, venue_id, usd, swaps FROM daily_volume ORDER BY utc_day")?;
+        let mut stmt =
+            self.conn.prepare("SELECT utc_day, venue_id, usd, swaps, lp_pnl_usd FROM daily_volume ORDER BY utc_day")?;
         let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, f64>(2)?, r.get::<_, i64>(3)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, f64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, Option<f64>>(4)?,
+            ))
         })?;
         for row in rows {
-            let (day, venue, usd, swaps) = row?;
+            let (day, venue, usd, swaps, lp_pnl_usd) = row?;
             days.entry(day.clone())
                 .or_insert_with(|| DailyVolume { utc_day: day, by_venue: BTreeMap::new(), partial: false })
                 .by_venue
-                .insert(venue, VenueDaily { usd, swaps: swaps as u64 });
+                .insert(venue, VenueDaily { usd, swaps: swaps as u64, lp_pnl_usd });
         }
         let mut partial = self.conn.prepare("SELECT utc_day FROM day_meta WHERE partial != 0")?;
         for day in partial.query_map([], |r| r.get::<_, String>(0))? {

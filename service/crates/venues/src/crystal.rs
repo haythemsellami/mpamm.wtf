@@ -35,13 +35,20 @@
 //! 250 ms quote deadline on some frames; on the service's own node that trip
 //! is local. A leg's walk is cheap: the whole book unbanded measured ~253k
 //! gas (2026-11-27), far under the 8M each read carries.
+//!
+//! LP PnL (`lp_pnl_usd`, crate::lp): the vault is an ERC-20 share token and
+//! `previewWithdrawal(1e18)` is what one share withdraws (quote, base): the
+//! vault's whole balance inside Crystal (free + resting orders, no fee) pro
+//! rata. A day is supply(open) × Δ(that) at the close's prices.
+//! `claimFees` is unverified (no verified source): if it moves value out of
+//! the vault, it reads as a loss.
 
 use std::collections::HashSet;
 
 use alloy_primitives::{address, Address, U256};
 use async_trait::async_trait;
 use mpamm_core::{
-    ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasRelay, GasSources, HistoryRevision, QuoteCx,
+    ChainCx, DayCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasRelay, GasSources, HistoryRevision, QuoteCx,
     RevisionSource, Venue, VenueError,
 };
 use mpamm_registry::Registry;
@@ -104,9 +111,14 @@ pub mod abi {
         function market() view returns (address);
         function quoteAsset() view returns (address);
         function baseAsset() view returns (address);
+        function totalSupply() view returns (uint256);
+        function previewWithdrawal(uint256 shares) view returns (uint256 amountQuote, uint256 amountBase);
     }
 }
-use abi::{baseAssetCall, getMarketCall, getQuoteCall, marketCall, quoteAssetCall, MarketInfo, Trade};
+use abi::{
+    baseAssetCall, getMarketCall, getQuoteCall, marketCall, previewWithdrawalCall, quoteAssetCall, totalSupplyCall,
+    MarketInfo, Trade,
+};
 
 /// The vault's market, as discovery verified it.
 #[derive(Debug, Clone, PartialEq)]
@@ -494,6 +506,34 @@ impl Venue for Crystal {
             }],
             ..GasSources::default()
         }))
+    }
+
+    async fn lp_pnl_usd(&self, cx: &DayCx<'_>) -> Result<Option<f64>, VenueError> {
+        // A vault created during the day had no shares at the open.
+        if !crate::lp::has_code(cx.rpc, &[VAULT], cx.open).await?[0] {
+            return Ok(Some(0.0));
+        }
+        let one = U256::from(10u8).pow(U256::from(18u8));
+        let supply_open = call(cx.rpc, VAULT, &totalSupplyCall {}, At::Number(cx.open)).await?;
+        let per = previewWithdrawalCall { shares: one };
+        let open = call(cx.rpc, VAULT, &per, At::Number(cx.open)).await?;
+        let close = call(cx.rpc, VAULT, &per, At::Number(cx.close)).await?;
+        let held = |key: &str, open, close| crate::lp::Held {
+            token_key: cx.registry.tokens.get(key).map(|_| key.to_string()),
+            decimals: cx.registry.tokens.get(key).map_or(0, |t| t.decimals),
+            open,
+            close,
+        };
+        let day = crate::lp::VaultDay {
+            supply_open,
+            per_open: one,
+            per_close: one,
+            held: vec![
+                held(QUOTE_TOK, open.amountQuote, close.amountQuote),
+                held(BASE_TOK, open.amountBase, close.amountBase),
+            ],
+        };
+        crate::lp::vaults_pnl_usd(&[day], |k| cx.pricer.usd_per_token(k)).map_err(VenueError::NotReady)
     }
 
     fn history_revisions(&self) -> Vec<HistoryRevision> {

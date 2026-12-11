@@ -148,6 +148,17 @@ pub struct ChainCx<'a> {
     pub registry: &'a Registry,
 }
 
+/// What a closed UTC day's LP PnL can use: state at the day's opening and
+/// closing blocks (the first block at or after each midnight) and a pricer
+/// as of the close.
+pub struct DayCx<'a> {
+    pub rpc: &'a Rpc,
+    pub registry: &'a Registry,
+    pub pricer: &'a dyn Pricer,
+    pub open: u64,
+    pub close: u64,
+}
+
 /// A contract takers enter a venue through (compared with a transaction's
 /// `to` by the core's attribution). No `router` = the venue itself (a direct
 /// trade); a `router` name = the venue's own periphery.
@@ -273,6 +284,13 @@ pub trait Venue: Send + Sync {
     /// Re-costings of stored gas after a change to `gas_sources`.
     fn gas_revisions(&self) -> Vec<GasRevision> {
         Vec::new()
+    }
+
+    /// The day's USD PnL of the venue's liquidity providers (fees, spread and
+    /// inventory moves net of deposits and withdrawals). `None` = the venue
+    /// doesn't report it or can't price it.
+    async fn lp_pnl_usd(&self, _cx: &DayCx<'_>) -> Result<Option<f64>, VenueError> {
+        Ok(None)
     }
 
     /// The first UTC day of on-chain history, for lifetime replays.

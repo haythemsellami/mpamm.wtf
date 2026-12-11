@@ -108,7 +108,7 @@ fn volume_of(tx: &Transaction<'_>, day: &str, venue: &str) -> Result<VenueDaily>
         .query_row(
             "SELECT usd, swaps FROM daily_volume WHERE utc_day = ?1 AND venue_id = ?2",
             params![day, venue],
-            |r| Ok(VenueDaily { usd: r.get(0)?, swaps: r.get::<_, i64>(1)? as u64 }),
+            |r| Ok(VenueDaily { usd: r.get(0)?, swaps: r.get::<_, i64>(1)? as u64, lp_pnl_usd: None }),
         )
         .optional()?
         .unwrap_or_default())
@@ -116,7 +116,15 @@ fn volume_of(tx: &Transaction<'_>, day: &str, venue: &str) -> Result<VenueDaily>
 
 fn set_volume(tx: &Transaction<'_>, day: &str, venue: &str, v: VenueDaily) -> Result<()> {
     if v.swaps == 0 {
-        tx.execute("DELETE FROM daily_volume WHERE utc_day = ?1 AND venue_id = ?2", params![day, venue])?;
+        // A day with LP PnL but no trades keeps its row.
+        tx.execute(
+            "DELETE FROM daily_volume WHERE utc_day = ?1 AND venue_id = ?2 AND lp_pnl_usd IS NULL",
+            params![day, venue],
+        )?;
+        tx.execute(
+            "UPDATE daily_volume SET usd = 0, swaps = 0 WHERE utc_day = ?1 AND venue_id = ?2",
+            params![day, venue],
+        )?;
     } else {
         tx.execute(
             "INSERT INTO daily_volume (utc_day, venue_id, usd, swaps) VALUES (?1, ?2, ?3, ?4)
@@ -134,7 +142,7 @@ fn resum(tx: &Transaction<'_>, day: &str, venue: &str) -> Result<VenueDaily> {
         params![day, venue],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let v = VenueDaily { usd, swaps: swaps as u64 };
+    let v = VenueDaily { usd, swaps: swaps as u64, lp_pnl_usd: None };
     set_volume(tx, day, venue, v)?;
     Ok(v)
 }
@@ -155,7 +163,7 @@ fn gas_row(conn: &rusqlite::Connection, day: &str, venue: &str) -> Result<Option
 }
 
 fn totals(trades: &[Fill]) -> VenueDaily {
-    VenueDaily { usd: trades.iter().map(|t| t.usd).sum(), swaps: trades.len() as u64 }
+    VenueDaily { usd: trades.iter().map(|t| t.usd).sum(), swaps: trades.len() as u64, lp_pnl_usd: None }
 }
 
 fn advance(tx: &Transaction<'_>, venue: &str, spec: &str, cursor: u64) -> Result<()> {
@@ -344,11 +352,12 @@ impl Store {
         Ok(day)
     }
 
-    /// Whether the venue has any volume stored (a venue with none is new).
+    /// Whether the venue has any volume stored (a venue with none is new; a
+    /// row holding only LP PnL is not volume).
     pub fn has_volume(&self, venue: &str) -> Result<bool> {
         Ok(self
             .conn
-            .query_row("SELECT 1 FROM daily_volume WHERE venue_id = ?1 LIMIT 1", [venue], |_| Ok(()))
+            .query_row("SELECT 1 FROM daily_volume WHERE venue_id = ?1 AND swaps > 0 LIMIT 1", [venue], |_| Ok(()))
             .optional()?
             .is_some())
     }
@@ -440,7 +449,7 @@ impl Store {
                     &tx,
                     &r.day,
                     &r.venue_id,
-                    VenueDaily { usd: before.usd + add.usd, swaps: before.swaps + add.swaps },
+                    VenueDaily { usd: before.usd + add.usd, swaps: before.swaps + add.swaps, lp_pnl_usd: None },
                 )?;
             }
         }

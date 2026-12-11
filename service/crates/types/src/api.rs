@@ -594,7 +594,7 @@ mod tests {
 
         let day = DailyVolume {
             utc_day: "2026-11-27".into(),
-            by_venue: [("poe".to_string(), VenueDaily { usd: 10.0, swaps: 2 })].into(),
+            by_venue: [("poe".to_string(), VenueDaily { usd: 10.0, swaps: 2, lp_pnl_usd: None })].into(),
             partial: true,
         };
         let v = serde_json::to_value(StreamMessage::Volume(Box::new(day.clone()))).unwrap();

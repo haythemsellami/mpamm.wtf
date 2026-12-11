@@ -167,6 +167,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         let quote_venues = pipeline.venues.clone();
         let depth_venues = pipeline.venues.clone();
         let source_venues = pipeline.venues.clone();
+        let pnl_venues = pipeline.venues.clone();
         let pipe = tokio::spawn(pipeline.run(rx));
 
         // The hosted archive nodes, in order: history repairs read them.
@@ -320,6 +321,17 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
             Duration::from_secs(120),
             || mpamm_ring::live::now_ms() as f64,
             move |changed| marks_source.on_markouts(changed),
+        ));
+
+        // LP PnL of each closed day, for the venues that report it.
+        let pnl_source = source.clone();
+        tokio::spawn(crate::lp_pnl::run(
+            pnl_venues,
+            Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(10)),
+            registry,
+            prices.clone(),
+            writer.clone(),
+            move || pnl_source.volume_changed(),
         ));
 
         // History repairs: planned once the first block is known, then run

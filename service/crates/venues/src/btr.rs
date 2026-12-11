@@ -30,6 +30,24 @@
 //! the pricer's quote leg, else its base leg, else the block holds (no
 //! price is not a zero).
 //!
+//! LP PnL (`lp_pnl_usd`): every leg's LP shares are worth `liquidityIndex`
+//! (WAD, 1e18 at listing, `getAsset` word 4) of the leg's token each, and
+//! deposits and withdrawals mint and burn shares at that index without
+//! moving it. A day's PnL is Σ legs supply(open) × (index(close) −
+//! index(open)) at the close's price, both read at the first block of each
+//! UTC midnight: LP shares only (`lpToken.totalSupply`; treasury shares are
+//! left out), and shares minted or burned during the day are counted at the
+//! open's supply. A terminal write-down (index → 0) books as a loss.
+//! ponytail: not flow-adjusted; the exact term Σ ±shares × (index(close) −
+//! index at the mint/burn) needs the day's LP Transfer logs. While the index
+//! only rises within the day, the error is at most the day's gross minted +
+//! burned shares × the day's index change (gross flow / open supply, as a
+//! share of the leg's PnL). Upgrade path: add the Transfer term.
+//! Legs off the registry are left out, so the sum is partial until the
+//! registry lists them. A registered leg whose value moved but has no price
+//! yet (feeds still warming up after a start) fails the day so it is retried,
+//! never stored without that leg.
+//!
 //! Gas: BTR's keeper pushes marks (no logs) to each proxy's IMPLEMENTATION,
 //! never the proxy, so every implementation either proxy has run is a
 //! destination. An `Upgraded` to any other implementation is announced: the
@@ -43,7 +61,8 @@ use std::{
 use alloy_primitives::{address, Address, U256};
 use async_trait::async_trait;
 use mpamm_core::{
-    ChainCx, DecodeCx, EntryPoint, FinalBlock, GasSources, HistoryRevision, QuoteCx, RevisionSource, Venue, VenueError,
+    ChainCx, DayCx, DecodeCx, EntryPoint, FinalBlock, GasSources, HistoryRevision, QuoteCx, RevisionSource, Venue,
+    VenueError,
 };
 use mpamm_registry::{parse_address, Pair, Registry};
 use mpamm_ring::{Addr, TopicFilter, WatchSet};
@@ -51,7 +70,7 @@ use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, Ven
 use parking_lot::RwLock;
 
 use crate::{
-    chain::{call_many, At},
+    chain::{call, call_many, At},
     logs, quote_health,
     util::{addr_hex, b32_hex, fill_id, from_addr, from_units, short_hex, to_addr, to_f64, to_units},
 };
@@ -132,6 +151,9 @@ pub mod abi {
         function getAsset(address tk) view returns (Asset);
         function getRiskFlags(address tk) view returns (uint16);
         function storageVersion() view returns (uint256);
+        function getLegs() view returns (address[]);
+        function lpToken(address tk) view returns (address);
+        function totalSupply() view returns (uint256);
         struct SwapQuote {
             uint256 amountOut;
             uint256 amountIn;
@@ -153,7 +175,10 @@ pub mod abi {
         event Upgraded(address indexed implementation);
     }
 }
-use abi::{getAssetCall, getRiskFlagsCall, getSwapQuoteCall, storageVersionCall, Swapped, Upgraded};
+use abi::{
+    getAssetCall, getLegsCall, getRiskFlagsCall, getSwapQuoteCall, lpTokenCall, storageVersionCall, totalSupplyCall,
+    Swapped, Upgraded,
+};
 
 /// A registered pair two pool assets can trade as.
 #[derive(Debug, Clone, PartialEq)]
@@ -385,6 +410,40 @@ impl Btr {
             time_source: None,
         }))
     }
+}
+
+/// One leg's LP reads at a day's open and close (WAD indices, raw shares).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LegDay {
+    /// The registry token key; `None` = not registered (unpriced).
+    pub token_key: Option<String>,
+    pub decimals: u8,
+    pub supply_open: U256,
+    pub index_open: U256,
+    pub index_close: U256,
+}
+
+/// A day's LP PnL in USD: Σ supply(open) × Δindex × price over the
+/// registered legs (`usd` = USD per whole token, 0 = no price yet). Legs off
+/// the registry are left out, never valued at a default; `Ok(None)` when no
+/// leg is registered. A registered leg whose value moved but `usd` prices at
+/// 0 is an error (retry later), not a partial sum.
+pub fn day_lp_pnl_usd(legs: &[LegDay], usd: impl Fn(&str) -> f64) -> Result<Option<f64>, String> {
+    let mut total = None;
+    for l in legs {
+        let Some(key) = l.token_key.as_deref() else { continue };
+        let sum = total.get_or_insert(0.0);
+        if l.supply_open.is_zero() || l.index_close == l.index_open {
+            continue;
+        }
+        let px = usd(key);
+        if !positive(px) {
+            return Err(format!("{key} moved but has no price yet"));
+        }
+        let delta = to_f64(l.index_close) - to_f64(l.index_open);
+        *sum += from_units(l.supply_open, l.decimals) * delta / 1e18 * px;
+    }
+    Ok(total)
 }
 
 /// `x > 0`, false for NaN (today's `!(x > 0)` guards).
@@ -644,6 +703,46 @@ impl Venue for Btr {
             destinations: IMPLEMENTATIONS.iter().map(|a| to_addr(*a)).collect(),
             ..GasSources::default()
         }))
+    }
+
+    async fn lp_pnl_usd(&self, cx: &DayCx<'_>) -> Result<Option<f64>, VenueError> {
+        // Legs listed by the close; one listed later reads zero at the open.
+        let legs = call(cx.rpc, POOL, &getLegsCall {}, At::Number(cx.close)).await?;
+        let calls: Vec<(Address, getAssetCall)> = legs.iter().map(|&tk| (POOL, getAssetCall { tk })).collect();
+        let open = call_many(cx.rpc, &calls, At::Number(cx.open)).await?;
+        let close = call_many(cx.rpc, &calls, At::Number(cx.close)).await?;
+        let lp: Vec<(Address, lpTokenCall)> = legs.iter().map(|&tk| (POOL, lpTokenCall { tk })).collect();
+        let lp = call_many(cx.rpc, &lp, At::Number(cx.close)).await?;
+        let mut out = Vec::with_capacity(legs.len());
+        for (((tk, o), c), lp) in legs.iter().zip(open).zip(close).zip(lp) {
+            let (o, c, lp) = (o?, c?, lp?);
+            let index_open = U256::from(o.liquidityIndexWad.to::<u128>());
+            // An unlisted asset reads back zeroed: no shares at the open.
+            let supply_open = if index_open.is_zero() {
+                U256::ZERO
+            } else {
+                call(cx.rpc, lp, &totalSupplyCall {}, At::Number(cx.open)).await?
+            };
+            let token_key =
+                cx.registry.tokens.iter().find(|(_, t)| t.address_bytes() == to_addr(*tk)).map(|(k, _)| k.clone());
+            out.push(LegDay {
+                token_key,
+                decimals: c.decimals,
+                supply_open,
+                index_open,
+                index_close: U256::from(c.liquidityIndexWad.to::<u128>()),
+            });
+        }
+        let unlisted: Vec<String> = legs
+            .iter()
+            .zip(&out)
+            .filter(|(_, l)| l.token_key.is_none() && l.index_close != l.index_open)
+            .map(|(tk, _)| short_hex(&addr_hex(&to_addr(*tk))))
+            .collect();
+        if !unlisted.is_empty() {
+            tracing::warn!(target: "venues", "BTR LP PnL leaves out unregistered legs: {}", unlisted.join(", "));
+        }
+        day_lp_pnl_usd(&out, |k| cx.pricer.usd_per_token(k)).map_err(VenueError::NotReady)
     }
 
     fn history_revisions(&self) -> Vec<HistoryRevision> {

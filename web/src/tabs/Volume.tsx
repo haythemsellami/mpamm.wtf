@@ -4,7 +4,8 @@ import { useDashboard } from '../store';
 import { useViewport } from '../lib/viewport';
 import { defaultWindowStart } from '../lib/volume-window';
 import { C, pill, venueColor } from '../theme';
-import { fmtVolUsd } from '../lib/format';
+import { fmtVolUsd, pnlFmt } from '../lib/format';
+import { hasLpPnl, lpPnlBucket, lpPnlOf } from '../lib/lp-pnl';
 
 /** MM-DD from a 'YYYY-MM-DD' UTC day. */
 const mmdd = (utcDay: string): string => utcDay.slice(5);
@@ -267,7 +268,8 @@ export function VolumeTab() {
         kSwaps: '0', kPeak: f(0), kPeakDay: '—',
         kToday: f(0), kTodayChg: '▲ 0%', kTodaycss: C.green,
         since: '—',
-        legRows: series.map((s) => ({ id: s.id, name: s.name, color: s.color, vol: f(0), share: '0.0%', hidden: false })),
+        legRows: series.map((s) => ({ id: s.id, name: s.name, color: s.color, vol: f(0), share: '0.0%', pnl: '—', hidden: false })),
+        hasLpPnl: false, pnlSpan: '',
         legTotal: f(0), cumLine: '', cumArea: '', cumVenueLines: [] as { color: string; path: string }[], cumSigma: f(0),
         rangeLabel: '—', volScopeSpan: '', brkLabel: 'ALL-TIME',
         msBands: [] as { path: string; color: string }[],
@@ -577,6 +579,7 @@ export function VolumeTab() {
     const burnBrushStartLbl = mmdd(allDays[bWS].utcDay);
     const burnBrushEndLbl = mmdd(allDays[bWE].utcDay) + (allDays[bWE].partial ? ' · now' : '');
 
+    const pnlScope = lpPnlBucket(dB);
     return {
       volBars, volMaxLabel: f(maxT), volMidLabel: f(maxT / 2), volAxis: axis,
       kAll: f(allTot), k7: f(last7),
@@ -587,7 +590,12 @@ export function VolumeTab() {
       kTodayChg: todayChg == null ? (todayT > 0 ? '▲ ∞%' : '▲ 0%') : (todayChg >= 0 ? '▲ ' : '▼ ') + Math.abs(todayChg).toFixed(0) + '%',
       kTodaycss: todayChg == null ? (todayT > 0 ? C.green : C.faint2) : (todayChg >= 0 ? C.green : C.red),
       since,
-      legRows: totals.map((t) => ({ id: t.id, name: t.name, color: t.color, vol: f(t.tot), share: share(t.tot), hidden: hiddenVol.has(t.id) })),
+      legRows: totals.map((t) => {
+        // LP PnL of the latest bucket with a closed day, for venues that report it.
+        const pnl = pnlScope ? lpPnlOf(pnlScope.days, t.id) : null;
+        return { id: t.id, name: t.name, color: t.color, vol: f(t.tot), share: share(t.tot), pnl: pnl == null ? '—' : pnlFmt(pnl), hidden: hiddenVol.has(t.id) };
+      }),
+      hasLpPnl: hasLpPnl(allDays), pnlSpan: pnlScope ? bucketDate(pnlScope) : '',
       legTotal: f(winTot), cumLine, cumArea, cumVenueLines, cumSigma: f(cum),
       rangeLabel: bucketScope(volScope, dGran), volScopeSpan: bucketDate(volScope), brkLabel,
       msBands,
@@ -659,6 +667,8 @@ export function VolumeTab() {
     </div>
   );
   const isoAt = (i: number) => (nAll ? allDays[Math.max(0, Math.min(nAll - 1, i))].utcDay : '');
+
+  const legCols = vm.hasLpPnl ? '1fr 70px 44px 58px' : '1fr 70px 44px';
 
   return (
     <div>
@@ -764,27 +774,30 @@ export function VolumeTab() {
             </div>
           </div>
           {/* summary table — a real column now (was an absolute overlay hiding the newest bars) */}
-          <div style={{ flex: 'none', width: mobile ? 'auto' : 248, background: C.overlay, border: `1px solid ${C.line}`, padding: '8px 10px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 70px 44px', gap: '3px 8px', fontSize: 8.5, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line}` }}>
+          <div style={{ flex: 'none', width: mobile ? 'auto' : vm.hasLpPnl ? 314 : 248, background: C.overlay, border: `1px solid ${C.line}`, padding: '8px 10px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: legCols, gap: '3px 8px', fontSize: 8.5, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line}` }}>
               <div>VENUE</div><div style={{ textAlign: 'right' }}>{vm.rangeLabel}</div><div style={{ textAlign: 'right' }}>SHARE</div>
+              {vm.hasLpPnl && <div style={{ textAlign: 'right' }} title={`LP PnL in USD, ${vm.pnlSpan} (latest bucket with a closed day). Legs a venue cannot price are left out.`}>LP PNL</div>}
             </div>
             {vm.legRows.map((r) => (
               <button key={r.id} type="button" aria-pressed={!r.hidden}
                 title={r.hidden ? 'show in chart' : 'hide from chart'}
                 onClick={() => setHiddenVol((h) => toggleIn(h, r.id))}
-                style={{ display: 'grid', gridTemplateColumns: '1fr 70px 44px', gap: '3px 8px', fontSize: 10.5, padding: '4px 0', alignItems: 'center', width: '100%', cursor: 'pointer', opacity: r.hidden ? 0.4 : 1 }}>
+                style={{ display: 'grid', gridTemplateColumns: legCols, gap: '3px 8px', fontSize: 10.5, padding: '4px 0', alignItems: 'center', width: '100%', cursor: 'pointer', opacity: r.hidden ? 0.4 : 1 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <span style={{ width: 8, height: 8, borderRadius: 2, background: r.hidden ? 'transparent' : r.color, border: `1px solid ${r.color}`, flex: 'none' }} />
                   <span title={r.name} style={{ color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0, textDecoration: r.hidden ? 'line-through' : 'none' }}>{r.name}</span>
                 </div>
                 <div style={{ textAlign: 'right', color: C.text }}>{r.vol}</div>
                 <div style={{ textAlign: 'right', color: C.dim }}>{r.share}</div>
+                {vm.hasLpPnl && <div style={{ textAlign: 'right', color: C.text }}>{r.pnl}</div>}
               </button>
             ))}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 70px 44px', gap: '3px 8px', fontSize: 10.5, paddingTop: 6, marginTop: 3, borderTop: `1px solid ${C.line}` }}>
+            <div style={{ display: 'grid', gridTemplateColumns: legCols, gap: '3px 8px', fontSize: 10.5, paddingTop: 6, marginTop: 3, borderTop: `1px solid ${C.line}` }}>
               <div style={{ color: C.dim3 }}>TOTAL</div>
               <div style={{ textAlign: 'right', color: C.text, fontWeight: 600 }}>{vm.legTotal}</div>
               <div style={{ textAlign: 'right', color: C.dim }}>100%</div>
+              {vm.hasLpPnl && <div />}
             </div>
             <div style={{ fontSize: 8.5, color: C.faint2, marginTop: 5, textAlign: 'right' }}>{vm.volScopeSpan} · click a venue to hide/show</div>
           </div>
