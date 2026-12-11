@@ -2,22 +2,26 @@
 import { StrictMode } from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test';
-import { DashboardProvider, useDashboard, type Tab } from './store';
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import type { Tab } from './store';
 
-vi.mock('./lib/api', () => {
+// capture the real api before mocking it, so later test files get it back (bun's mock.module is process-wide)
+const realApi = await import('./lib/api');
+mock.module('./lib/api', () => {
   const pending = () => new Promise<never>(() => {});
   return {
-    fetchMarkets: vi.fn(pending),
-    fetchFills: vi.fn(pending),
-    fetchLeaderboard: vi.fn(pending),
-    fetchMarkoutCurves: vi.fn(pending),
-    fetchGas: vi.fn(pending),
-    fetchQuoteHistory: vi.fn(pending),
-    fetchQuoteStats: vi.fn(pending),
-    connectDashboardStream: vi.fn(() => () => {}),
+    fetchMarkets: mock(pending),
+    fetchFills: mock(pending),
+    fetchLeaderboard: mock(pending),
+    fetchMarkoutCurves: mock(pending),
+    fetchGas: mock(pending),
+    fetchQuoteHistory: mock(pending),
+    fetchQuoteStats: mock(pending),
+    connectDashboardStream: mock(() => () => {}),
   };
 });
+afterAll(() => { mock.module('./lib/api', () => realApi); });
+const { DashboardProvider, useDashboard } = await import('./store');
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -53,13 +57,13 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.append(container);
   root = null;
-  vi.clearAllMocks();
+  mock.clearAllMocks();
 });
 
 afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   document.body.replaceChildren();
-  vi.restoreAllMocks();
+  mock.restore();
 });
 
 describe('dashboard tab routing', () => {
@@ -78,7 +82,7 @@ describe('dashboard tab routing', () => {
     ['/unknown?pair=MON%2FUSDC#chart', '/?pair=MON%2FUSDC#chart', 'exec'],
   ] as const)('canonicalizes %s without dropping the query or hash', async (input, expected, tab) => {
     window.history.replaceState({ source: 'test' }, '', input);
-    const replace = vi.spyOn(window.history, 'replaceState');
+    const replace = spyOn(window.history, 'replaceState');
 
     await mount();
 
@@ -90,7 +94,7 @@ describe('dashboard tab routing', () => {
 
   it('pushes a route when tab state changes', async () => {
     window.history.replaceState(null, '', '/?pair=MON%2FUSDC#tape');
-    const push = vi.spyOn(window.history, 'pushState');
+    const push = spyOn(window.history, 'pushState');
     await mount();
 
     await act(async () => {
@@ -104,7 +108,7 @@ describe('dashboard tab routing', () => {
 
   it('restores tab state on popstate without pushing another route', async () => {
     window.history.replaceState(null, '', '/volume?pair=MON%2FUSDC#chart');
-    const push = vi.spyOn(window.history, 'pushState');
+    const push = spyOn(window.history, 'pushState');
     await mount();
 
     window.history.replaceState(null, '', '/markouts?pair=MON%2FUSDC#tape');

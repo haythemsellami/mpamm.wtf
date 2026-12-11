@@ -1,5 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, jest, mock } from 'bun:test';
+import { fileURLToPath } from 'node:url';
 import { topicKey, type StreamEnvelope, type StreamTopic } from '@shared';
+import { advanceTimersAsync, freshImport, stubGlobal, unstubAllGlobals } from '@shared/test-utils';
+
+const WORKER = fileURLToPath(new URL('./stream.shared-worker.ts', import.meta.url));
 
 class Socket {
   static OPEN = 1;
@@ -17,7 +21,7 @@ class Socket {
 }
 class Port {
   onmessage?: ((event: { data: unknown }) => void) | null;
-  postMessage = vi.fn(); start = vi.fn(); close = vi.fn();
+  postMessage = mock(); start = mock(); close = mock();
   receive(data: unknown) { this.onmessage?.({ data }); }
   messages() { return this.postMessage.mock.calls.map(([message]) => message); }
 }
@@ -35,16 +39,16 @@ const port = () => { const result = new Port(); connect({ ports: [result] }); po
 const subscribe = (port: Port, items = listeners) => port.receive({ type: 'subscribe', listeners: items });
 
 beforeEach(async () => {
-  vi.resetModules(); vi.useFakeTimers();
-  vi.stubGlobal('WebSocket', Socket);
+  jest.useFakeTimers();
+  stubGlobal('WebSocket', Socket);
   const worker = { location: { protocol: 'https:', host: 'example.test' }, onconnect: undefined as typeof connect | undefined };
-  vi.stubGlobal('self', worker);
-  await import('./stream.shared-worker');
+  stubGlobal('self', worker);
+  await freshImport(WORKER); // fresh module: its SharedWorker onconnect is per test
   connect = worker.onconnect!;
 });
 afterEach(async () => {
   for (const entry of ports.splice(0)) entry.receive({ type: 'close' });
-  await tick(); vi.unstubAllGlobals(); vi.useRealTimers(); Socket.instances = [];
+  await tick(); unstubAllGlobals(); jest.useRealTimers(); Socket.instances = [];
 });
 
 async function seed() {
@@ -115,7 +119,7 @@ describe('SharedWorker consumer replay', () => {
   it('expires every consumer of a dead port without closing another active tab', async () => {
     const { first, socket } = await seed();
     const second = port(); subscribe(second); await tick();
-    for (let i = 0; i < 5; i++) { second.receive({ type: 'ping' }); await vi.advanceTimersByTimeAsync(30_000); }
+    for (let i = 0; i < 5; i++) { second.receive({ type: 'ping' }); await advanceTimersAsync(30_000); }
     expect(first.close).toHaveBeenCalledOnce();
     expect(second.close).not.toHaveBeenCalled();
     expect(socket.readyState).toBe(Socket.OPEN);

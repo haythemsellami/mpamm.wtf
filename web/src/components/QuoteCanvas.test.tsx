@@ -1,19 +1,25 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, setSystemTime } from 'bun:test';
 import type { QuoteSnapshot, VenueMeta } from '@shared';
 import type { QuotePoint } from '../lib/quote-series';
-import { QuoteCanvas } from './QuoteCanvas';
+import { stubGlobal, unstubAllGlobals } from '@shared/test-utils';
 
-const { dashboard, runCalls } = vi.hoisted(() => ({ dashboard: {} as Record<string, unknown>, runCalls: { n: 0 } }));
-vi.mock('../store', () => ({ useDashboard: () => dashboard }));
+const dashboard: Record<string, unknown> = {};
+const runCalls = { n: 0 };
+// capture the real modules before mocking them, so later test files get them back (bun's mock.module is process-wide)
+const realStore = { ...(await import('../store')) };
+const realSeries = { ...(await import('../lib/quote-series')) };
+mock.module('../store', () => ({ useDashboard: () => dashboard }));
 // counts run building, which must happen per data frame, not per paint
-vi.mock('../lib/quote-series', async (importOriginal) => {
-  const mod = await importOriginal<typeof import('../lib/quote-series')>();
-  return {
-    ...mod,
-    continuousQuoteRuns: (...args: Parameters<typeof mod.continuousQuoteRuns>) => { runCalls.n++; return mod.continuousQuoteRuns(...args); },
-  };
+mock.module('../lib/quote-series', () => ({
+  ...realSeries,
+  continuousQuoteRuns: (...args: Parameters<typeof realSeries.continuousQuoteRuns>) => { runCalls.n++; return realSeries.continuousQuoteRuns(...args); },
+}));
+const { QuoteCanvas } = await import('./QuoteCanvas');
+afterAll(() => {
+  mock.module('../store', () => realStore);
+  mock.module('../lib/quote-series', () => realSeries);
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -71,8 +77,7 @@ function dataFrame(patch: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  vi.setSystemTime(100_000);
+  setSystemTime(100_000);
   calls = [];
   queue = new Map();
   nextId = 0;
@@ -82,8 +87,8 @@ beforeEach(() => {
     pair: 'MON/USDC', size: 100, theme: 'dark', displayVenues: [venue], baselines: [], venues: [venue],
     venueToggles: { a: true }, referenceFor: () => null, quotes, frame: 1, series: { a: { points } },
   });
-  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { nextId += 1; queue.set(nextId, cb); return nextId; });
-  vi.stubGlobal('cancelAnimationFrame', (id: number) => { queue.delete(id); });
+  stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { nextId += 1; queue.set(nextId, cb); return nextId; });
+  stubGlobal('cancelAnimationFrame', (id: number) => { queue.delete(id); });
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1000 });
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 360 });
   Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', { configurable: true, value: () => ctx });
@@ -95,8 +100,8 @@ beforeEach(() => {
 afterEach(() => {
   try { act(() => root.unmount()); } catch { /* already unmounted by the test */ }
   container.remove();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
+  unstubAllGlobals();
+  setSystemTime();
   delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
   delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
   delete (HTMLCanvasElement.prototype as { getContext?: unknown }).getContext;
@@ -120,7 +125,7 @@ describe('QuoteCanvas motion', () => {
     frame();
     expect(xs().some((x) => Math.abs(x - xAt(100_000)) < 1e-6)).toBe(true); // 990: the right edge
 
-    vi.setSystemTime(101_000);
+    setSystemTime(101_000);
     calls = [];
     frame();
     expect(xs().some((x) => Math.abs(x - xAt(101_000)) < 1e-6)).toBe(true); // ≈974.47: slid left 1 s
@@ -128,7 +133,7 @@ describe('QuoteCanvas motion', () => {
 
   it('stops the held level 1.5 s after the last sample when the stream stalls', () => {
     act(() => root.render(<QuoteCanvas />));
-    vi.setSystemTime(145_000); // 45 s without a frame
+    setSystemTime(145_000); // 45 s without a frame
     calls = [];
     frame();
     // window [84 800, 144 800]: the hold ends at 99 800 + 1 500, far left of the edge (990)
@@ -159,10 +164,10 @@ describe('QuoteCanvas motion', () => {
   it('rebuilds the scene during a stall, once per stale period', () => {
     act(() => root.render(<QuoteCanvas />));
     const built = runCalls.n;
-    vi.setSystemTime(101_000);
+    setSystemTime(101_000);
     frame();
     expect(runCalls.n).toBe(built); // 1 s since the last build
-    vi.setSystemTime(102_000);
+    setSystemTime(102_000);
     frame();
     expect(runCalls.n).toBe(2 * built); // past 1.5 s: window and labels move on
     frame();
@@ -171,7 +176,7 @@ describe('QuoteCanvas motion', () => {
 
   it('pauses while the canvas is off-screen and resumes on return', () => {
     let observe: IntersectionObserverCallback = () => {};
-    vi.stubGlobal('IntersectionObserver', class {
+    stubGlobal('IntersectionObserver', class {
       constructor(cb: IntersectionObserverCallback) { observe = cb; }
       observe() {}
       disconnect() {}
@@ -192,7 +197,7 @@ describe('QuoteCanvas motion', () => {
   });
 
   it('repaints only on data frames under prefers-reduced-motion', () => {
-    vi.stubGlobal('matchMedia', (q: string) => ({
+    stubGlobal('matchMedia', (q: string) => ({
       matches: q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
     }));
     act(() => root.render(<QuoteCanvas />));
