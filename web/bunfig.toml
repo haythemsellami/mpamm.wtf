@@ -1,3 +1,4 @@
 [test]
+root = "src"
 # DOM for the component tests: a full window (location, history, Storage).
 preload = ["./test/happy-dom.ts"]
