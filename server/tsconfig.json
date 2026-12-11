@@ -19,7 +19,6 @@
     }
   },
   "include": [
-    "../types/*.d.ts",
     "src/**/*.ts",
     "scripts/**/*.ts"
   ]

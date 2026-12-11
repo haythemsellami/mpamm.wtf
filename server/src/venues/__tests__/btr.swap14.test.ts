@@ -135,18 +135,18 @@ describe('BtrLegResolver', () => {
   it('returns the token behind each id as of the block before the swap', async () => {
     const { client, reads } = chainAt(legsHistory());
     const r = new BtrLegResolver();
-    expect(await r.tokenAt(client, POOL, 0, 101n)).toBe(USDC);
-    expect(await r.tokenAt(client, POOL, 1, 101n)).toBe(WETH);
+    expect(await r.tokenAt(client, POOL, 0, 101n)).toBe(USDC as never);
+    expect(await r.tokenAt(client, POOL, 1, 101n)).toBe(WETH as never);
     expect(reads.every((x) => x.endsWith('@100'))).toBe(true); // block−1, never the swap's own block
   });
 
   it('never serves a read across blocks: an older block is read again, not taken from a later one', async () => {
     const { client, reads } = chainAt(legsHistory(150n));
     const r = new BtrLegResolver();
-    expect(await r.tokenAt(client, POOL, 1, 100n)).toBe(WETH); // reads 99
-    expect(await r.tokenAt(client, POOL, 1, 151n)).toBe(USDT0); // reads 150
-    expect(await r.tokenAt(client, POOL, 1, 100n)).toBe(WETH); // exact key 99: still WETH
-    expect(await r.tokenAt(client, POOL, 1, 151n)).toBe(USDT0);
+    expect(await r.tokenAt(client, POOL, 1, 100n)).toBe(WETH as never); // reads 99
+    expect(await r.tokenAt(client, POOL, 1, 151n)).toBe(USDT0 as never); // reads 150
+    expect(await r.tokenAt(client, POOL, 1, 100n)).toBe(WETH as never); // exact key 99: still WETH
+    expect(await r.tokenAt(client, POOL, 1, 151n)).toBe(USDT0 as never);
     expect(reads.filter((x) => x === `${legTokenSlot(1)}@99`)).toHaveLength(1); // one read per (block, id)
   });
 
@@ -155,10 +155,10 @@ describe('BtrLegResolver', () => {
     const r = new BtrLegResolver();
     // LegsRetiered(idA=1, idB=5, tokenA=WETH, tokenB=USDT0) in block 100 (args carry pre-move tokens)
     r.retiered(POOL, 100n, 1, 5, WETH, USDT0);
-    expect(await r.tokenAt(client, POOL, 1, 100n)).toBe(USDT0);
-    expect(await r.tokenAt(client, POOL, 5, 100n)).toBe(WETH);
+    expect(await r.tokenAt(client, POOL, 1, 100n)).toBe(USDT0 as never);
+    expect(await r.tokenAt(client, POOL, 5, 100n)).toBe(WETH as never);
     // the overlay is for that block only
-    expect(await r.tokenAt(client, POOL, 1, 101n)).toBe(WETH);
+    expect(await r.tokenAt(client, POOL, 1, 101n)).toBe(WETH as never);
   });
 
   it('refuses a pool that is not on layout 14, and an empty leg, as permanent (never a guessed token)', async () => {

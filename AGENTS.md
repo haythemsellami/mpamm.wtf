@@ -17,7 +17,7 @@ bun run --filter server verify-adapter -- <venueId>   # live on-chain adapter ch
 VENUES=<id> BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off bun run dev   # single-adapter dev loop
 ```
 
-Bun ≥ 1.4.4 required for `bun check` + `bun fmt` (pinned 1.4.5); `bun lint` exists only in canary today. NOTE: the test suites use vitest-style `vi` APIs (stubEnv, stubGlobal, resetModules, …) that stable 1.4.5 lacks, so tests currently need canary. The backend needs `API_PORT` free (default 8787); a stale `bun --watch` process is the usual cause of EADDRINUSE.
+Bun ≥ 1.4.4 required for `bun check` + `bun fmt` (pinned 1.4.5); `bun lint` exists only in canary today. Tests use native bun:test only and pass on stable 1.4.5. The backend needs `API_PORT` free (default 8787); a stale `bun --watch` process is the usual cause of EADDRINUSE.
 
 ## The task most contributors have: add a venue adapter
 
