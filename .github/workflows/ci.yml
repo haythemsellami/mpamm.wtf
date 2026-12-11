@@ -47,9 +47,6 @@ jobs:
       - name: Typecheck (server + web + railway IaC)
         run: bun run typecheck
 
-      - name: Lint
-        run: bun run lint
-
       - name: Tests (server — fixture-based, no network)
         run: bun run --filter server test
 
@@ -76,3 +73,18 @@ jobs:
       # Build the production image so a broken Dockerfile fails CI.
       - name: Build Docker image
         run: docker build -t mpamm:ci .
+
+  # `bun lint` ships only in Bun canary today (absent through stable 1.4.5), so lint
+  # runs on canary and cannot block. Drop `continue-on-error` (and pin the version
+  # file) once a stable release has the subcommand.
+  lint:
+    name: lint (bun canary)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: canary
+      - run: bun install --frozen-lockfile
+      - run: bun run lint

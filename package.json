@@ -16,7 +16,7 @@
     "build": "bun run --filter web build",
     "typecheck": "bun check -p server && bun check -p web && bun check -p .railway",
     "start": "bun run --filter server start",
-    "lint": "bun lint --no-script",
+    "lint": "bun scripts/lint.ts",
     "fmt": "bun fmt --no-script --staged"
   },
   "devDependencies": {

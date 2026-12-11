@@ -10,14 +10,14 @@ bun run typecheck                # all workspaces — run after every change
 bun run --filter server test           # bun test (fixture-based decode tests; no network)
 bun run build                    # frontend build (web/build.ts → web/dist)
 bun run --filter web test        # bun test + happy-dom (preload in web/bunfig.toml)
-bun run lint                     # bun lint
+bun run lint                     # bun lint (canary Bun only; fails clearly on stable)
 bun run fmt                      # bun fmt on staged files (the tree is not mass-formatted)
 bunx playwright install chromium # once, before: bun run --filter web test:e2e
 bun run --filter server verify-adapter -- <venueId>   # live on-chain adapter checklist
 VENUES=<id> BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off bun run dev   # single-adapter dev loop
 ```
 
-Bun ≥ 1.4.5 required (developed on 1.4.6-canary) (`bun check`, `bun lint`, `bun test`). The backend needs `API_PORT` free (default 8787); a stale `bun --watch` process is the usual cause of EADDRINUSE.
+Bun ≥ 1.4.4 required for `bun check` + `bun fmt` (pinned 1.4.5); `bun lint` exists only in canary today. NOTE: the test suites use vitest-style `vi` APIs (stubEnv, stubGlobal, resetModules, …) that stable 1.4.5 lacks, so tests currently need canary. The backend needs `API_PORT` free (default 8787); a stale `bun --watch` process is the usual cause of EADDRINUSE.
 
 ## The task most contributors have: add a venue adapter
 
