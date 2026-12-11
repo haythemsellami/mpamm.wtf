@@ -70,7 +70,7 @@ export class AnalyticsWorker {
       // Bound the extra isolate's JS heap on memory-constrained instances.
       // Native SQLite pages and typed-array storage still require RSS headroom.
       const worker = new Worker(new URL('./analytics-worker.ts', import.meta.url), {
-        workerData: { path: this.path }, execArgv: ['--import', 'tsx'],
+        workerData: { path: this.path },
         resourceLimits: { maxOldGenerationSizeMb: config.analyticsWorkerHeapMb },
       });
       this.worker = worker;

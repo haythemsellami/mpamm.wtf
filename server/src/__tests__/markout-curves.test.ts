@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { Database as DatabaseSync } from 'bun:sqlite';
 import { CURVE_OFFSETS_S, curveFlow, curveMarkMs, type Fill } from '@shared';
 import { VolumeStore } from '../db.js';
 import { AnalyticsWorker, aggregateCurves } from '../analytics-worker.js';

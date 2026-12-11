@@ -110,7 +110,6 @@ export class DepthWorkerClient {
     try {
       child = fork(entry, [], {
         cwd: process.cwd(),
-        execArgv: ['--import', 'tsx'],
         stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
         env: {
           ...process.env,

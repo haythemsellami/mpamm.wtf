@@ -1,10 +1,10 @@
-import { DatabaseSync } from 'node:sqlite';
+import { Database } from 'bun:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { MARKOUT_HORIZONS, type DailyVolume, type Fill, type GasDay } from '@shared';
 import type { CurveRow } from './markout-curves.js';
 
-type Stmt = ReturnType<DatabaseSync['prepare']>;
+type Stmt = ReturnType<Database['prepare']>;
 /** One fill's derived markout curve (server/src/markout-curves.ts). */
 export type CurveWrite = { id: string; curveBps: (number | null)[] };
 /** What a committed snapshot could not apply. `unmatchedCurves` are curve ids
@@ -156,7 +156,7 @@ export function rewindCursor(done: string | undefined, cursor: string | undefine
 }
 
 export class VolumeStore {
-  private db: DatabaseSync;
+  private db: Database;
   private writesSealed = false;
   private dayStmt!: Stmt;
   private dayMetaStmt!: Stmt;
@@ -167,12 +167,12 @@ export class VolumeStore {
 
   constructor(path = 'data/mpamm.db', readOnly = false) {
     if (readOnly) {
-      this.db = new DatabaseSync(path, { readOnly: true });
+      this.db = new Database(path, { readonly: true });
       this.writesSealed = true;
       return;
     }
     mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path);
+    this.db = new Database(path);
     // Realtime reads stay on the main connection after all post-boot mutations
     // move to the persistence worker. WAL lets those readers proceed while the
     // sole writer commits, without adding a main-thread busy wait.
@@ -425,7 +425,7 @@ export class VolumeStore {
         // a BLOCK for a targeted replay and a DAY boundary otherwise, so each
         // is matched on its own terms rather than converted (which would need
         // an RPC round-trip to stay exact). The block bound is bound AS a
-        // bigint — node:sqlite takes it natively, so there is no lossy
+        // bigint — bun:sqlite takes it natively, so there is no lossy
         // bigint→number narrowing to guard.
         let fillFromMs = 0;
         if ('fromDay' in deletes.fills) {

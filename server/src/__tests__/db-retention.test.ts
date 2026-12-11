@@ -4,7 +4,7 @@
 // had. These lock down the pieces that keep the file bounded.
 import { afterEach, describe, expect, it, vi } from 'bun:test';
 import { unlinkSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { Database as DatabaseSync } from 'bun:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PRUNE_BATCH_ROWS, VACUUM_MIN_FREE_BYTES, VACUUM_SPACE_FACTOR, VolumeStore, retentionCutoffMs, vacuumPlan } from '../db.js';
@@ -28,7 +28,7 @@ const fill = (i: number, ts: number) => ({
   usd: 1, baseAmount: 1, execPx: 1, txHash: '0x1', to: 'x', pool: 'p', blockNumber: i, ts, markoutsBps: [null, null, null, null, null],
 });
 const tables = (path: string) => {
-  const db = new DatabaseSync(path, { readOnly: true });
+  const db = new DatabaseSync(path, { readonly: true });
   const names = (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>).map((r) => r.name);
   db.close();
   return names;
@@ -96,7 +96,7 @@ describe('busy checkpoint', () => {
     store.persistSnapshot([], {}, Array.from({ length: 5 * PRUNE_BATCH_ROWS }, (_, i) => fill(i, i + 1)));
     store.checkpointWal();
     // the leaderboard worker's shape: a read-only connection inside one transaction
-    const reader = new DatabaseSync(path, { readOnly: true });
+    const reader = new DatabaseSync(path, { readonly: true });
     reader.exec('BEGIN');
     reader.prepare('SELECT count(*) FROM fills').get();
     expect(store.pruneFillsBefore(1e12, 50)).toEqual({ removed: PRUNE_BATCH_ROWS, done: false, blocked: true });
@@ -116,7 +116,7 @@ describe('busy checkpoint on the final batch', () => {
     const store = new VolumeStore(path);
     store.persistSnapshot([], {}, Array.from({ length: 10 }, (_, i) => fill(i, i + 1)));
     store.checkpointWal();
-    const reader = new DatabaseSync(path, { readOnly: true });
+    const reader = new DatabaseSync(path, { readonly: true });
     reader.exec('BEGIN');
     reader.prepare('SELECT count(*) FROM fills').get();
     expect(store.pruneFillsBefore(1e12, 50)).toEqual({ removed: 10, done: false, blocked: true });

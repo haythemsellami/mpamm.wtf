@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { DatabaseSync } from 'node:sqlite';
+import { Database as DatabaseSync } from 'bun:sqlite';
 import type { Fill } from '@shared';
 import { VolumeStore } from '../db.js';
 
@@ -126,7 +126,7 @@ describe('resetVenueHistory', () => {
   });
 
   it('creates venue-leading indexes for each reset delete shape', () => {
-    const db = new DatabaseSync(dbPath, { readOnly: true });
+    const db = new DatabaseSync(dbPath, { readonly: true });
     const names = new Set((db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'index'`).all() as Array<{ name: string }>).map((r) => r.name));
     db.close();
     expect(names.has('daily_volume_venue_day')).toBe(true);
