@@ -1,0 +1,5 @@
+# `bun fmt` matches the codebase's existing conventions (single quotes, wide
+# lines). The tree is NOT mass-formatted: run `bun run fmt` on staged files.
+[fmt]
+singleQuote = true
+printWidth = 140

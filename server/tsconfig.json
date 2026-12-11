@@ -9,7 +9,6 @@
     ],
     "moduleResolution": "Bundler",
     "noEmit": true,
-    "baseUrl": ".",
     "paths": {
       "@shared": [
         "../shared/src/index.ts"

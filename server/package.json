@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "bun --watch --env-file=../.env src/index.ts",
     "start": "bun --env-file=../.env src/index.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "bun check",
     "test": "bun test --parallel",
     "verify-adapter": "bun --env-file=../.env scripts/verify-adapter.ts",
     "benchmark:delivery": "bun scripts/benchmark-delivery.ts",
@@ -28,9 +28,7 @@
     "@types/compression": "1.8.1",
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.21",
-    "@types/node": "^24.19.1",
-    "@types/ws": "^8.18.2",
-    "typescript": "^5.7.3"
+    "@types/ws": "^8.18.2"
   },
   "license": "AGPL-3.0-only"
 }
