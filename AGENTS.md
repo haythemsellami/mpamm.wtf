@@ -17,7 +17,7 @@ bun run --filter server verify-adapter -- <venueId>   # live on-chain adapter ch
 VENUES=<id> BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off bun run dev   # single-adapter dev loop
 ```
 
-Bun ≥ 1.4.5 required (`bun check`, `bun lint`, `bun test`). The backend needs `API_PORT` free (default 8787); a stale `bun --watch` process is the usual cause of EADDRINUSE.
+Bun ≥ 1.4.5 required (developed on 1.4.6-canary) (`bun check`, `bun lint`, `bun test`). The backend needs `API_PORT` free (default 8787); a stale `bun --watch` process is the usual cause of EADDRINUSE.
 
 ## The task most contributors have: add a venue adapter
 

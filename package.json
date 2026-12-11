@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "Real-time analytics dashboard for propAMMs on Monad — execution quality vs pair-terms CEX references, volume, markouts, and quote-update gas burn. Venue-agnostic adapter registry.",
-  "packageManager": "bun@1.4.6",
+  "packageManager": "bun@1.4.5",
   "workspaces": [
     "shared",
     "server",
