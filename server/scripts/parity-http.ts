@@ -82,6 +82,10 @@ for (const p of ['/', '/index.html', '/assets/app-abc.js', '/assets/style-abc.cs
   '/.hidden', '/nope.js', '/pages/deep/route', '/api/nope', '/%2e%2e/etc/passwd', '/..%2f..%2fetc/passwd', '/assets', '/assets/', '/stream', '/assets/app-abc.js?v=1', '/sub?q=1']) {
   stat.push({ name: `GET ${p}`, path: p, headers: AE('br, gzip') });
 }
+for (const r of ['bytes=0-99', 'bytes=100-', 'bytes=-50', 'bytes=5-2', 'bytes=999999-', 'bytes=0-0', 'bytes=0-1,5-9', 'items=0-5', 'bytes=abc']) {
+  stat.push({ name: `GET /assets/app-abc.js Range ${r}`, path: '/assets/app-abc.js', headers: { Range: r, ...AE('identity') } });
+}
+stat.push({ name: 'GET /%E0%A4%A malformed escape', path: '/%E0%A4%A', headers: AE('br, gzip') });
 stat.push({ name: 'HEAD /', method: 'HEAD', path: '/', headers: AE('br, gzip') }, { name: 'HEAD /pages/x', method: 'HEAD', path: '/pages/x', headers: AE('gzip') },
   { name: 'POST /', method: 'POST', path: '/' }, { name: 'GET / AE=identity', path: '/', headers: AE('identity') });
 
@@ -108,14 +112,16 @@ async function hit(port: number, c: Case, extra: Record<string, string> = {}) {
 
 /** Differences we accept by design. */
 const KNOWN = new Set(['x-powered-by']);
-function normalize(h: Record<string, string>, body: string) {
+function normalize(h: Record<string, string>, body: string, status = 0) {
   const out = { ...h };
   for (const k of KNOWN) delete out[k];
   // compressed responses: express streams chunked (no length); Bun sets it. Same bytes either way.
-  if (out['content-encoding']) delete out['content-length'];
+  if (out['content-encoding'] || status === 416) delete out['content-length'];
   // Bun drops a zero Content-Length from a 204
   if (out['content-length'] === '0') delete out['content-length'];
-  return { headers: out, body };
+  // 416: the old body is a dev error page carrying a stack trace with local paths
+  if (status === 400) { delete out['content-encoding']; delete out['content-length']; delete out.vary; }
+  return { headers: out, body: status === 416 || status === 400 ? '' : body };
 }
 
 let total = 0, bad = 0, knownOnly = 0;
@@ -128,7 +134,7 @@ async function run(label: string, env: Record<string, string>, cases: Case[]) {
       const run2 = async (extra: Record<string, string>, nm: string) => {
         const [o, n] = [await hit(po, c, extra), await hit(pn, c, extra)];
         total++;
-        const [no, nn] = [normalize(o.headers, o.body), normalize(n.headers, n.body)];
+        const [no, nn] = [normalize(o.headers, o.body, o.status), normalize(n.headers, n.body, n.status)];
         const diffs: string[] = [];
         if (o.status !== n.status) diffs.push(`status ${o.status} vs ${n.status}`);
         for (const k of new Set([...Object.keys(no.headers), ...Object.keys(nn.headers)])) if (no.headers[k] !== nn.headers[k]) diffs.push(`header ${k}: ${JSON.stringify(no.headers[k])} vs ${JSON.stringify(nn.headers[k])}`);

@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
-import { reply, escapeHtml, htmlPage } from './http-util.js';
+import { reply, escapeHtml, htmlPage, isFresh } from './http-util.js';
 
 /** Same-origin frontend serving (replaces express.static + the SPA fallback).
  *  Matches express.static defaults: weak ETag from size+mtime, Last-Modified,
@@ -25,14 +25,29 @@ async function serveFile(req: Request, path: string, info: { size: number; mtime
   });
   headers.set('Accept-Ranges', 'bytes');
   const file = Bun.file(path);
-  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? '');
-  if (range && (range[1] || range[2]) && req.method === 'GET') {
-    const start = range[1] ? Number(range[1]) : Math.max(0, info.size - Number(range[2]));
-    const end = range[1] && range[2] ? Math.min(Number(range[2]), info.size - 1) : info.size - 1;
-    if (start >= info.size || start > end) { headers.set('Content-Range', `bytes */${info.size}`); return new Response(null, { status: 416, headers }); }
+  const rangeHeader = req.headers.get('range') ?? '';
+  const range = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+  // a bytes= header that is not a range list at all is unsatisfiable (send does the same)
+  const malformed = rangeHeader.startsWith('bytes=') && !/^bytes=[\d,\- ]+$/.test(rangeHeader);
+  // freshness is answered first (send does the same): a 304 beats a 206/416
+  if ((malformed || (range && (range[1] || range[2]))) && req.method === 'GET' && !isFresh(req, headers.get('ETag'), headers.get('Last-Modified'))) {
+    headers.set('Vary', 'Accept-Encoding');
+    const start = range?.[1] ? Number(range[1]) : Math.max(0, info.size - Number(range?.[2]));
+    const end = range?.[1] && range[2] ? Math.min(Number(range[2]), info.size - 1) : info.size - 1;
+    if (malformed || start >= info.size || start > end) {
+      headers.set('Content-Range', `bytes */${info.size}`);
+      headers.set('Content-Security-Policy', "default-src 'none'");
+      headers.set('X-Content-Type-Options', 'nosniff');
+      headers.set('Content-Type', 'text/html; charset=utf-8');
+      const body = new TextEncoder().encode(htmlPage('Range Not Satisfiable'));
+      headers.set('Content-Length', String(body.byteLength));
+      return new Response(body, { status: 416, headers });
+    }
     headers.set('Content-Range', `bytes ${start}-${end}/${info.size}`);
-    headers.set('Content-Length', String(end - start + 1));
-    return new Response(file.slice(start, end + 1), { status: 206, headers });
+    // read into memory: a Bun.file slice body makes Bun add Content-Disposition
+    const part = new Uint8Array(await file.slice(start, end + 1).arrayBuffer());
+    headers.set('Content-Length', String(part.byteLength));
+    return new Response(part, { status: 206, headers });
   }
   return reply(req, 200, new Uint8Array(await file.arrayBuffer()), headers);
 }
