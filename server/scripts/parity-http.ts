@@ -1,5 +1,5 @@
 // Route-by-route parity harness for the express -> Bun.serve move.
-//   bun server/scripts/parity-http.ts [oldRef=upstream/main]
+//   OLD_NODE_MODULES=<npm ci of oldRef>/node_modules bun server/scripts/parity-http.ts [oldRef=upstream/main]
 // Extracts the OLD server from git into a temp dir and runs it under node+tsx,
 // runs the CURRENT tree under bun, both over the same stub DataSource
 // (parity-entry.ts), then replays identical requests and diffs status,
@@ -16,7 +16,9 @@ const oldDir = join(tmp, 'old');
 mkdirSync(oldDir);
 const archive = spawnSync('sh', ['-c', `git -C ${root} archive ${oldRef} server shared tsconfig.base.json package.json | tar -x -C ${oldDir}`]);
 if (archive.status !== 0) throw new Error(`git archive failed: ${archive.stderr}`);
-symlinkSync(join(root, 'node_modules'), join(oldDir, 'node_modules'));
+// the old tree needs express/tsx, which this tree no longer installs: OLD_NODE_MODULES = an `npm ci` of oldRef
+const oldModules = process.env.OLD_NODE_MODULES ?? join(root, 'node_modules');
+symlinkSync(oldModules, join(oldDir, 'node_modules'));
 copyFileSync(join(root, 'server/scripts/parity-entry.ts'), join(oldDir, 'server/scripts/parity-entry.ts'));
 
 // static fixtures with fixed mtimes (Last-Modified / ETag must agree)
@@ -43,7 +45,7 @@ for (const [name, content] of Object.entries(files)) {
 }
 
 async function start(label: 'old' | 'new', port: number, env: Record<string, string>): Promise<ChildProcess> {
-  const cmd = label === 'old' ? [join(root, 'node_modules/.bin/tsx'), join(oldDir, 'server/scripts/parity-entry.ts')] : ['bun', join(root, 'server/scripts/parity-entry.ts')];
+  const cmd = label === 'old' ? [join(oldModules, '.bin/tsx'), join(oldDir, 'server/scripts/parity-entry.ts')] : ['bun', join(root, 'server/scripts/parity-entry.ts')];
   const cwd = label === 'old' ? join(oldDir, 'server') : join(root, 'server');
   const src = label === 'old' ? join(oldDir, 'server/src') : join(root, 'server/src');
   const child = spawn(cmd[0], cmd.slice(1), { cwd, env: { PATH: process.env.PATH!, API_PORT: String(port), SERVER_SRC: src, ...env }, stdio: 'ignore', detached: true });
