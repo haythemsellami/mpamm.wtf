@@ -9,7 +9,8 @@
 
 use std::collections::HashSet;
 
-use alloy_primitives::Address;
+use alloy_primitives::{Address, U256};
+use alloy_sol_types::SolEvent;
 use mpamm_core::{
     block::hex_bytes, DecodeCx, FinalBlock, FinalLog, NoPrices, Origin, Pricer, RevisionSource, Venue, VenueState,
 };
@@ -379,8 +380,91 @@ fn meta_and_history_match_today() {
     assert_eq!((m.color.light.as_str(), m.color.dark.as_str()), ("#1E3A8A", "#E0E7FF"));
     assert_eq!(b.history_from_utc(), Some("2026-10-01"));
     let rev = b.history_revisions();
-    assert_eq!(rev.len(), 1);
+    assert_eq!(rev.len(), 2);
     assert_eq!((rev[0].id, rev[0].from), ("fill-time-usd", Some("2026-10-13")));
     assert_eq!(rev[0].source, RevisionSource::Replay);
+    // A 'markets' revision adds only the cross fills: a replay would re-price
+    // the crypto-quoted days and drop their closed-day markout curves.
+    assert_eq!(
+        (rev[1].id, rev[1].from, rev[1].source),
+        ("stable-crosses", Some("2026-10-01"), RevisionSource::Markets(&["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]))
+    );
     assert_eq!(Address::from(to_addr(btr::POOL)), btr::POOL);
+}
+
+// ---- stable/stable crosses (btr.stable-crosses.test.ts) ----
+
+/// A synthetic pool-v2 `Swapped` carrying the exact token units of a swap
+/// (amounts = amountIn | amountOut << 128), as the TypeScript test builds it.
+fn cross_swap(token_in: &str, token_out: &str, amount_in: u128, amount_out: u128, log_index: u32) -> FinalLog {
+    let t = |k: &str| Address::from(Registry::get().tokens[k].address_bytes());
+    let e = btr::abi::Swapped {
+        sender: Address::repeat_byte(0x22),
+        recipient: Address::repeat_byte(0x11),
+        tokenIn: t(token_in),
+        tokenOut: t(token_out),
+        amounts: U256::from(amount_in) | (U256::from(amount_out) << 128),
+        fees: U256::ZERO,
+        prices: U256::ZERO,
+        outBook: U256::ZERO,
+        outState: U256::ZERO,
+    };
+    let d = e.encode_log_data();
+    FinalLog {
+        log_index,
+        txn_index: 0,
+        tx_hash: [0xab; 32],
+        address: to_addr(btr::POOL),
+        topics: d.topics().iter().map(|t| t.0).collect(),
+        data: d.data.to_vec(),
+    }
+}
+
+fn decode_crosses(logs: Vec<FinalLog>) -> Vec<Fill> {
+    decode_with(&Btr::default(), &TestPrices, &block(128_900_000, 1_790_952_940, logs)).unwrap()
+}
+
+#[test]
+fn a_stable_cross_swap_is_one_trade_valued_on_its_stable_quote_leg() {
+    // USDC -> USDT0: a sell of USDC/USDT0 at 1.00038.
+    let f = decode_crosses(vec![cross_swap("USDC", "USDT0", 1_000_000_000, 1_000_380_000, 7)]);
+    assert_eq!(f.len(), 1);
+    let f = &f[0];
+    assert_eq!((f.market.as_str(), f.side, f.pool.as_str()), ("USDC/USDT0", Side::Sell, "btr 0xbbbbbbbd"));
+    assert_eq!(f.id, format!("btr-0x{}-7", "ab".repeat(32)));
+    assert!(close(f.base_amount, 1000.0, 9) && close(f.exec_px, 1.00038, 12) && close(f.usd, 1000.38, 9));
+    // AUSD -> USDC: a buy of USDC/AUSD (USDC is the base).
+    let f = &decode_crosses(vec![cross_swap("AUSD", "USDC", 500_000_000, 499_800_000, 7)])[0];
+    assert_eq!((f.market.as_str(), f.side), ("USDC/AUSD", Side::Buy));
+    assert!(close(f.base_amount, 499.8, 9) && close(f.exec_px, 500.0 / 499.8, 12) && close(f.usd, 500.0, 9));
+    // USDT0 -> AUSD: a sell of USDT0/AUSD.
+    let f = &decode_crosses(vec![cross_swap("USDT0", "AUSD", 2_000_000_000, 1_999_000_000, 7)])[0];
+    assert_eq!((f.market.as_str(), f.side), ("USDT0/AUSD", Side::Sell));
+    // A stable pair no registered market names is still dropped (USD1 has 18 decimals).
+    assert!(decode_crosses(vec![cross_swap("USD1", "USDC", 10u128.pow(21), 999_000_000, 7)]).is_empty());
+    // Two in one block, both kept, in log order.
+    let both = decode_crosses(vec![
+        cross_swap("USDC", "USDT0", 1_000_000_000, 1_000_380_000, 1),
+        cross_swap("USDT0", "AUSD", 2_000_000_000, 1_999_000_000, 2),
+    ]);
+    assert_eq!(both.iter().map(|f| f.market.as_str()).collect::<Vec<_>>(), ["USDC/USDT0", "USDT0/AUSD"]);
+}
+
+#[test]
+fn discovery_lists_the_three_crosses_when_the_pool_lists_the_three_stables() {
+    let listed = [("USDC", None, None), ("USDT0", None, None), ("AUSD", None, None)];
+    assert_eq!(discovered_at(14, &listed, None).unwrap(), ["USDC/AUSD", "USDC/USDT0", "USDT0/AUSD"]);
+    let markets = btr_markets(Registry::get());
+    let r = Registry::get();
+    let key = |a: &str, b: &str| {
+        let (a, b) = (r.tokens[a].address_bytes(), r.tokens[b].address_bytes());
+        if a <= b {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    };
+    assert_eq!(markets[&key("AUSD", "USDC")].market, "USDC/AUSD");
+    assert_eq!(markets[&key("USDC", "USDT0")].base_key, "USDC");
+    assert!(!markets.contains_key(&key("USD1", "USDC")));
 }

@@ -206,6 +206,10 @@ impl Pricer for Priced {
     }
     fn pair_mid(&self, market: &str) -> f64 {
         let Some(p) = reg().pair_of(market) else { return 0.0 };
+        if p.stable_cross {
+            // Both legs are token keys.
+            return usd(&p.base) / usd(&p.quote);
+        }
         let asset_usd = |k: &str| reg().assets.get(k).map_or(0.0, |a| usd(&a.token));
         let quote_usd = if p.is_asset_quoted() { asset_usd(&p.quote) } else { 1.0 };
         if quote_usd > 0.0 {
@@ -262,6 +266,17 @@ async fn prices_a_crypto_quoted_gold_pair_in_the_quote_assets_own_terms() {
     let want = 4_350.0 / 0.0207;
     let rel = |x: f64| (x - want).abs() / want;
     assert!(rel(r.bid_px) < 5e-5 && rel(r.ask_px) < 5e-5, "{r:?}");
+}
+
+#[tokio::test]
+async fn quotes_a_stable_cross_in_its_quote_stables_terms() {
+    let stub = echo().await;
+    let rows = quote_at(&stub, &venue(&LIVE), &Priced, &[1_000.0], 123).await.unwrap();
+    for m in ["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"] {
+        let r = row(&rows, m);
+        assert!((r.bid_px - 1.0).abs() < 1e-6 && (r.ask_px - 1.0).abs() < 1e-6, "{r:?}");
+        assert!(r.bid_bps.abs() < 0.01 && r.ask_bps.abs() < 0.01, "{r:?}");
+    }
 }
 
 #[tokio::test]

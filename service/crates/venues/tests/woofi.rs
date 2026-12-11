@@ -261,12 +261,13 @@ fn prices_a_base_to_base_swap_in_pair_terms_with_swapvol_as_its_usd() {
 fn skips_unregistered_pairs_and_malformed_logs() {
     let m = markets();
     let dec = |l: &FinalLog| decode_woofi_swap(&m, l, SELL_ETH.block, 0.0);
-    // stable↔stable has no base asset to benchmark
-    let usdt0 = Address::from(token("USDT0"));
+    // USD1 has no registered cross with USDC (only USDC/USDT0, USDC/AUSD
+    // and USDT0/AUSD are)
+    let usd1 = Address::from(token("USD1"));
     let usdc = Address::from(token("USDC"));
     assert!(dec(&patched(&SELL_ETH, |s| {
         s.fromToken = usdc;
-        s.toToken = usdt0;
+        s.toToken = usd1;
     }))
     .is_none());
     // a token the registry doesn't know
@@ -310,12 +311,17 @@ fn covers_every_pair_the_pool_can_trade_among_its_listed_tokens() {
 }
 
 #[test]
-fn never_resolves_native_mon_and_leaves_unregistered_crosses_out() {
+fn never_resolves_native_mon_and_leaves_unregistered_stable_pairs_out() {
     let native = token("MON");
     for m in markets().iter() {
         assert!(m.base != native && m.quote != native);
     }
-    assert!(markets().market_for(token("USDC"), token("AUSD")).is_none());
+    // A registered stable cross resolves (WOOFi has never swapped one; one
+    // that lands is decoded like any pair); a stable pair with no cross
+    // (USD1) does not.
+    let ausd = markets().market_for(token("AUSD"), token("USDC")).cloned().unwrap();
+    assert_eq!((ausd.market.as_str(), ausd.base_key.as_str(), ausd.quote_stable), ("USDC/AUSD", "USDC", true));
+    assert!(markets().market_for(token("USDC"), token("USD1")).is_none());
 }
 
 // ── discovery against a stubbed pool ────────────────────────────────────────

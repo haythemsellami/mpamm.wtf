@@ -41,7 +41,7 @@ use mpamm_core::{
     ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasRevision, GasSources, HistoryRevision, QuoteCx,
     RevisionSource, Venue, VenueError,
 };
-use mpamm_registry::{Pair, Registry};
+use mpamm_registry::Registry;
 use mpamm_ring::{Addr, TopicFilter, WatchSet};
 use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, VenueMeta, VenueRole};
 use parking_lot::{Mutex, RwLock};
@@ -49,7 +49,7 @@ use parking_lot::{Mutex, RwLock};
 use crate::{
     chain::{call, call_many, At},
     logs, quote_health,
-    util::{b32_hex, fill_id, from_addr, from_units, short_hex, to_addr, to_units},
+    util::{b32_hex, fill_id, from_addr, from_units, short_hex, to_addr, to_units, token_keys_for_pair},
 };
 
 pub const ID: &str = "thogamm";
@@ -125,25 +125,6 @@ pub fn meta() -> VenueMeta {
                 .into(),
         ),
     }
-}
-
-/// The token keys `[base, quote]` of a registered pair, today's
-/// `tokenKeysForPair` (venues/pair-tokens.ts): cbBTC is an alternative BTC
-/// wrapper, so the market symbol, not `Pair.base`, selects its token.
-fn token_keys_for_pair<'a>(registry: &'a Registry, pair: &'a Pair) -> Option<(&'a str, &'a str)> {
-    let base = if pair.symbol.starts_with("cbBTC/") {
-        "CBBTC"
-    } else {
-        registry.asset_of(&pair.base).map(|a| a.token.as_str())?
-    };
-    let quote = if pair.symbol.ends_with("/cbBTC") {
-        "CBBTC"
-    } else if pair.is_asset_quoted() {
-        registry.asset_of(&pair.quote).map(|a| a.token.as_str())?
-    } else {
-        pair.quote.as_str()
-    };
-    Some((base, quote))
 }
 
 /// Follows a pool-id rotation, but fails closed unless the proxy has exactly
@@ -684,6 +665,15 @@ impl Venue for Thogamm {
                 id: "anthropic-xstock",
                 from: Some("2026-11-27"),
                 source: RevisionSource::Markets(markets_of(&["ANTX"], &ANTHROPIC)),
+            },
+            // The stable/stable crosses, listed when the registry gained them:
+            // the first MakerSwapExecuted between two of USDC/USDT0/AUSD is
+            // block 109,280,211 (2026-09-30); a lifetime topic scan found 1,999
+            // to 2026-12-08, about $2.40M.
+            HistoryRevision {
+                id: "stable-crosses",
+                from: Some("2026-09-30"),
+                source: RevisionSource::Markets(&["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]),
             },
         ]
     }

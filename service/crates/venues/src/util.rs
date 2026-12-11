@@ -89,6 +89,32 @@ pub fn token_addr(registry: &mpamm_registry::Registry, key: &str) -> Option<Addr
     registry.tokens.get(key).map(|t| t.address_bytes())
 }
 
+/// The registry token keys `(base, quote)` a registered pair trades (today's
+/// `tokenKeysForPair`, venues/pair-tokens.ts). cbBTC is an alternative BTC
+/// wrapper, so the market symbol, not the pair's base, selects it, on either
+/// leg; a stable cross's legs are already token keys (no asset behind them).
+pub fn token_keys_for_pair<'a>(
+    registry: &'a mpamm_registry::Registry,
+    pair: &'a mpamm_registry::Pair,
+) -> Option<(&'a str, &'a str)> {
+    if pair.stable_cross {
+        return Some((pair.base.as_str(), pair.quote.as_str()));
+    }
+    let base = if pair.symbol.starts_with("cbBTC/") {
+        "CBBTC"
+    } else {
+        registry.assets.get(&pair.base).map(|a| a.token.as_str())?
+    };
+    let quote = if pair.symbol.ends_with("/cbBTC") {
+        "CBBTC"
+    } else if pair.is_asset_quoted() {
+        registry.assets.get(&pair.quote).map(|a| a.token.as_str())?
+    } else {
+        pair.quote.as_str()
+    };
+    (!base.is_empty() && !quote.is_empty()).then_some((base, quote))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

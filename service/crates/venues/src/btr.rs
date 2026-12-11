@@ -45,7 +45,7 @@ use async_trait::async_trait;
 use mpamm_core::{
     ChainCx, DecodeCx, EntryPoint, FinalBlock, GasSources, HistoryRevision, QuoteCx, RevisionSource, Venue, VenueError,
 };
-use mpamm_registry::{parse_address, Pair, Registry};
+use mpamm_registry::{parse_address, Registry};
 use mpamm_ring::{Addr, TopicFilter, WatchSet};
 use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, VenueMeta, VenueRole};
 use parking_lot::RwLock;
@@ -53,7 +53,9 @@ use parking_lot::RwLock;
 use crate::{
     chain::{call_many, At},
     logs, quote_health,
-    util::{addr_hex, b32_hex, fill_id, from_addr, from_units, short_hex, to_addr, to_f64, to_units},
+    util::{
+        addr_hex, b32_hex, fill_id, from_addr, from_units, short_hex, to_addr, to_f64, to_units, token_keys_for_pair,
+    },
 };
 
 pub const ID: &str = "btr";
@@ -165,28 +167,6 @@ pub struct BtrMarket {
     pub base_dec: u8,
     pub quote: Addr,
     pub quote_dec: u8,
-}
-
-/// The registry token keys `[base, quote]` a registered pair trades (today's
-/// `tokenKeysForPair`): cbBTC is an alternative BTC wrapper, so the market
-/// symbol, not the pair's base, selects it, on either leg.
-pub fn token_keys_for_pair<'a>(registry: &'a Registry, pair: &'a Pair) -> Option<(&'a str, &'a str)> {
-    let base = if pair.symbol.starts_with("cbBTC/") {
-        Some("CBBTC")
-    } else {
-        registry.assets.get(&pair.base).map(|a| a.token.as_str())
-    };
-    let quote = if pair.symbol.ends_with("/cbBTC") {
-        Some("CBBTC")
-    } else if pair.is_asset_quoted() {
-        registry.assets.get(&pair.quote).map(|a| a.token.as_str())
-    } else {
-        Some(pair.quote.as_str())
-    };
-    match (base, quote) {
-        (Some(b), Some(q)) if !b.is_empty() && !q.is_empty() => Some((b, q)),
-        _ => None,
-    }
 }
 
 /// Direction-free key for two token addresses (a swap names them either way).
@@ -647,10 +627,25 @@ impl Venue for Btr {
     }
 
     fn history_revisions(&self) -> Vec<HistoryRevision> {
-        // The lifetime backfill valued the crypto-quoted trades (the first on
-        // 10-13) at its own day's prices; replays now price each closed day
-        // as of its own blocks.
-        vec![HistoryRevision { id: "fill-time-usd", from: Some("2026-10-13"), source: RevisionSource::Replay }]
+        vec![
+            // The lifetime backfill valued the crypto-quoted trades (the first
+            // on 10-13) at its own day's prices; replays now price each closed
+            // day as of its own blocks.
+            HistoryRevision { id: "fill-time-usd", from: Some("2026-10-13"), source: RevisionSource::Replay },
+            // The stable/stable crosses, a market BTR was already trading (its
+            // stable/stable swaps were dropped at decode before they were
+            // registered). A 'markets' revision adds only those fills; a replay
+            // would re-price the crypto-quoted days and drop every closed-day
+            // markout curve. Production's chain recount to 2026-12-10: 505
+            // fills, about $330.7k, the first 2026-11-16 (397 `Swapped`, which
+            // this adds; 108 `Swap14` since 12-08, which this build doesn't
+            // decode yet, like every other v14 fill).
+            HistoryRevision {
+                id: "stable-crosses",
+                from: Some("2026-10-01"),
+                source: RevisionSource::Markets(&["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]),
+            },
+        ]
     }
 
     fn history_from_utc(&self) -> Option<&'static str> {

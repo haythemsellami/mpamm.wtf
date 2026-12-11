@@ -23,6 +23,8 @@ use serde_json::Value;
 
 const XSTOCK_FILL: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/thogamm-xstock-fill.json");
 const PARAMS_PUSHED: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/thogamm-params-pushed.json");
+const STABLE_CROSS_FILL: &str =
+    include_str!("../../../../server/src/venues/__tests__/fixtures/thogamm-stable-cross-fill.json");
 
 fn reg() -> &'static Registry {
     Registry::get()
@@ -163,6 +165,9 @@ fn lists_every_registered_pair_the_live_registry_supports() {
             "cbBTC/MON",
             "cbBTC/ETH",
             "WBTC/cbBTC",
+            "USDC/USDT0",
+            "USDC/AUSD",
+            "USDT0/AUSD",
             "XAUt/USDC",
             "XAUt/USDT0",
             "XAUt/AUSD",
@@ -174,7 +179,8 @@ fn lists_every_registered_pair_the_live_registry_supports() {
     );
     let used: HashSet<Addr> = markets.iter().flat_map(|m| [m.base, m.quote]).collect();
     assert_eq!(used, live_tokens().into_iter().collect());
-    assert_eq!(index_markets(&markets).unwrap().len(), 50);
+    // 8 tokens, every ordered pair of them a direction (the crosses included).
+    assert_eq!(index_markets(&markets).unwrap().len(), 56);
 
     let without_xaut: Vec<Addr> = live_tokens().into_iter().filter(|a| *a != to_addr(tok("XAUT0"))).collect();
     assert!(!markets_for_tokens(reg(), &without_xaut).iter().any(|m| m.market.contains("XAUt")));
@@ -267,10 +273,10 @@ fn holds_on_a_fill_before_discovery_and_lets_an_empty_block_pass() {
 }
 
 #[test]
-fn covers_all_75_non_stable_crosses_of_the_13_token_registry() {
+fn covers_all_78_crosses_of_the_13_token_registry_3_of_them_stable() {
     let markets = markets_for_tokens(reg(), &current_tokens());
-    assert_eq!(markets.len(), 75);
-    assert_eq!(index_markets(&markets).unwrap().len(), 150);
+    assert_eq!(markets.len(), 78);
+    assert_eq!(index_markets(&markets).unwrap().len(), 156);
     let stocks: Vec<_> = markets.iter().filter(|m| STOCKS.contains(&m.base_key.as_str())).collect();
     assert_eq!(stocks.len(), 50);
     assert!(stocks.iter().all(|m| m.base_dec == 18));
@@ -406,7 +412,7 @@ fn follows_registry_events_stops_quoting_retired_tokens_and_keeps_their_decode_t
     assert_eq!(fills.len(), 1);
     assert_eq!(fills[0].market, "SPYx/USDC");
     assert!(v.markets().contains(&"SPYx/USDC".to_string()));
-    assert_eq!(v.markets().len(), 75);
+    assert_eq!(v.markets().len(), 78);
 
     let b = block(REAL_BLOCK + 1, 0, vec![retired(tok("WMON")), log_of(&real_swap(), REAL_TX, 50)]);
     let fills = decode(&v, &prices(), &b).unwrap();
@@ -414,10 +420,58 @@ fn follows_registry_events_stops_quoting_retired_tokens_and_keeps_their_decode_t
     assert_eq!(fills.len(), 1, "a retired token's market still decodes");
 }
 
+/// A real cross fill, recorded (the TS fixture): tx 0x7a9ad43d…, block
+/// 116,417,480, log 59. 933.557939 AUSD in, 933.338147 USDC out: a buy of
+/// USDC on USDC/AUSD at 1.000235 AUSD per USDC.
+#[test]
+fn decodes_a_recorded_stable_cross_fill_units_checked_against_its_transfers() {
+    let fx: Value = serde_json::from_str(STABLE_CROSS_FILL).unwrap();
+    let tx: [u8; 32] = fx["transactionHash"].as_str().unwrap().parse::<alloy_primitives::B256>().unwrap().0;
+    let l = &fx["log"];
+    let log = FinalLog {
+        log_index: l["logIndex"].as_u64().unwrap() as u32,
+        txn_index: 0,
+        tx_hash: tx,
+        address: parse_address(l["address"].as_str().unwrap()).unwrap(),
+        topics: l["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap().parse::<alloy_primitives::B256>().unwrap().0)
+            .collect(),
+        data: mpamm_core::block::hex_bytes(l["data"].as_str().unwrap()).unwrap(),
+    };
+    let topics = log.topics.iter().map(|t| alloy_primitives::B256::from(*t));
+    let e = MakerSwapExecuted::decode_raw_log(topics, &log.data).unwrap();
+    let moved = |token: Address| {
+        let t = fx["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["token"].as_str().unwrap().eq_ignore_ascii_case(&token.to_string()))
+            .unwrap();
+        U256::from_str_radix(t["value"].as_str().unwrap(), 10).unwrap()
+    };
+    assert_eq!((moved(tok("AUSD")), moved(tok("USDC"))), (e.amountIn, e.amountOut));
+
+    let v = Thogamm::with_tokens(reg(), &live_tokens()).unwrap();
+    let ts = fx["timestamp"].as_u64().unwrap() * 1000;
+    let number = fx["blockNumber"].as_u64().unwrap();
+    let fills = decode(&v, &prices(), &block(number, ts, vec![log])).unwrap();
+    assert_eq!(fills.len(), 1);
+    let f = &fills[0];
+    assert_eq!(f.id, format!("thogamm-{}-59", fx["transactionHash"].as_str().unwrap()));
+    assert_eq!((f.market.as_str(), f.side, f.block_number), ("USDC/AUSD", Side::Buy, 116_417_480));
+    assert!((f.base_amount - 933.338147).abs() < 1e-9, "{}", f.base_amount);
+    assert!((f.usd - 933.557939).abs() < 1e-9, "the AUSD leg at $1: {}", f.usd);
+    assert!((f.exec_px - 933.557939 / 933.338147).abs() < 1e-12, "AUSD per USDC: {}", f.exec_px);
+    assert!(!f.px_approx);
+}
+
 #[test]
 fn replays_only_newly_tracked_markets() {
     let r = Thogamm::default().history_revisions();
-    assert_eq!(r.len(), 4);
+    assert_eq!(r.len(), 5);
     assert_eq!((r[0].id, r[0].from), ("xstocks-usd-references", Some("2026-10-26")));
     // Today's list, in registry order (recorded from the TS adapter).
     let xstocks: Vec<&str> = "SPYx/USDC SPYx/USDT0 SPYx/AUSD SPYx/MON SPYx/ETH SPYx/XAUt SPYx/BTC SPYx/cbBTC \
@@ -445,6 +499,11 @@ fn replays_only_newly_tracked_markets() {
     let RevisionSource::Markets(ant) = r[3].source else { panic!("{:?}", r[3].source) };
     assert_eq!((r[3].id, r[3].from), ("anthropic-xstock", Some("2026-11-27")));
     assert!(ant.iter().all(|m| m.starts_with("ANTx/")) && ant.contains(&"ANTx/USDC"));
+    // Today's 'stable-crosses': from the first MakerSwapExecuted between two stables.
+    assert_eq!(
+        (r[4].id, r[4].from, r[4].source),
+        ("stable-crosses", Some("2026-09-30"), RevisionSource::Markets(&["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]))
+    );
     assert_eq!(Thogamm::default().history_from_utc(), Some("2026-07-26"));
 }
 

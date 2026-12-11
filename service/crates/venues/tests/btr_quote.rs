@@ -24,8 +24,12 @@ use alloy_sol_types::SolCall;
 use mpamm_core::{BlockRef, Pricer, QuoteCx, Venue, VenueError};
 use mpamm_registry::{parse_address, Registry};
 use mpamm_types::QuoteRow;
-use mpamm_venues::btr::{self, abi::getSwapQuoteCall, quotable_markets, Btr, BtrMarket, Listing};
-use rpc_stub::{call_data, pinned_to, reverted, Answer, Stub};
+use mpamm_venues::btr::{
+    self,
+    abi::{getSwapQuoteCall, SwapQuote},
+    quotable_markets, Btr, BtrMarket, Listing,
+};
+use rpc_stub::{call_data, hex, pinned_to, reverted, Answer, Stub};
 use serde_json::{json, Value};
 
 const FX: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/btr-quotes.json");
@@ -302,4 +306,98 @@ async fn an_unpriced_market_asks_nothing() {
     assert_eq!(quote(&stub, &["BTC/MON"], &[100.0]).await, []);
     assert_eq!(quote_with(&stub, &only(&["MON/USDC"]), &NoUsdc, &[100.0]).await.unwrap(), []);
     assert!(stub.seen().is_empty());
+}
+
+// ---- a stable cross (btr.stable-crosses.test.ts) ----
+
+/// USDC/USDT0 against its USDT-terms reference (the USDCUSDT mid).
+struct StableCross;
+
+impl Pricer for StableCross {
+    fn usd_per_token(&self, key: &str) -> f64 {
+        if Registry::get().tokens[key].stable {
+            1.0
+        } else {
+            0.0
+        }
+    }
+    fn usd_for_token(&self, _: &str, _: f64) -> f64 {
+        0.0
+    }
+    fn pair_mid(&self, market: &str) -> f64 {
+        if market == "USDC/USDT0" {
+            1.0002
+        } else {
+            0.0
+        }
+    }
+}
+
+#[tokio::test]
+async fn quotes_both_sides_of_a_stable_cross_against_its_usdt_terms_reference() {
+    // USDC -> USDT0 pays 1.00038 per USDC; USDT0 -> USDC pays 0.9996 per USDT0.
+    let pays = [(token("USDC"), token("USDT0"), 1_000_380u64), (token("USDT0"), token("USDC"), 999_600u64)];
+    let stub = Stub::start(move |method, params| {
+        let refuse = |why: String| Err(json!({ "code": -32000, "message": why }));
+        if method != "eth_call" {
+            return refuse(format!("unexpected {method}"));
+        }
+        let Ok(c) = getSwapQuoteCall::abi_decode(&call_data(params)) else {
+            return refuse("not a getSwapQuote".into());
+        };
+        let Some(&(.., per_million)) = pays.iter().find(|(i, o, _)| (*i, *o) == (c.tokenIn, c.tokenOut)) else {
+            return refuse(format!("no rate for {} -> {}", c.tokenIn, c.tokenOut));
+        };
+        let q = SwapQuote {
+            amountOut: c.amountIn * U256::from(per_million) / U256::from(1_000_000u64),
+            amountIn: c.amountIn,
+            spreadPbps: 0,
+            protoFee: U256::ZERO,
+            lpFee: U256::ZERO,
+            skewIn: 0,
+            skewOut: 0,
+            markPrice: U256::ZERO,
+            midPrice: U256::ZERO,
+            covToll: U256::ZERO,
+            routeHops: vec![],
+            hopAmounts: vec![],
+            hopPrices: vec![],
+        };
+        Ok(hex(&getSwapQuoteCall::abi_encode_returns(&q)))
+    })
+    .await;
+    let reg = Registry::get();
+    let native = parse_address(&reg.native_mon);
+    let listing: Vec<Listing<'_>> = reg
+        .tokens
+        .iter()
+        .filter(|(_, t)| Some(t.address_bytes()) != native)
+        .map(|(k, t)| {
+            let listed = ["USDC", "USDT0", "AUSD"].contains(&k.as_str());
+            Listing {
+                token_key: k,
+                decimals: Some(if listed { t.decimals } else { 0 }),
+                flags: Some(if listed { 2 } else { 0 }),
+            }
+        })
+        .collect();
+    let discovered = quotable_markets(reg, 14, &listing).unwrap();
+    let mut names: Vec<&str> = discovered.iter().map(|m| m.market.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["USDC/AUSD", "USDC/USDT0", "USDT0/AUSD"]);
+    // Only USDC/USDT0 has a reference here: the other two are skipped, unanchored.
+    let rows = quote_with(&stub, &Btr::with_quotable(discovered), &StableCross, &[1_000.0]).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(
+        (row.venue_id.as_str(), row.market.as_str(), row.size_usd, row.filled_full),
+        ("btr", "USDC/USDT0", 1_000.0, true)
+    );
+    // 1000 USDC in (6 decimals) and 1000 USDT0 in: each side sized in its input token.
+    assert_eq!(asked(&stub).iter().map(|a| a.3).collect::<Vec<_>>(), [U256::from(1_000_000_000u64); 2]);
+    let (bid, ask) = (1.00038, 1.0 / 0.9996);
+    assert!(close(row.bid_px, bid, 12) && close(row.ask_px, ask, 12), "{row:?}");
+    assert!(close(row.bid_bps, bps(bid, 1.0002), 9) && close(row.ask_bps, bps(ask, 1.0002), 9), "{row:?}");
+    assert!(close(row.spread_bps, row.ask_bps - row.bid_bps, 9));
+    assert_eq!(row.one_sided, None);
 }

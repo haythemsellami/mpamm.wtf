@@ -41,7 +41,7 @@ use crate::{
     chain::{call, call_many, At},
     logs,
     quote_health::check_outage,
-    util::{addr_hex, b32_hex, fill_id, from_addr, from_units, short_hex, to_addr, to_units},
+    util::{addr_hex, b32_hex, fill_id, from_addr, from_units, short_hex, to_addr, to_units, token_keys_for_pair},
 };
 
 pub const ID: &str = "woofi";
@@ -126,25 +126,6 @@ pub struct WoofiMarket {
     pub quote_stable: bool,
 }
 
-/// The registry keys [base, quote] of a pair's two on-chain tokens
-/// (server/src/venues/pair-tokens.ts): cbBTC is an alternative BTC wrapper,
-/// so the market symbol, not `Pair.base`, selects it.
-pub fn token_keys_for_pair(registry: &Registry, pair: &mpamm_registry::Pair) -> Option<(String, String)> {
-    let base = if pair.symbol.starts_with("cbBTC/") {
-        Some("CBBTC".to_string())
-    } else {
-        registry.assets.get(&pair.base).map(|a| a.token.clone())
-    };
-    let quote = if pair.symbol.ends_with("/cbBTC") {
-        Some("CBBTC".to_string())
-    } else if pair.is_asset_quoted() {
-        registry.assets.get(&pair.quote).map(|a| a.token.clone())
-    } else {
-        Some(pair.quote.clone())
-    };
-    Some((base?, quote?))
-}
-
 /// Direction-free key for two token addresses.
 fn pair_key(a: Addr, b: Addr) -> (Addr, Addr) {
     if a <= b {
@@ -171,7 +152,7 @@ impl WoofiMarkets {
         let mut ordered = Vec::new();
         for pair in &registry.pairs {
             let Some((base_key, quote_key)) = token_keys_for_pair(registry, pair) else { continue };
-            let (Some(base), Some(quote)) = (registry.tokens.get(&base_key), registry.tokens.get(&quote_key)) else {
+            let (Some(base), Some(quote)) = (registry.tokens.get(base_key), registry.tokens.get(quote_key)) else {
                 continue;
             };
             let (b, q) = (base.address_bytes(), quote.address_bytes());
@@ -180,8 +161,8 @@ impl WoofiMarkets {
             }
             let m = WoofiMarket {
                 market: pair.symbol.clone(),
-                base_key,
-                quote_key,
+                base_key: base_key.to_string(),
+                quote_key: quote_key.to_string(),
                 base: b,
                 base_dec: base.decimals,
                 quote: q,
