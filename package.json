@@ -2,23 +2,25 @@
   "name": "mpamm.wtf",
   "private": true,
   "version": "0.1.0",
-  "description": "Real-time analytics dashboard for propAMMs on Monad \u2014 execution quality vs pair-terms CEX references, volume, markouts, and quote-update gas burn. Venue-agnostic adapter registry.",
-  "packageManager": "npm@11.6.2",
+  "description": "Real-time analytics dashboard for propAMMs on Monad — execution quality vs pair-terms CEX references, volume, markouts, and quote-update gas burn. Venue-agnostic adapter registry.",
+  "packageManager": "bun@1.4.5",
   "workspaces": [
     "shared",
     "server",
     "web"
   ],
   "scripts": {
-    "dev": "concurrently -n server,web -c blue,magenta \"npm:dev:server\" \"npm:dev:web\"",
-    "dev:server": "npm -w server run dev",
-    "dev:web": "npm -w web run dev",
-    "build": "npm -w web run build",
-    "typecheck": "npm -w server run typecheck && npm -w web run typecheck && tsc -p .railway",
-    "start": "npm -w server run start"
+    "dev": "bun run --parallel dev:server dev:web",
+    "dev:server": "bun run --filter server dev",
+    "dev:web": "bun run --filter web dev",
+    "build": "bun run --filter web build",
+    "typecheck": "bun check -p server && bun check -p web && bun check -p .railway",
+    "start": "bun run --filter server start",
+    "lint": "bun scripts/lint.ts",
+    "fmt": "bun fmt --no-script --staged"
   },
   "devDependencies": {
-    "concurrently": "^10.0.5",
+    "@types/bun": "^1.4.5",
     "railway": "3.15.0"
   },
   "license": "AGPL-3.0-only",
@@ -26,7 +28,7 @@
     "type": "git",
     "url": "git+https://github.com/haythemsellami/mpamm.wtf.git"
   },
-  "engines": {
-    "node": ">=24"
+  "overrides": {
+    "ws": "file:./shims/ws"
   }
 }

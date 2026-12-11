@@ -1,21 +1,23 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-const mids = vi.hoisted(() => new Map<string, number>());
-const walked = vi.hoisted(() => [] as string[]);   // every symbol a mock feed walked
-const walkedSizes = vi.hoisted(() => [] as number[]);
+import { afterAll, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { mockModule, restoreModules } from '@shared/test-utils';
+const mids = new Map<string, number>();
+const walked: string[] = [];   // every symbol a mock feed walked
+const walkedSizes: number[] = [];
 const walk = (symbol: string, side: string, size: number) => { walked.push(symbol); walkedSizes.push(size); return { price: mids.get(symbol)! * (side === 'buy' ? 1.001 : 0.999), filledBase: size, filledFull: true }; };
-vi.mock('../../kraken.js', () => ({ KrakenFeed: class { settledMid(s: string) { return mids.get(s) ?? 0; } mid(s: string) { return mids.get(s) ?? 0; } walk = walk; changePct() { return 3; } } }));
-vi.mock('../../binance.js', () => ({ BinanceFeed: class { mid(s: string) { return mids.get(s) ?? 0; } walk = walk; changePct() { return 2; } } }));
-vi.mock('../../bybit.js', () => ({ BybitFeed: class {
+await mockModule(import.meta, '../../kraken.js', () => ({ KrakenFeed: class { settledMid(s: string) { return mids.get(s) ?? 0; } mid(s: string) { return mids.get(s) ?? 0; } walk = walk; changePct() { return 3; } } }));
+await mockModule(import.meta, '../../binance.js', () => ({ BinanceFeed: class { mid(s: string) { return mids.get(s) ?? 0; } walk = walk; changePct() { return 2; } } }));
+await mockModule(import.meta, '../../bybit.js', () => ({ BybitFeed: class {
   mid() { return mids.get('MONUSDT') ?? 0; }
   crossMid(s: string) { return mids.get(s) ?? 0; }
   walk(side: string, size: number) { return walk('MONUSDT', side, size); }
   changePct() { return 1; }
 } }));
-import { UsdPricer } from '../../pricer.js';
-import { createReferenceRegistry } from '../reference.js';
-import { supportsHistoricalReference, pairMidSeries } from '../../history/cex.js';
-import { config } from '../../config.js';
+const { UsdPricer } = await import('../../pricer.js');
+const { createReferenceRegistry } = await import('../reference.js');
+const { supportsHistoricalReference, pairMidSeries } = await import('../../history/cex.js');
+const { config } = await import('../../config.js');
 
+afterAll(restoreModules);
 beforeEach(() => {
   mids.clear();
   for (const [s, p] of Object.entries({ 'SPYx/USD': 800, 'QQQx/USD': 700, 'USDC/USD': 1.002, 'USDT/USD': 0.998, 'AUSD/USD': 1.003, BTCUSDT: 100_000, MONUSDT: 0.03, WBTCBTC: 0.999, XAUTUSDT: 4000, USDCUSDT: 1.0002 })) mids.set(s, p);

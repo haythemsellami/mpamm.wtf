@@ -1,4 +1,4 @@
-import WebSocket from 'ws';
+import { openFeed, type FeedSocket } from '../ws-client.js';
 import type { PublicClient } from 'viem';
 import { MONAD_CHAIN_ID, type QuoteHeadSource } from '@shared';
 
@@ -23,7 +23,7 @@ interface HeadWatcherOptions {
   wsUrl?: string;
   endpoint?: () => HeadEndpoint;
   pollMs: number;
-  openSocket?: (url: string) => WebSocket;
+  openSocket?: (url: string) => FeedSocket;
 }
 const ranks: Record<CommitState, number> = { Proposed: 0, Voted: 1, Finalized: 2, Verified: 3 };
 const hashPattern = /^0x[\da-f]{64}$/i;
@@ -42,7 +42,7 @@ export class HotHeadWatcher {
   private pollTimer?: ReturnType<typeof setTimeout>;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private wsReadyTimer?: ReturnType<typeof setTimeout>;
-  private socket?: WebSocket;
+  private socket?: FeedSocket;
   private reconnectMs = 1_000;
   private wsUnavailable = false;
   private lastWsAt = 0;
@@ -156,8 +156,8 @@ export class HotHeadWatcher {
   private connectWs(): void {
     const url = this.endpoint.wsUrl;
     if (this.stopped || !url) return;
-    let socket: WebSocket;
-    try { socket = (this.options.openSocket ?? ((u) => new WebSocket(u, { handshakeTimeout: 5_000 })))(url); }
+    let socket: FeedSocket;
+    try { socket = (this.options.openSocket ?? ((u) => openFeed(u, { handshakeMs: 5_000 })))(url); }
     catch { this.scheduleWsReconnect(); return; }
     this.socket = socket;
     const generation = this.endpoint.generation;

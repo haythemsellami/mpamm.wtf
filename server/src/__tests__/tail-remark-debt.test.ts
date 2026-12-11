@@ -9,27 +9,69 @@
 // revision and an additive re-read already rewind the cursors for the fills
 // they insert; the tail did not. These tests pin that it now does, and that
 // the debt is committed with the fills that owe it.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { freshImport, mockModule, restoreModules } from '@shared/test-utils';
 
+const testConfig = { ...(await import('../config.js')).config };
 const paths: string[] = [];
-
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.resetModules();
-  vi.clearAllMocks();
-  for (const path of paths.splice(0)) {
-    try { unlinkSync(path); } catch { /* already removed */ }
-  }
-});
 
 const VENUE = { id: 'test-venue', name: 'Test Venue', color: { light: '#000', dark: '#fff' }, kind: 'amm' as const, role: 'venue' as const };
 const DAY_MS = 86_400_000;
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 /** noon UTC, `n` days before today: unambiguously inside that closed day */
 const noon = (n: number) => Math.floor(Date.now() / DAY_MS) * DAY_MS - n * DAY_MS + DAY_MS / 2;
+
+const adapter = { venues: () => [VENUE], discover: mock(async () => {}), logSources: () => [], decode: mock(async () => []) };
+// the archived mid every mark is taken against: 1% above the fills' execPx
+const pairMidSeries = mock(async (_market: string, _from: number, _to: number) => ({ at: () => 0.0202 }));
+
+await mockModule(import.meta, '../config.js', (real) => ({ ...real, config: testConfig }));
+await mockModule(import.meta, '../chain/rpc.js', (real) => ({
+  ...real,
+  hotHeadEndpoint: () => ({ generation: 0 }),
+  resolveQuoteBlock: async (number: bigint) => ({ number, generation: 0 }),
+  monad: { blockTime: 300 },
+  publicClient: {}, quoteClient: {}, headClient: {}, archiveClient: {},
+  getLogsChunked: mock(async () => []),
+  probeChain: mock(async () => ({ ok: true, block: 100 })),
+  probeArchiveChain: mock(async () => ({ ok: true, block: 100 })),
+  blockAtOrAfter: mock(),
+  onRpcEvent: mock(),
+  onArchiveRpcEvent: mock(),
+  rpcStatus: () => ({ active: 'primary', degraded: false, down: false }),
+  rpcGeneration: () => 0,
+  archiveRpcStatus: () => ({ active: 'archive', degraded: false, down: false }),
+  archiveRpcGeneration: () => 0,
+  hasDedicatedArchive: true,
+}));
+await mockModule(import.meta, '../chain/heads.js', (real) => ({ ...real, HotHeadWatcher: class {} }));
+await mockModule(import.meta, '../venues/registry.js', (real) => ({
+  ...real,
+  ADAPTERS: [adapter],
+  REFERENCES: {
+    start: mock(async () => {}), stop: mock(),
+    assetUsd: mock(() => 1), settledUsd: mock(() => 1), changePctFor: mock(() => 0), midForPair: mock(() => 1),
+    quote: mock(() => []), metas: () => [],
+  },
+  venueMeta: () => [VENUE],
+  venueIds: () => [VENUE.id],
+  allVenueIds: () => [VENUE.id],
+  allAdapterVenueIds: () => new Set([VENUE.id]),
+  validateRegistry: mock(),
+}));
+await mockModule(import.meta, '../history/cex.js', (real) => ({ ...real, pairMidSeries, supportsHistoricalReference: () => true }));
+afterAll(restoreModules);
+
+afterEach(() => {
+  mock.clearAllMocks();
+  for (const path of paths.splice(0)) {
+    try { unlinkSync(path); } catch { /* already removed */ }
+  }
+});
 
 let seq = 0;
 const fill = (ts: number, market = 'MON/USDC', extra: Record<string, unknown> = {}) => ({
@@ -41,50 +83,9 @@ const fill = (ts: number, market = 'MON/USDC', extra: Record<string, unknown> = 
 async function setup() {
   const path = join(tmpdir(), `tail-remark-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
   paths.push(path);
-  vi.stubEnv('DB_PATH', path);
-  vi.stubEnv('BACKFILL', 'off');
-  vi.stubEnv('MARKOUT_BACKFILL', 'off');
-  vi.stubEnv('GAS_METRIC', 'off');
-  vi.stubEnv('DEPTH', 'off');
-  vi.stubEnv('BACKFILL_PACE_MS', '0');
-  vi.resetModules();
-  const adapter = { venues: () => [VENUE], discover: vi.fn(async () => {}), logSources: () => [], decode: vi.fn(async () => []) };
-  vi.doMock('../chain/rpc.js', () => ({
-    hotHeadEndpoint: () => ({ generation: 0 }),
-    resolveQuoteBlock: async (number: bigint) => ({ number, generation: 0 }),
-    monad: { blockTime: 300 },
-    publicClient: {}, quoteClient: {}, headClient: {}, archiveClient: {},
-    getLogsChunked: vi.fn(async () => []),
-    probeChain: vi.fn(async () => ({ ok: true, block: 100 })),
-    probeArchiveChain: vi.fn(async () => ({ ok: true, block: 100 })),
-    blockAtOrAfter: vi.fn(),
-    onRpcEvent: vi.fn(),
-    onArchiveRpcEvent: vi.fn(),
-    rpcStatus: () => ({ active: 'primary', degraded: false, down: false }),
-    rpcGeneration: () => 0,
-    archiveRpcStatus: () => ({ active: 'archive', degraded: false, down: false }),
-    archiveRpcGeneration: () => 0,
-    hasDedicatedArchive: true,
-  }));
-  vi.doMock('../chain/heads.js', () => ({ HotHeadWatcher: class {} }));
-  vi.doMock('../venues/registry.js', () => ({
-    ADAPTERS: [adapter],
-    REFERENCES: {
-      start: vi.fn(async () => {}), stop: vi.fn(),
-      assetUsd: vi.fn(() => 1), settledUsd: vi.fn(() => 1), changePctFor: vi.fn(() => 0), midForPair: vi.fn(() => 1),
-      quote: vi.fn(() => []), metas: () => [],
-    },
-    venueMeta: () => [VENUE],
-    venueIds: () => [VENUE.id],
-    allVenueIds: () => [VENUE.id],
-    allAdapterVenueIds: () => new Set([VENUE.id]),
-    validateRegistry: vi.fn(),
-  }));
-  // the archived mid every mark is taken against: 1% above the fills' execPx
-  const pairMidSeries = vi.fn(async (_market: string, _from: number, _to: number) => ({ at: () => 0.0202 }));
-  vi.doMock('../history/cex.js', () => ({ pairMidSeries, supportsHistoricalReference: () => true }));
-
-  const live = await import('../datasource/live.js');
+  Object.assign(testConfig, { dbPath: path, backfillEnabled: false, markoutBackfill: false, gasMetric: false, depthEnabled: false, backfillPaceMs: 0 });
+  // a path, not a file: URL, is what makes freshImport re-evaluate the module (verified: file: URLs return the cached instance)
+  const live = await freshImport<typeof import('../datasource/live.js')>(fileURLToPath(new URL('../datasource/live.js', import.meta.url)));
   const source = new live.LiveDataSource() as any;
   source.knownVenueIds = new Set([VENUE.id]);
   const meta = (key: string): string | undefined => source.store.getMeta(key) || undefined;
@@ -162,7 +163,7 @@ describe('the tail owes a remark rewind for fills it lands on closed days', () =
     try {
       source.ingest(fill(noon(3)));
       const write = source.storeWriter.persist.bind(source.storeWriter);
-      source.storeWriter.persist = vi.fn(async () => { throw new Error('disk full'); });
+      source.storeWriter.persist = mock(async () => { throw new Error('disk full'); });
       await source.persist();
       expect(debt()).toBeUndefined();
       source.storeWriter.persist = write;

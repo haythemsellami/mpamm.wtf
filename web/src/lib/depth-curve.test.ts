@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect } from 'bun:test';
 import { depthSizes, type DepthCurve, type DepthPoint } from '@shared';
 import {
   DEPTH_AX_BPS, DEPTH_VIEW_H, DEPTH_VIEW_W, DEPTH_X_TICKS, DEPTH_Y_TICKS,

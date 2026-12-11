@@ -3,7 +3,7 @@
 // alternative BTC wrapper) are referenced by symbol. A cbBTC pair listed ahead
 // of its WBTC twin would make pairFor book WBTC flow under cbBTC's parity
 // reference, dropping the WBTCBTC basis.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { PAIRS, pairFor } from '@shared';
 
 describe('pairFor resolves the canonical-token pair', () => {

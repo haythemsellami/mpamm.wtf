@@ -45,8 +45,6 @@ export default defineRailway(() => {
     },
     env: {
       DATA_SOURCE: "live",
-      // cap the JS heap; Railway bills memory by usage, so this is the budget
-      NODE_OPTIONS: "--max-old-space-size=320",
       // staged rollout; enable every-head depth after a capacity check
       DEPTH_MIN_INTERVAL_MS: "1000",
       DEPTH: "on",

@@ -1,7 +1,6 @@
-// @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { MARKETS } from '@shared';
 import { PairPicker, groupPairs, matchPair } from './PairPicker';
 
@@ -34,7 +33,7 @@ describe('PairPicker', () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(), text);
     input().dispatchEvent(new Event('input', { bubbles: true }));
   });
-  const render = async (onChange = vi.fn()) => {
+  const render = async (onChange = mock((_market: string): void => {})) => {
     await act(async () => root.render(<PairPicker markets={MARKETS} value="MON/USDC" onChange={onChange} />));
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-haspopup]')!.click());
     return onChange;

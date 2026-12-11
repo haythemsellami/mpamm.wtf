@@ -1,9 +1,9 @@
-import { WebSocket } from 'ws';
+import { openFeed } from '../src/ws-client.js';
 import { gunzipSync } from 'node:zlib';
 import { writeFileSync } from 'node:fs';
 import { STREAM_V2_GZIP, type QuoteSnapshot, type StreamEnvelope } from '@shared';
 
-const socket = new WebSocket(process.argv[2] ?? 'ws://127.0.0.1:8894/stream', STREAM_V2_GZIP, { perMessageDeflate: false });
+const socket = openFeed(process.argv[2] ?? 'ws://127.0.0.1:8894/stream', { protocols: STREAM_V2_GZIP });
 const frames: QuoteSnapshot[] = [];
 let bytes = 0;
 socket.on('open', () => socket.send(JSON.stringify({ type: 'subscribe', topics: [
@@ -20,7 +20,7 @@ setTimeout(() => {
   if (!frames.length) { console.error('no quote frames observed'); process.exitCode = 1; return; }
   const durations = frames.map((f) => f.frame!.durationMs).sort((a, b) => a - b);
   const blocks = frames.at(-1)!.block - frames[0].block + 1;
-  const report = { measuredAt: new Date().toISOString(), node: process.version, sampleSeconds: 20, frames: frames.length,
+  const report = { measuredAt: new Date().toISOString(), runtime: process.versions.bun ? `bun ${process.versions.bun}` : `node ${process.version}`, sampleSeconds: 20, frames: frames.length,
     blocks, coveragePct: new Set(frames.map((f) => f.block)).size / blocks * 100, bytes,
     medianDurationMs: durations[Math.floor(durations.length / 2)], maxDurationMs: durations.at(-1),
     metricFrames: frames.filter((f) => f.rows.some((r) => r.venueId === 'metric' && r.bidPx > 0 && r.askPx > 0)).length,

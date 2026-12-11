@@ -1,4 +1,4 @@
-import WebSocket from 'ws';
+import { openFeed, type FeedSocket } from './ws-client.js';
 import { config } from './config.js';
 
 /**
@@ -45,7 +45,7 @@ export class BybitFeed {
   private chgPct = 0;
   /** BBO mids of extra CROSS symbols (e.g. USDCUSDT) — tickers-only, no book. */
   private crossMids = new Map<string, { bid: number; ask: number; last: number }>();
-  private ws?: WebSocket;
+  private ws?: FeedSocket;
   private backoff = 500;
   private stopped = false;
   private watchdog?: ReturnType<typeof setInterval>;
@@ -145,7 +145,7 @@ export class BybitFeed {
   // ── WS ────────────────────────────────────────────────────────────────────
   private connect(): void {
     if (this.stopped) return;
-    const ws = new WebSocket(config.bybitWs);
+    const ws = openFeed(config.bybitWs);
     this.ws = ws;
     ws.on('open', () => {
       this.backoff = 500;

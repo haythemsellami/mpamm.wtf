@@ -1,19 +1,23 @@
 # Agent guide — mpamm.wtf
 
-Real-time propAMM dashboard for Monad. Monorepo: `shared/` (types + pair/token registries), `server/` (Node/TS indexer + API, SQLite via `node:sqlite`), `web/` (Vite + React). Everything is keyed by `venueId` — venues live ONLY in `server/src/venues/` adapters; the core and frontend never hardcode one.
+Real-time propAMM dashboard for Monad. Monorepo: `shared/` (types + pair/token registries), `server/` (Node/TS indexer + API, SQLite via `node:sqlite`), `web/` (Bun bundler + React). Everything is keyed by `venueId` — venues live ONLY in `server/src/venues/` adapters; the core and frontend never hardcode one.
 
 ## Commands
 
 ```bash
-npm run dev                      # live backend :8787 + Vite :5173 (DATA_SOURCE=sim for offline)
-npm run typecheck                # all workspaces — run after every change
-npm -w server run test           # vitest (fixture-based decode tests; no network)
-npm run build                    # frontend build
-npm -w server run verify-adapter -- <venueId>   # live on-chain adapter checklist
-VENUES=<id> BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off npm run dev   # single-adapter dev loop
+bun run dev                      # live backend :8787 + web dev server :5173 (DATA_SOURCE=sim for offline)
+bun run typecheck                # all workspaces — run after every change
+bun run --filter server test           # bun test (fixture-based decode tests; no network)
+bun run build                    # frontend build (web/build.ts → web/dist)
+bun run --filter web test        # bun test + happy-dom (preload in web/bunfig.toml)
+bun run lint                     # bun lint (canary Bun only; fails clearly on stable)
+bun run fmt                      # bun fmt on staged files (the tree is not mass-formatted)
+bunx playwright install chromium # once, before: bun run --filter web test:e2e
+bun run --filter server verify-adapter -- <venueId>   # live on-chain adapter checklist
+VENUES=<id> BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off bun run dev   # single-adapter dev loop
 ```
 
-Node ≥ 22 required (`node:sqlite`). The backend needs `API_PORT` free (default 8787); a stale `tsx watch` process is the usual cause of EADDRINUSE.
+Bun ≥ 1.4.4 required for `bun check` + `bun fmt` (pinned 1.4.5); `bun lint` exists only in canary today. Tests use native bun:test only and pass on stable 1.4.5. The backend needs `API_PORT` free (default 8787); a stale `bun --watch` process is the usual cause of EADDRINUSE.
 
 ## The task most contributors have: add a venue adapter
 

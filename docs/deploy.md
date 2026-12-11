@@ -1,6 +1,6 @@
 # Deploy
 
-The dashboard ships as a **single container**: one Node process serves the REST/WS API **and** the built frontend on the same origin (the SPA's relative `/api` + `/stream` URLs need no config). It is a stateful WS indexer — persistent CEX/Monad connections, a poll loop, single-writer SQLite — so host it on a **persistent-process** platform (not serverless/edge) and run **one replica**.
+The dashboard ships as a **single container**: one Bun process serves the REST/WS API **and** the built frontend on the same origin (the SPA's relative `/api` + `/stream` URLs need no config). It is a stateful WS indexer — persistent CEX/Monad connections, a poll loop, single-writer SQLite — so host it on a **persistent-process** platform (not serverless/edge) and run **one replica**.
 
 The [`Dockerfile`](../Dockerfile) builds the frontend and runs the server serving it.
 
@@ -14,7 +14,7 @@ The [`Dockerfile`](../Dockerfile) builds the frontend and runs the server servin
 
 Keep the service close to the hot RPC: every block-pinned quote frame pays the network round trip. A volume follows its service's region, so a region change is an offline migration of the whole history.
 
-`npm run typecheck` checks the file against the pinned `railway` SDK. `railway config plan` (read-only) and `railway config apply` need Railway CLI **≥ 5.42.1**. Always plan before applying:
+`bun run typecheck` checks the file against the pinned `railway` SDK. `railway config plan` (read-only) and `railway config apply` need Railway CLI **≥ 5.42.1**. Always plan before applying:
 
 - **Names must match the live service.** Renaming the service or volume in the file makes `apply` create a new one beside it, with an empty `/data`.
 - **The file manages variables.** A variable set on the service but missing from the file is removed on `apply`. Add every new knob to the file. Set secret values with `railway variable set KEY --stdin --skip-deploys`, and declare them as `preserve()`.
@@ -271,7 +271,7 @@ pending leaves that day to it. Crystal's own day is repaired by its
 
 ## Operational notes
 
-- **Memory**: the JS heap is capped at `NODE_OPTIONS=--max-old-space-size=320` (set in `.railway/railway.ts`); the leaderboard aggregation is paged and the backfills stream. Railway has no instance sizes: memory is billed by usage up to the plan's per-service limit. If steady-state OOMs recur, raise the heap cap in the file rather than looking for a bigger box.
+- **Memory**: Bun ignores `NODE_OPTIONS=--max-old-space-size`, so there is no heap cap; the server (and the forked depth child) run with `bun --smol` (lower-memory GC). Measured over a 10 min sim run: default peak RSS ~466 MB, `--smol` ~354 MB. The leaderboard aggregation is paged and the backfills stream. Railway has no instance sizes: memory is billed by usage up to the plan's per-service limit. Set a Railway memory alert (e.g. ~80% of the plan limit); the live-mode steady-state figure still has to be validated on Railway.
 - **Restarts are safe everywhere**: every long job (volume backfill, markout onboarding, gas scan) is cursor-resumable, and ingest commits atomically with its cursor — a kill mid-scan never double-counts. One SQLite worker owns every post-boot mutation and acknowledges each only after COMMIT; shutdown attempts one final live snapshot and reports a failed acknowledgement before exiting.
 - **Watch `state.notes`** (`/api/markets`, and the same lines in the service log): every degradation — starving reference feed, deferred CEX archive, unreadable RPC ranges — is surfaced there, sanitized of URLs/keys. Filter `level: "warn"` for the ones that want a human, or a `code` prefix (`rpc.`, `backfill.`, `markout.`, `gas.`) for one subsystem.
 

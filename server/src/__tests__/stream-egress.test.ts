@@ -13,9 +13,9 @@
 // Both are invisible in normal use (the dashboard renders identically either
 // way), so only a test keeps them from regressing.
 import { EventEmitter, once } from 'node:events';
-import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
-import { WebSocket } from 'ws';
+import { afterEach, describe, expect, it } from 'bun:test';
+import { openFeed } from '../ws-client.js';
+import { rawWs } from './raw-ws.js';
 import type { MarketState, StateNote, StreamMessage, VenueMeta } from '@shared';
 import type { DataSource } from '../datasource/index.js';
 
@@ -73,21 +73,19 @@ async function boot(extra: Record<string, unknown> = {}) {
   const { startServer } = await import('../server.js');
   const source = stubSource(extra);
   const server = startServer(source);
-  await once(server, 'listening');
-  running.push(() => server.close());
-  return { source, port: (server.address() as AddressInfo).port };
+  running.push(() => { void server.stop(true); });
+  return { source, port: server.port };
 }
 
-/** Collect frames until `want` state frames have arrived (hello counts as one). */
+/** Collect frames until `want` state frames have arrived (hello counts as one).
+ *  `bytes` is the decoded message size: a client only sees it after inflating. */
 async function collect(port: number, want: number, drive: () => void) {
-  const client = new WebSocket(`ws://127.0.0.1:${port}/stream`, { perMessageDeflate: true });
+  const client = openFeed(`ws://127.0.0.1:${port}/stream`);
   const frames: Array<{ msg: StreamMessage; bytes: number }> = [];
-  let extensions = '';
-  client.on('upgrade', (res) => { extensions = res.headers['sec-websocket-extensions'] ?? ''; });
   const done = new Promise<void>((resolve) => {
-    client.on('message', (data: Buffer) => {
+    client.on('message', (data: string | Buffer) => {
       const msg = JSON.parse(data.toString()) as StreamMessage;
-      frames.push({ msg, bytes: data.length });
+      frames.push({ msg, bytes: Buffer.byteLength(data) });
       if (frames.filter((f) => f.msg.ch === 'state').length >= want) resolve();
     });
   });
@@ -95,7 +93,7 @@ async function collect(port: number, want: number, drive: () => void) {
   drive();
   await done;
   client.close();
-  return { frames, extensions };
+  return { frames };
 }
 
 describe('WS state frames', () => {
@@ -245,9 +243,13 @@ describe('GET /api/health', () => {
 });
 
 describe('WS compression', () => {
+  const offer = { 'Sec-WebSocket-Extensions': 'permessage-deflate; client_max_window_bits' };
+
   it('negotiates permessage-deflate with no context takeover', async () => {
-    const { source, port } = await boot();
-    const { extensions } = await collect(port, 1, () => source.emit('message', { ch: 'state', data: STATE }));
+    const { port } = await boot();
+    const raw = await rawWs(port, offer);
+    running.push(() => raw.close());
+    const extensions = raw.header('Sec-WebSocket-Extensions') ?? '';
 
     expect(extensions).toContain('permessage-deflate');
     // Both directions must be no-context-takeover or zlib retains a ~300KB
@@ -268,26 +270,21 @@ describe('WS compression', () => {
     const quotes = { block: 12_345, monUsd: 0.0262, ts: 1, rows };
     const raw = Buffer.byteLength(JSON.stringify({ ch: 'quotes', data: quotes }));
 
-    const client = new WebSocket(`ws://127.0.0.1:${port}/stream`, { perMessageDeflate: true });
-    await once(client, 'open');
-    let wire = 0;
-    // ws hands us decompressed payloads, so count the compressed bytes at the
-    // socket instead — that is what the host actually bills.
-    client.on('message', () => {});
-    const socket = (client as unknown as { _socket: { bytesRead: number } })._socket;
-    const before = socket.bytesRead;
-    const seen = new Promise<void>((resolve) => {
-      client.on('message', (d: Buffer) => {
-        if (JSON.parse(d.toString()).ch === 'quotes') { wire = socket.bytesRead - before; resolve(); }
-      });
-    });
+    // A WebSocket client only sees inflated messages, so read the frames off a
+    // raw socket: that is what the host's meter bills.
+    const client = await rawWs(port, offer);
+    running.push(() => client.close());
+    const hello = () => client.frames.some((f) => f.text.includes('"ch":"quotes"'));
+    await client.until(hello);
+    client.frames.length = 0;
     source.emit('message', { ch: 'quotes', data: quotes });
-    await seen;
-    client.close();
+    await client.until(() => client.frames.length > 0);
+    const [frame] = client.frames;
 
     expect(raw).toBeGreaterThan(PERMESSAGE_DEFLATE.threshold);
-    expect(wire).toBeGreaterThan(0);
-    expect(wire).toBeLessThan(raw / 4); // measured ~6x on prod payloads
+    expect(JSON.parse(frame.text).ch).toBe('quotes');
+    expect(frame.rsv1).toBe(true);                    // permessage-deflate set on the frame
+    expect(frame.wireBytes).toBeLessThan(raw / 4);    // measured ~6x on prod payloads
   });
 });
 

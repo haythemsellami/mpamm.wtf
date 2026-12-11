@@ -1,44 +1,48 @@
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, jest, mock } from 'bun:test';
+import { fileURLToPath } from 'node:url';
+import { advanceTimersAsync, freshImport, mockModule, restoreModules } from '@shared/test-utils';
 
-const { forkMock, rpcConfig } = vi.hoisted(() => ({
-  forkMock: vi.fn(),
-  rpcConfig: {
-    depthEnabled: true,
-    rpcDepth: 'https://depth.invalid',
-    rpcHttp: 'https://hot.invalid',
-    rpcWs: 'wss://hot.invalid',
-    rpcBackups: ['https://hot-backup.invalid', 'https://http-only.invalid'],
-    rpcWsBackups: ['wss://hot-backup.invalid', ''],
-    rpcDepthWs: '',
-    rpcDepthBackups: [] as string[],
-    rpcDepthWsBackups: [] as string[],
-  },
-}));
 
-vi.mock('node:child_process', () => ({ fork: forkMock }));
-vi.mock('../../config.js', () => ({ config: rpcConfig }));
+/** what the client passes to fork(): the tests read the child's env and execArgv */
+type ForkCall = [file: string, args: readonly string[], options: { env: Record<string, string | undefined>; execArgv: string[] }];
+const forkMock = mock<(...call: ForkCall) => ChildProcess>(() => { throw new Error('fork() not primed by this test'); });
+const rpcConfig = {
+  depthEnabled: true,
+  rpcDepth: 'https://depth.invalid',
+  rpcHttp: 'https://hot.invalid',
+  rpcWs: 'wss://hot.invalid',
+  rpcBackups: ['https://hot-backup.invalid', 'https://http-only.invalid'],
+  rpcWsBackups: ['wss://hot-backup.invalid', ''],
+  rpcDepthWs: '',
+  rpcDepthBackups: [] as string[],
+  rpcDepthWsBackups: [] as string[],
+};
 
-import { DepthWorkerClient } from '../worker-client.js';
+await mockModule(import.meta, 'node:child_process', (real) => ({ ...real, fork: forkMock }));
+await mockModule(import.meta, '../../config.js', (real) => ({ ...real, config: rpcConfig }));
+afterAll(restoreModules);
+
+const { DepthWorkerClient } = await freshImport<typeof import('../worker-client.js')>(fileURLToPath(new URL('../worker-client.js', import.meta.url)));
 
 class FakeChild extends EventEmitter {
   connected = true;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
-  send = vi.fn();
-  kill = vi.fn(() => true);
+  send = mock((_message: unknown): void => {});
+  kill = mock((_signal?: NodeJS.Signals | number): boolean => true);
 }
 
 describe('DepthWorkerClient lifecycle', () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     forkMock.mockReset();
   });
 
   afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
+    jest.clearAllTimers();
+    jest.useRealTimers();
   });
 
   it.each(['inherit', 'dedicated', 'explicit-shared', 'no-backups'] as const)('forwards paired backup lists for a %s depth pool', async (mode) => {
@@ -65,6 +69,17 @@ describe('DepthWorkerClient lifecycle', () => {
     }
   });
 
+  it('forks the depth child with --smol and no NODE_OPTIONS heap cap', async () => {
+    const child = new FakeChild();
+    forkMock.mockReturnValue(child as unknown as ChildProcess);
+    const client = new DepthWorkerClient(() => {});
+    client.setDemand('MON/USDC', true);
+    expect(forkMock.mock.calls[0][2].execArgv).toContain('--smol');
+    expect(forkMock.mock.calls[0][2].env.NODE_OPTIONS).toBeUndefined();
+    child.exitCode = 0;
+    await client.stop();
+  });
+
   it('force-kills a worker that does not stop after becoming idle', async () => {
     const child = new FakeChild();
     forkMock.mockReturnValue(child as unknown as ChildProcess);
@@ -72,12 +87,12 @@ describe('DepthWorkerClient lifecycle', () => {
 
     client.setDemand('MON/USDC', true);
     client.setDemand('MON/USDC', false);
-    await vi.advanceTimersByTimeAsync(30_000);
+    await advanceTimersAsync(30_000);
 
     expect(child.send.mock.calls.at(-1)?.[0]).toEqual({ type: 'stop' });
     expect(child.kill).not.toHaveBeenCalled();
 
-    await vi.advanceTimersByTimeAsync(2_000);
+    await advanceTimersAsync(2_000);
     expect(child.kill).toHaveBeenCalledOnce();
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
   });
@@ -89,7 +104,7 @@ describe('DepthWorkerClient lifecycle', () => {
     client.setDemand('MON/USDC', true);
 
     const stopping = client.stop();
-    await vi.advanceTimersByTimeAsync(2_000);
+    await advanceTimersAsync(2_000);
 
     expect(child.kill).toHaveBeenCalledOnce();
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
@@ -116,7 +131,7 @@ describe('DepthWorkerClient lifecycle', () => {
     child.exitCode = 1;
     child.emit('exit', 1, null);
     client.setDemand('MON/USDC', false);
-    await vi.advanceTimersByTimeAsync(1_000);
+    await advanceTimersAsync(1_000);
 
     expect(forkMock).toHaveBeenCalledOnce();
   });
@@ -126,13 +141,13 @@ describe('DepthWorkerClient lifecycle', () => {
     forkMock
       .mockImplementationOnce(() => { throw new Error('EMFILE'); })
       .mockReturnValue(child as unknown as ChildProcess);
-    const onStatus = vi.fn();
+    const onStatus = mock((_level: 'info' | 'warn', _message: string): void => {});
     const client = new DepthWorkerClient(() => {}, onStatus);
 
     expect(() => client.setDemand('MON/USDC', true)).not.toThrow();
     expect(onStatus).toHaveBeenCalledWith('warn', 'depth worker failed to start: EMFILE');
 
-    await vi.advanceTimersByTimeAsync(1_000);
+    await advanceTimersAsync(1_000);
     expect(forkMock).toHaveBeenCalledTimes(2);
   });
 

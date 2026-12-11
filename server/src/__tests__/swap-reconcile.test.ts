@@ -5,7 +5,7 @@
 // a silent rewrite fixes the count and erases the only sign that USD is still
 // wrong (2026-09-21: 12 clober-vault fills booked a day early, counts quietly
 // fixed 503→491 / 689→701 at the next boot, USD ±$1,268 off for three weeks).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import type { DailyVolume } from '@shared';
 import { fillsIncompleteFrom, pendingReSet, reconcileDaySwaps, swapNet, swapNoteMsg, type SwapCountChange, type VenueRebuild } from '../datasource/live.js';
 import { NOTE_MSG_MAX } from '../notes.js';

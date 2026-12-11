@@ -4,7 +4,7 @@
 // synthetic `Swapped` logs built from the same ABI shape the adapter decodes
 // (amounts = amountIn | amountOut << 128), not recorded ones: the amounts are
 // the exact token units a 1000 USDC -> 1000.38 USDT0 swap carries.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { TOKENS, PAIRS, pairOf, refCexOf, isStableCross } from '@shared';
 import { BTR_POOL, btrMarketFor, createBtrAdapter, decodeBtrSwap } from '../btr.js';
 import { tokenKeysForPair } from '../pair-tokens.js';

@@ -3,7 +3,7 @@
   "configurations": [
     {
       "name": "dev",
-      "runtimeExecutable": "npm",
+      "runtimeExecutable": "bun",
       "runtimeArgs": [
         "run",
         "dev"
@@ -12,7 +12,7 @@
     },
     {
       "name": "dev-sim",
-      "runtimeExecutable": "npm",
+      "runtimeExecutable": "bun",
       "runtimeArgs": [
         "run",
         "dev"
@@ -24,7 +24,7 @@
     },
     {
       "name": "web-prod-proxy",
-      "runtimeExecutable": "npm",
+      "runtimeExecutable": "bun",
       "runtimeArgs": [
         "-w",
         "web",
@@ -38,7 +38,7 @@
     },
     {
       "name": "prod-sim",
-      "runtimeExecutable": "npm",
+      "runtimeExecutable": "bun",
       "runtimeArgs": [
         "run",
         "start"

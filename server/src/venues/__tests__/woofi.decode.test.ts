@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { parseEventLogs } from 'viem';
 import { TOKENS } from '@shared';
 import { WOOPP, createWoofiAdapter, decodeWoofiSwap, readObservedOracles, woofiMarketFor, woofiMarkets } from '../woofi.js';
@@ -369,13 +369,13 @@ describe('WOOFi discovery', () => {
     const before = createWoofiAdapter();
     await before.discover(stubCtx({ state, oracle: A }));
     await before.discover(stubCtx({ state, oracle: B })); // A rotated out
-    expect(before.gasSources!()[0].address).toEqual([...KNOWN, A, B]);
+    expect(before.gasSources!()[0].address).toEqual([...KNOWN, A, B] as never);
 
     // restart after the rotation: A is no longer live and not pinned, yet
     // dropping it would rebuild the series without its burn.
     const after = createWoofiAdapter();
     await after.discover(stubCtx({ state, oracle: B }));
-    expect(after.gasSources!()[0].address).toEqual([...KNOWN, A, B]);
+    expect(after.gasSources!()[0].address).toEqual([...KNOWN, A, B] as never);
     expect(readObservedOracles(state.data.get('observed_wooracles'))).toEqual([A, B]);
   });
 
@@ -385,7 +385,7 @@ describe('WOOFi discovery', () => {
     await adapter.discover(stubCtx({ state }));
     state.set = async () => { throw new Error('disk full'); };
     await expect(adapter.discover(stubCtx({ state, oracle: A }))).rejects.toThrow('disk full');
-    expect(adapter.gasSources!()[0].address).toEqual(KNOWN);
+    expect(adapter.gasSources!()[0].address).toEqual(KNOWN as never);
 
     const fresh = createWoofiAdapter();
     await expect(fresh.discover(stubCtx({ state, oracle: A }))).rejects.toThrow('disk full');

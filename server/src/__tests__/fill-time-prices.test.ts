@@ -3,7 +3,7 @@
 // the LIVE price: every MON- and ETH-quoted fill came out 10–12% low. These
 // tests pin what replaces it for an old window, and that the live price is
 // still what a window gets when it is the nearer observation.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import type { Fill } from '@shared';
 import { FillTimePrices } from '../fill-time-prices.js';
 

@@ -6,7 +6,7 @@
 // on it and the held tail OOM-crash-looped prod for 7h. The existing venue
 // tests lowercase-compare addresses and mock multicalls, so none of them
 // could catch a checksum regression; this locks the real contract instead.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { encodeFunctionData, getAddress, parseAbi } from 'viem';
 import { TOKENS, ADDR } from '@shared';
 

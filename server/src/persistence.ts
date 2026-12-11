@@ -88,11 +88,9 @@ export class SnapshotWriter implements StoreWriter {
 
   constructor(dbPath: string) {
     this.worker = new Worker(new URL('./persistence-worker.ts', import.meta.url), {
+      // The worker reuses VolumeStore instead of duplicating schema-sensitive
+      // SQL; Bun runs the .ts entry directly.
       workerData: { dbPath },
-      // The production server runs TypeScript through tsx; give the worker the
-      // same resolver explicitly so it can reuse VolumeStore instead of
-      // duplicating schema-sensitive SQL in a second implementation.
-      execArgv: ['--import', 'tsx'],
     });
     this.worker.unref();
     this.worker.on('message', (reply: WorkerReply) => {

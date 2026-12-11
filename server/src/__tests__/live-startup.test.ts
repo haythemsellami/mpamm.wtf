@@ -1,13 +1,17 @@
 // Live readiness is independent of archive verification, but every worker that
 // can persist deep-chain data remains gated until chain-id validation is armed.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, jest, mock, setSystemTime, spyOn } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
 import { CURVE_OFFSETS_S, MARKETS, SIZES_USD, type Fill, type QuoteRow, type StateNote } from '@shared';
 import type { VenueAdapter } from '../venues/adapter.js';
+import { config } from '../config.js';
+import { WRAPPER_RATES } from '../wrapper-rates.js';
+import { flushMicrotasks, freshImport, mockModule, restoreModules, runAllTimersAsync, stubEnv, unstubAllEnvs, waitFor } from '@shared/test-utils';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -18,11 +22,35 @@ function deferred<T>() {
 
 const paths: string[] = [];
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.resetModules();
-  vi.clearAllMocks();
-  vi.restoreAllMocks();
+const CONFIG = fileURLToPath(new URL('../config.ts', import.meta.url));
+// setImmediate stays real: Bun cannot advance a faked one, and the live poll arms its
+// deadline from a setImmediate, so each fake millisecond also yields one real macrotask.
+const FAKE_TIMERS = { toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] };
+// bun's types omit `toFake`; the runtime takes it.
+const fakeTimers = jest.useFakeTimers as unknown as (options?: { toFake: string[] }) => void;
+const macrotask = () => new Promise<void>((resolve) => setImmediate(resolve));
+async function advance(ms: number): Promise<void> {
+  await flushMicrotasks(); await macrotask();   // timers armed by pending work count from now, as in real time
+  for (let left = ms; left > 0; left--) { jest.advanceTimersByTime(1); await flushMicrotasks(); await macrotask(); }
+  await flushMicrotasks();
+}
+const LIVE = fileURLToPath(new URL('../datasource/live.ts', import.meta.url));
+
+/** config.ts reads env once, at load. Re-evaluate it and copy the values into the one
+ *  config object every cached importer already holds, so they see the current env. */
+async function reloadConfig() {
+  Object.assign(config, (await freshImport<typeof import('../config.js')>(CONFIG)).config);
+}
+
+afterAll(restoreModules);
+afterEach(async () => {
+  unstubAllEnvs();
+  await reloadConfig();
+  // WRAPPER_RATES is process-wide: vitest isolates it per test, bun does not. Without this, a
+  // rate one test confirmed would make a later file's "no rate yet" assertion fail.
+  (WRAPPER_RATES as unknown as { last: Map<string, unknown> }).last.clear();
+  mock.clearAllMocks();
+  mock.restore();
   for (const path of paths.splice(0)) {
     try { unlinkSync(path); } catch { /* already removed */ }
   }
@@ -31,24 +59,24 @@ afterEach(() => {
 async function setup(opts: { reset?: string; withAdapter?: boolean; withQuotes?: boolean; markoutBackfill?: 'on' | 'off'; backfill?: 'on' | 'off' } = {}) {
   const path = join(tmpdir(), `live-startup-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
   paths.push(path);
-  vi.stubEnv('DB_PATH', path);
-  vi.stubEnv('BACKFILL', opts.backfill ?? 'on');
-  vi.stubEnv('MARKOUT_BACKFILL', opts.markoutBackfill ?? 'on');
-  vi.stubEnv('GAS_METRIC', 'on');
-  if (opts.reset) vi.stubEnv('BACKFILL_RESET', opts.reset);
-  vi.resetModules();
+  stubEnv('DB_PATH', path);
+  stubEnv('BACKFILL', opts.backfill ?? 'on');
+  stubEnv('MARKOUT_BACKFILL', opts.markoutBackfill ?? 'on');
+  stubEnv('GAS_METRIC', 'on');
+  if (opts.reset) stubEnv('BACKFILL_RESET', opts.reset);
+  await reloadConfig();
 
   const archiveProbe = deferred<{ ok: boolean; block: number; reason?: string; wrongChain?: boolean }>();
   const references = {
-    start: vi.fn(async () => {}),
-    stop: vi.fn(),
-    assetUsd: vi.fn(() => 1),
-    changePctFor: vi.fn(() => 0),
-    midForPair: vi.fn(() => 1),
+    start: mock(async () => {}),
+    stop: mock(),
+    assetUsd: mock(() => 1),
+    changePctFor: mock(() => 0),
+    midForPair: mock(() => 1),
     // healthy stable leg books (USDCUSDT, AUSD/USD, USDT/USD up): no leg starvation note
-    stableBookMid: vi.fn(() => 1),
-    quote: vi.fn((_sizes: readonly number[]): QuoteRow[] => []),
-    metas: vi.fn(() => []),
+    stableBookMid: mock(() => 1),
+    quote: mock((_sizes: readonly number[]): QuoteRow[] => []),
+    metas: mock(() => []),
   };
   const adapter = {
     venues: () => [{
@@ -58,9 +86,9 @@ async function setup(opts: { reset?: string; withAdapter?: boolean; withQuotes?:
       kind: 'amm' as const,
       role: 'venue' as const,
     }],
-    discover: vi.fn(async () => {}),
+    discover: mock(async () => {}),
     logSources: () => [],
-    decode: vi.fn(async () => []),
+    decode: mock(async () => []),
   };
   const quoteRows = (venueId: string, sizes: readonly number[], markets?: ReadonlySet<string>): QuoteRow[] =>
     [...(markets ?? MARKETS)].flatMap((market) => sizes.map((sizeUsd) => ({ venueId, market, sizeUsd,
@@ -68,41 +96,41 @@ async function setup(opts: { reset?: string; withAdapter?: boolean; withQuotes?:
   const adapters: VenueAdapter[] = opts.withQuotes ? ['venue', 'baseline'].map((role) => ({
     ...adapter,
     venues: () => [{ ...adapter.venues()[0], id: role, role: role as 'venue' | 'baseline' }],
-    quote: vi.fn(async (_ctx, sizes, _block, markets) => quoteRows(role, sizes, markets)),
+    quote: mock(async (_ctx, sizes, _block, markets) => quoteRows(role, sizes, markets)),
   })) : opts.withAdapter ? [adapter] : [];
   if (opts.withQuotes) references.quote.mockImplementation((sizes: readonly number[] = []) => quoteRows('bybit', sizes));
-  vi.doMock('../venues/registry.js', () => ({
+  await mockModule(import.meta, '../venues/registry.js', () => ({
     ADAPTERS: adapters,
     REFERENCES: references,
     venueMeta: () => [],
     venueIds: () => [],
     allVenueIds: () => adapters.map((a) => a.venues()[0].id),
     allAdapterVenueIds: () => new Set(adapters.map((a) => a.venues()[0].id)),
-    validateRegistry: vi.fn(),
+    validateRegistry: mock(),
   }));
-  vi.doMock('../chain/rpc.js', () => ({
+  await mockModule(import.meta, '../chain/rpc.js', () => ({
     hotHeadEndpoint: () => ({ generation: 0 }),
     resolveQuoteBlock: async (number: bigint, identity = {}) => ({ number, hash: `0x${number.toString(16).padStart(64, '0')}`, generation: 0, ...identity }),
     monad: { blockTime: 300 },
-    publicClient: { getBlockNumber: vi.fn(async () => 100n) },
+    publicClient: { getBlockNumber: mock(async () => 100n) },
     quoteClient: {},
     scopedQuoteClient: () => ({}),
-    headClient: { getBlockNumber: vi.fn(async () => 100n) },
+    headClient: { getBlockNumber: mock(async () => 100n) },
     archiveClient: {},
-    getLogsChunked: vi.fn(),
-    probeChain: vi.fn(async () => ({ ok: true, block: 100 })),
-    probeArchiveChain: vi.fn(() => archiveProbe.promise),
-    blockAtOrAfter: vi.fn(),
-    onRpcEvent: vi.fn(),
-    onArchiveRpcEvent: vi.fn(),
+    getLogsChunked: mock(),
+    probeChain: mock(async () => ({ ok: true, block: 100 })),
+    probeArchiveChain: mock(() => archiveProbe.promise),
+    blockAtOrAfter: mock(),
+    onRpcEvent: mock(),
+    onArchiveRpcEvent: mock(),
     rpcStatus: () => ({ active: 'primary', degraded: false, down: false }),
     rpcGeneration: () => 0,
     archiveRpcStatus: () => ({ active: 'archive', degraded: false, down: false }),
     archiveRpcGeneration: () => 0,
     hasDedicatedArchive: true,
   }));
-  const headWatcher = { start: vi.fn(), stop: vi.fn() };
-  vi.doMock('../chain/heads.js', () => ({
+  const headWatcher = { start: mock(), stop: mock() };
+  await mockModule(import.meta, '../chain/heads.js', () => ({
     HotHeadWatcher: class {
       identity() { return { generation: 0 }; }
       isCurrent() { return true; }
@@ -112,27 +140,26 @@ async function setup(opts: { reset?: string; withAdapter?: boolean; withQuotes?:
     },
   }));
 
-  const { LiveDataSource } = await import('../datasource/live.js');
+  const { LiveDataSource } = await freshImport<typeof import('../datasource/live.js')>(LIVE);
   const source = new LiveDataSource() as any;
   const poll = source.poll.bind(source);
-  source.initHistory = vi.fn(async () => {});
+  source.initHistory = mock(async () => {});
   source.bootHead = 100n;
-  source.poll = vi.fn(async () => {});
-  source.scheduleTail = vi.fn();
-  source.backgroundHistory = vi.fn(async () => {});
-  source.gas = { start: vi.fn(), stop: vi.fn(), setWriter: vi.fn() };
+  source.poll = mock(async () => {});
+  source.scheduleTail = mock();
+  source.backgroundHistory = mock(async () => {});
+  source.gas = { start: mock(), stop: mock(), setWriter: mock() };
   return { source, archiveProbe, adapter, adapters, headWatcher, poll };
 }
 
 describe('live startup archive gate', () => {
   it('serves empty REST snapshots without waiting for cold-start quote demand', async () => {
-    vi.stubEnv('API_PORT', '0');
+    stubEnv('API_PORT', '0');
     const { source } = await setup({ withQuotes: true });
     const { startServer } = await import('../server.js');
     const server = startServer(source);
-    await once(server, 'listening');
     try {
-      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const origin = `http://127.0.0.1:${server.port}`;
       for (const path of ['/api/markets', '/api/quotes']) {
         const response = await fetch(origin + path, { signal: AbortSignal.timeout(1_500) });
         expect(response.status).toBe(200);
@@ -148,7 +175,7 @@ describe('live startup archive gate', () => {
       source.historyReady = true;
       for (const path of ['/api/bootstrap?volume=1', '/api/fills']) expect((await fetch(origin + path)).status).toBe(200);
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await server.stop(true);
       source.store.close();
     }
   });
@@ -167,24 +194,24 @@ describe('live startup archive gate', () => {
     const { source, adapters, poll } = await setup({ withQuotes: true });
     const { QUOTE_DARK_CYCLES } = await import('../datasource/live.js');
     source.bootMs = Date.now() - 65_000;
-    source.schedulePostQuoteMaintenance = vi.fn();
+    source.schedulePostQuoteMaintenance = mock();
     const healthy = adapters[0].quote!;
-    const notes = vi.spyOn(source, 'noteOnce'), recoveries = vi.spyOn(source, 'note');
+    const notes = spyOn(source, 'noteOnce'), recoveries = spyOn(source, 'note');
     const held = deferred<QuoteRow[]>();
     let block = 100n;
-    vi.useFakeTimers();
+    fakeTimers(FAKE_TIMERS);
     try {
       await poll(block++);
       if (alreadyDark) {
-        adapters[0].quote = vi.fn(async () => []);
+        adapters[0].quote = mock(async () => []);
         for (let i = 0; i < QUOTE_DARK_CYCLES; i++) await poll(block++);
         expect(source.quoteDark.has('venue')).toBe(true);
       }
       const before = structuredClone(source.quoteEmptyRuns), dark = structuredClone(source.quoteDark);
       notes.mockClear(); recoveries.mockClear();
-      adapters[0].quote = vi.fn(() => held.promise);
+      adapters[0].quote = mock(() => held.promise);
       const timed = poll(block++);
-      await vi.advanceTimersByTimeAsync(250);
+      await advance(250);
       await timed;
       for (let i = 0; i < QUOTE_DARK_CYCLES + 1; i++) await poll(block++);
       expect(adapters[0].quote).toHaveBeenCalledTimes(1);
@@ -193,17 +220,17 @@ describe('live startup archive gate', () => {
       expect(source.quoteDark).toEqual(dark);
       expect(notes).not.toHaveBeenCalled(); expect(recoveries).not.toHaveBeenCalled();
       held.resolve([]);
-      await vi.advanceTimersByTimeAsync(0);
+      await advance(0);
       expect(source.quoteEmptyRuns.get('venue')).toEqual(before.get('venue'));
       adapters[0].quote = healthy;
       await poll(block++);
       expect(source.quoteEmptyRuns.get('venue').runs).toBe(0);
       expect(source.quoteDark.has('venue')).toBe(false);
       expect(recoveries.mock.calls.filter(([code]) => code === 'venue.quote.recovered')).toHaveLength(alreadyDark ? 1 : 0);
-      adapters[0].quote = vi.fn(async () => []);
+      adapters[0].quote = mock(async () => []);
       for (let i = 0; i < QUOTE_DARK_CYCLES; i++) await poll(block++);
       expect(source.quoteDark.has('venue')).toBe(true);
-    } finally { held.resolve([]); vi.useRealTimers(); source.store.close(); }
+    } finally { held.resolve([]); jest.useRealTimers(); source.store.close(); }
   });
 
   it('announces recovery when a thrown quote succeeds again, then stays quiet', async () => {
@@ -214,9 +241,9 @@ describe('live startup archive gate', () => {
     // Asserted on the served window itself, since that is what a maintainer reads.
     const { source, adapters, poll } = await setup({ withQuotes: true });
     source.bootMs = Date.now() - 65_000;
-    source.schedulePostQuoteMaintenance = vi.fn();
+    source.schedulePostQuoteMaintenance = mock();
     const healthy = adapters[0].quote!;
-    const fail = (why: string) => { adapters[0].quote = vi.fn(async () => { throw new Error(why); }); };
+    const fail = (why: string) => { adapters[0].quote = mock(async () => { throw new Error(why); }); };
     const window = () => source.notes.list()
       .filter((n: StateNote) => n.venue === 'venue' && n.code.startsWith('venue.quote.'))
       .map((n: StateNote) => `${n.code.slice('venue.quote.'.length)}: ${n.msg}`);
@@ -260,12 +287,12 @@ describe('live startup archive gate', () => {
     const { QUOTE_DARK_CYCLES } = await import('../datasource/live.js');
     const { source, adapters, poll } = await setup({ withQuotes: true });
     source.bootMs = Date.now() - 65_000;
-    source.schedulePostQuoteMaintenance = vi.fn();
+    source.schedulePostQuoteMaintenance = mock();
     const healthy = adapters[0].quote!;
     const report = createQuoteOutageReporter('Test Venue');
     const stale = { status: 'failure' as const, error: Object.assign(new Error('x'), { reason: 'maker: stale' }) };
-    const fail = () => { adapters[0].quote = vi.fn(async (ctx) => { report(ctx, [stale]); return []; }); };
-    const heal = () => { adapters[0].quote = vi.fn(async (ctx, sizes, block, markets) => { report(ctx, [{ status: 'success' }]); return healthy(ctx, sizes, block, markets); }); };
+    const fail = () => { adapters[0].quote = mock(async (ctx) => { report(ctx, [stale]); return []; }); };
+    const heal = () => { adapters[0].quote = mock(async (ctx, sizes, block, markets) => { report(ctx, [{ status: 'success' }]); return healthy(ctx, sizes, block, markets); }); };
     const window = () => source.notes.list()
       .filter((n: StateNote) => n.venue === 'venue' && n.code.startsWith('venue.quote.'))
       .map((n: StateNote) => n.code.slice('venue.quote.'.length));
@@ -291,10 +318,10 @@ describe('live startup archive gate', () => {
     const { QUOTE_DARK_CYCLES } = await import('../datasource/live.js');
     const { source, adapters, poll } = await setup({ withQuotes: true });
     source.bootMs = Date.now() - 65_000;
-    source.schedulePostQuoteMaintenance = vi.fn();
+    source.schedulePostQuoteMaintenance = mock();
     const report = createQuoteOutageLatch('Test Venue');
     let canPrice = false;
-    adapters[0].quote = vi.fn(async (ctx) => {
+    adapters[0].quote = mock(async (ctx) => {
       report(ctx, canPrice ? { reason: 'books empty', msg: 'Test Venue quotes unavailable — books empty' } : undefined);
       return [];
     });
@@ -340,7 +367,7 @@ describe('live startup archive gate', () => {
   it('leaves elapsed unobservable and approximate markouts null and retains future horizons', async () => {
     const { source } = await setup();
     const now = Date.now();
-    const fill = (id: string, ts: number, pxApprox = false) => ({ id, ts, pxApprox, venueId: 'test-venue', market: 'MON/USDC', side: 'buy', execPx: 1, markoutsBps: [null, null, null, null, null] });
+    const fill = (id: string, ts: number, pxApprox = false) => ({ id, ts, pxApprox, venueId: 'test-venue', market: 'MON/USDC', side: 'buy', execPx: 1, markoutsBps: ([null, null, null, null, null] as (number | null)[]) });
     const expired = fill('expired', now - 130_000), approx = fill('approx', now - 65_000, true), future = fill('future', now - 1000);
     source.pending = new Set([expired, approx, future]);
     source.midHist.set('MON/USDC', [{ t: now - 2000, mid: 2 }, { t: now, mid: 2 }]);
@@ -349,7 +376,7 @@ describe('live startup archive gate', () => {
       expect(expired.markoutsBps).toEqual([null, null, null, null, null]);
       expect(approx.markoutsBps).toEqual([null, null, null, null, null]);
       expect(future.markoutsBps).toEqual([10_000, null, null, null, null]);
-      expect(source.pending).toEqual(new Set([future]));
+      expect(source.pending).toEqual(new Set<unknown>([future]));
     } finally { source.store.close(); }
   });
 
@@ -367,7 +394,7 @@ describe('live startup archive gate', () => {
       .filter((s) => s.t >= now - 40_000 && !(s.t > now - 23_000 && s.t < now - 22_000)));
     const frames: Fill[] = [];
     source.on('message', (m: { ch: string; data: Fill }) => { if (m.ch === 'fill') frames.push(m.data); });
-    const persistSnapshot = vi.spyOn(source.store, 'persistSnapshot').mockImplementation(() => ({ unmatchedCurves: [] }));
+    const persistSnapshot = spyOn(source.store, 'persistSnapshot').mockImplementation(() => ({ unmatchedCurves: [] }));
     try {
       await source.ageMarkouts();
       await source.ageMarkouts(); // taken once: a second pass never re-derives it
@@ -413,7 +440,7 @@ describe('live startup archive gate', () => {
     const { publicClient } = await import('../chain/rpc.js');
     const { TOKENS } = await import('@shared');
     let perShare = 10n ** 18n;
-    (publicClient as any).multicall = vi.fn(async ({ contracts }: any) => contracts.map((c: any) => ({
+    (publicClient as any).multicall = mock(async ({ contracts }: any) => contracts.map((c: any) => ({
       status: 'success', result: c.address === TOKENS.WANTX.address ? perShare : 10n ** 18n,
     })));
     const referenceNotes = () => source.notes.list().filter((n: StateNote) => n.code.startsWith('reference.')).map((n: StateNote) => n.code);
@@ -433,7 +460,7 @@ describe('live startup archive gate', () => {
       perShare = 0n;
       await source.refreshWrapperRates();
       expect(referenceNotes()).toEqual(['reference.parity']);
-      expect(source.notes.list().find((n: StateNote) => n.code === 'reference.parity')).toMatchObject({ level: 'warn', msg: expect.stringContaining('wANTx has no fresh positive convertToAssets rate') });
+      expect({ ...source.notes.list().find((n: StateNote) => n.code === 'reference.parity') }).toMatchObject({ level: 'warn', msg: expect.stringContaining('wANTx has no fresh positive convertToAssets rate') });
 
       perShare = 10n ** 18n;
       await source.refreshWrapperRates();
@@ -445,7 +472,7 @@ describe('live startup archive gate', () => {
     const { source } = await setup();
     const { publicClient } = await import('../chain/rpc.js');
     const { WRAPPER_RATES_MAX_AGE_MS } = await import('../wrapper-rates.js');
-    (publicClient as any).multicall = vi.fn(async ({ contracts }: any) => contracts.map(() => ({ status: 'success', result: 10n ** 18n })));
+    (publicClient as any).multicall = mock(async ({ contracts }: any) => contracts.map(() => ({ status: 'success', result: 10n ** 18n })));
     const fill = (id: string, market: string, ts: number): Fill => ({
       id, ts, venueId: 'test-venue', market, side: 'buy', category: 'DIRECT', usd: 100, baseAmount: 100,
       execPx: 1, blockNumber: 1, txHash: '0x1', to: 'direct', pool: 'pool', markoutsBps: [null, null, null, null, null],
@@ -459,25 +486,25 @@ describe('live startup archive gate', () => {
       await source.ageMarkouts();
       return { wrapped, plain };
     };
-    vi.useFakeTimers({ toFake: ['Date'] });
+    fakeTimers({ toFake: ['Date'] });
     try {
       const confirmedAt = Date.now();
       await source.refreshWrapperRates();
       // every read after that one fails, and no refresh runs again in this test:
       // only the clock can withdraw the reference
-      (publicClient as any).multicall = vi.fn(async () => { throw new Error('HTTP 429'); });
+      (publicClient as any).multicall = mock(async () => { throw new Error('HTTP 429'); });
 
-      vi.setSystemTime(confirmedAt + WRAPPER_RATES_MAX_AGE_MS);            // the last instant it is trusted
+      setSystemTime(confirmedAt + WRAPPER_RATES_MAX_AGE_MS);            // the last instant it is trusted
       const before = await age('before');
       expect(before.wrapped.markoutsBps).toEqual(Array(5).fill(10_000));
 
-      vi.setSystemTime(confirmedAt + WRAPPER_RATES_MAX_AGE_MS + 1);
+      setSystemTime(confirmedAt + WRAPPER_RATES_MAX_AGE_MS + 1);
       const after = await age('after');
       expect(after.wrapped.markoutsBps).toEqual([null, null, null, null, null]);
       expect(source.dirtyCurves.has('after')).toBe(false);
       expect(source.midHist.has('wANTx/USDC')).toBe(false);                 // dropped at the read
       expect(after.plain.markoutsBps).toEqual(Array(5).fill(10_000));       // every other pair is untouched
-    } finally { vi.useRealTimers(); source.store.close(); }
+    } finally { jest.useRealTimers(); source.store.close(); }
   });
 
   it('a share-wrapper pair keeps no sample across a gap in its reference, even one no fill was pending for', async () => {
@@ -485,28 +512,28 @@ describe('live startup archive gate', () => {
     const { publicClient } = await import('../chain/rpc.js');
     const { WRAPPER_RATES_MAX_AGE_MS } = await import('../wrapper-rates.js');
     const answers = async ({ contracts }: any) => contracts.map(() => ({ status: 'success', result: 10n ** 18n }));
-    (publicClient as any).multicall = vi.fn(answers);
+    (publicClient as any).multicall = mock(answers);
     const ring = (market: string) => (source.midHist.get(market) ?? []).map((sample: { t: number }) => sample.t);
-    vi.useFakeTimers({ toFake: ['Date'] });
+    fakeTimers({ toFake: ['Date'] });
     try {
       await source.refreshWrapperRates();
       const expiry = Date.now() + WRAPPER_RATES_MAX_AGE_MS;          // the last instant the confirmed rate is trusted
-      (publicClient as any).multicall = vi.fn(async () => { throw new Error('HTTP 429'); });
-      vi.setSystemTime(expiry - 1_000); source.sampleReferences();
-      vi.setSystemTime(expiry); source.sampleReferences();
+      (publicClient as any).multicall = mock(async () => { throw new Error('HTTP 429'); });
+      setSystemTime(expiry - 1_000); source.sampleReferences();
+      setSystemTime(expiry); source.sampleReferences();
       expect(ring('wANTx/USDC')).toEqual([expiry - 1_000, expiry]);
 
       // the sampler's next tick: the rate has expired, no refresh has run, nothing is pending
-      vi.setSystemTime(expiry + 100); source.sampleReferences();
+      setSystemTime(expiry + 100); source.sampleReferences();
       expect(ring('wANTx/USDC')).toEqual([]);
       expect(ring('MON/USDC')).toEqual([expiry - 1_000, expiry, expiry + 100]);
 
       // a minute later a read lands and the reference is back
-      vi.setSystemTime(expiry + 60_000);
-      (publicClient as any).multicall = vi.fn(answers);
+      setSystemTime(expiry + 60_000);
+      (publicClient as any).multicall = mock(answers);
       await source.refreshWrapperRates();
       source.sampleReferences();
-      vi.setSystemTime(expiry + 63_000); source.sampleReferences();
+      setSystemTime(expiry + 63_000); source.sampleReferences();
       expect(ring('wANTx/USDC')).toEqual([expiry + 60_000, expiry + 63_000]);
 
       // a fill from inside the gap, decoded late: its first horizon is 2s after the last
@@ -518,15 +545,15 @@ describe('live startup archive gate', () => {
       source.pending = new Set([late]);
       await source.ageMarkouts();
       expect(late.markoutsBps).toEqual([null, null, null, null, 10_000]);
-    } finally { vi.useRealTimers(); source.store.close(); }
+    } finally { jest.useRealTimers(); source.store.close(); }
   });
 
   it('a fill reset drops cached aggregates and keeps a pre-reset pass from caching its result', async () => {
     const { source } = await setup();
     const resolvers: Array<(r: unknown) => void> = [];
-    const computeCurves = vi.fn(() => new Promise((r) => resolvers.push(r)));
-    const compute = vi.fn(async () => ({ stale: false }));
-    source.analyticsWorker = { computeCurves, compute, close: vi.fn(async () => {}) };
+    const computeCurves = mock(() => new Promise((r) => resolvers.push(r)));
+    const compute = mock(async () => ({ stale: false }));
+    source.analyticsWorker = { computeCurves, compute, close: mock(async () => {}) };
     try {
       await source.leaderboard(7);
       const before = source.markoutCurves(7);         // a pass over the pre-reset rows
@@ -545,7 +572,7 @@ describe('live startup archive gate', () => {
 
   it('collects every market, size and venue role once per block with zero viewers', async () => {
     const { source, adapters, poll } = await setup({ withQuotes: true });
-    source.schedulePostQuoteMaintenance = vi.fn();
+    source.schedulePostQuoteMaintenance = mock();
     try {
       for (const block of [100n, 101n, 102n]) await poll(block);
       const full = source.getQuotes();
@@ -554,7 +581,7 @@ describe('live startup archive gate', () => {
       }
       for (const adapter of adapters) {
         expect(adapter.quote).toHaveBeenCalledTimes(3);
-        for (const call of vi.mocked(adapter.quote!).mock.calls) {
+        for (const call of (adapter.quote as ReturnType<typeof mock>).mock.calls) {
           expect(call[1]).toEqual(SIZES_USD);
           expect(call[3]).toBeUndefined();
         }
@@ -566,11 +593,11 @@ describe('live startup archive gate', () => {
 
   it('expires stalled quotes but resumes collection without requiring a viewer', async () => {
     const { source, poll } = await setup({ withQuotes: true });
-    source.schedulePostQuoteMaintenance = vi.fn();
+    source.schedulePostQuoteMaintenance = mock();
     try {
       await poll(100n);
       const ts = source.getQuotes().ts;
-      vi.spyOn(Date, 'now').mockReturnValue(ts + 60_001);
+      spyOn(Date, 'now').mockReturnValue(ts + 60_001);
       expect(source.getQuotes().rows).toEqual([]);
       expect(source.quoteHistory('MON/USDC', 1000)).toEqual([]);
       expect(source.quoteStats('MON/USDC', 1000).rows.length).toBeGreaterThan(0);
@@ -582,11 +609,11 @@ describe('live startup archive gate', () => {
 
   it('shares concurrent complete-snapshot requests with the running collector', async () => {
     const { source, adapters, poll } = await setup({ withQuotes: true });
-    source.schedulePostQuoteMaintenance = vi.fn();
+    source.schedulePostQuoteMaintenance = mock();
     try {
       await poll(100n);
       const held = deferred<QuoteRow[]>();
-      vi.mocked(adapters[0].quote!).mockImplementationOnce(() => held.promise);
+      (adapters[0].quote as ReturnType<typeof mock>).mockImplementationOnce(() => held.promise);
       const running = poll(101n);
       const a = source.fullQuoteSnapshot(true), b = source.fullQuoteSnapshot(true);
       expect(a).toBe(b);
@@ -599,38 +626,38 @@ describe('live startup archive gate', () => {
 
   it.each(['recovery', 'timeout'] as const)('holds an incomplete full matrix through deadlines and busy slots until %s', async (mode) => {
     const { source, adapters, poll } = await setup({ withQuotes: true });
-    source.schedulePostQuoteMaintenance = vi.fn();
+    source.schedulePostQuoteMaintenance = mock();
     const held = deferred<QuoteRow[]>();
     const healthy = adapters[0].quote!;
-    vi.useFakeTimers();
+    fakeTimers(FAKE_TIMERS);
     try {
       await poll(100n);
-      adapters[0].quote = vi.fn(() => held.promise);
+      adapters[0].quote = mock(() => held.promise);
       let complete = false;
       const snapshot = source.fullQuoteSnapshot(true).then((value: unknown) => { complete = true; return value; });
       const result = snapshot.then((value: unknown) => value, (error: Error) => error);
-      const first = poll(101n); await vi.advanceTimersByTimeAsync(250); await first;
+      const first = poll(101n); await advance(250); await first;
       expect(source.quoteSnapshotComplete()).toBe(false); expect(complete).toBe(false);
       await poll(102n);
       expect(source.quoteSnapshotComplete()).toBe(false); expect(complete).toBe(false);
       if (mode === 'timeout') {
-        await vi.advanceTimersByTimeAsync(2_750);
+        await advance(2_750);
         expect(await result).toMatchObject({ message: 'quote snapshot unavailable' });
       } else {
-        held.resolve([]); await vi.advanceTimersByTimeAsync(0);
+        held.resolve([]); await advance(0);
         adapters[0].quote = healthy;
         await poll(103n);
         expect(source.quoteSnapshotComplete()).toBe(true);
         expect(await result).toMatchObject({ block: 103 });
       }
-    } finally { held.resolve([]); await vi.advanceTimersByTimeAsync(0); vi.useRealTimers(); source.store.close(); }
+    } finally { held.resolve([]); await advance(0); jest.useRealTimers(); source.store.close(); }
   });
 
   it('warms hot loops while archive verification is still pending, then starts deep workers', async () => {
     const { source, archiveProbe, headWatcher } = await setup();
     const started = source.start();
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(source.poll).toHaveBeenCalledOnce();
       expect(source.poll).toHaveBeenCalledWith(100n, expect.objectContaining({ blockNumber: 100n, source: 'http', coalescedBlocks: 0 }));
       expect(headWatcher.start).toHaveBeenCalledOnce();
@@ -649,7 +676,7 @@ describe('live startup archive gate', () => {
 
   it('retains the boot quote identity so the first matching watcher head does not requote', async () => {
     const { source, archiveProbe, headWatcher, poll } = await setup({ withQuotes: true });
-    source.poll = vi.fn(poll);
+    source.poll = mock(poll);
     archiveProbe.resolve({ ok: true, block: 100 });
     await source.start();
     try {
@@ -660,7 +687,7 @@ describe('live startup archive gate', () => {
       callbacks.onBlock(100n, 'ws', Date.now(), { hash, generation: 0 });
       expect(source.poll).toHaveBeenCalledOnce();
       callbacks.onBlock(101n, 'ws', Date.now(), { generation: 0 });
-      await vi.waitFor(() => expect(source.quotedBlock).toBe(101n));
+      await waitFor(() => expect(source.quotedBlock).toBe(101n));
       expect(source.poll).toHaveBeenCalledTimes(2);
     } finally { await source.stop(); }
   });
@@ -673,7 +700,7 @@ describe('live startup archive gate', () => {
     try {
       expect(source.quotedBlock).not.toBe(100n);
       headWatcher.start.mock.calls[0][0].onBlock(100n, 'http', Date.now(), { generation: 0 });
-      await vi.waitFor(() => expect(source.quotedBlock).toBe(100n));
+      await waitFor(() => expect(source.quotedBlock).toBe(100n));
       expect(source.poll).toHaveBeenCalledTimes(2);
     } finally { await source.stop(); }
   });
@@ -682,7 +709,7 @@ describe('live startup archive gate', () => {
     const { source, archiveProbe, headWatcher } = await setup();
     const outcome = source.start().then((): Error | undefined => undefined, (error: unknown) => error as Error);
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(headWatcher.start).toHaveBeenCalledOnce();
       expect(source.scheduleTail).toHaveBeenCalledOnce();
     });
@@ -729,12 +756,12 @@ describe('live startup archive gate', () => {
     const callbacks = headWatcher.start.mock.calls[0][0];
 
     callbacks.onBlock(101n, 'ws');
-    await vi.waitFor(() => expect(source.poll).toHaveBeenCalledWith(101n, expect.objectContaining({ source: 'ws', coalescedBlocks: 0 })));
+    await waitFor(() => expect(source.poll).toHaveBeenCalledWith(101n, expect.objectContaining({ source: 'ws', coalescedBlocks: 0 })));
     callbacks.onBlock(102n, 'ws');
     callbacks.onBlock(103n, 'ws');
     first.resolve();
 
-    await vi.waitFor(() => expect(source.poll).toHaveBeenCalledWith(103n, expect.objectContaining({ source: 'ws', coalescedBlocks: 1 })));
+    await waitFor(() => expect(source.poll).toHaveBeenCalledWith(103n, expect.objectContaining({ source: 'ws', coalescedBlocks: 1 })));
     expect(source.poll.mock.calls.map((args: unknown[]) => args[0])).toEqual([101n, 103n]);
     await source.stop();
   });
@@ -747,10 +774,10 @@ describe('live startup archive gate', () => {
     const next = { hash: `0x${'b'.repeat(64)}`, generation: 0, revision: 1 };
     source.poll.mockClear();
     callbacks.onBlock(101n, 'ws', Date.now(), old);
-    await vi.waitFor(() => expect(source.quotedBlock).toBe(101n));
+    await waitFor(() => expect(source.quotedBlock).toBe(101n));
     callbacks.onReplaced(101n); callbacks.onBlock(101n, 'ws', Date.now(), next);
-    await vi.waitFor(() => expect(source.poll).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(source.quoteRunning).toBe(false));
+    await waitFor(() => expect(source.poll).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(source.quoteRunning).toBe(false));
     callbacks.onBlock(101n, 'ws', Date.now(), next);
     expect(source.poll).toHaveBeenCalledTimes(2);
     await source.stop();
@@ -768,11 +795,11 @@ describe('live startup archive gate', () => {
     const callbacks = headWatcher.start.mock.calls[0][0];
 
     callbacks.onBlock(101n, 'ws');
-    await vi.waitFor(() => expect(source.poll).toHaveBeenCalledWith(101n, expect.any(Object)));
+    await waitFor(() => expect(source.poll).toHaveBeenCalledWith(101n, expect.any(Object)));
     callbacks.onBlock(103n, 'ws');
     first.reject(new Error('frame failed'));
 
-    await vi.waitFor(() => expect(source.poll).toHaveBeenCalledWith(103n, expect.objectContaining({ coalescedBlocks: 2 })));
+    await waitFor(() => expect(source.poll).toHaveBeenCalledWith(103n, expect.objectContaining({ coalescedBlocks: 2 })));
     await source.stop();
   });
 
@@ -834,8 +861,8 @@ describe('live startup archive gate', () => {
     const { source, adapter } = await setup({ withAdapter: true, reset: reset?.(days), markoutBackfill });
     // the volume replay is what re-SETs day rows for a chain reset
     Object.assign(adapter, { backfillFromUtc: '2026-01-01', historyRevisions: revision ? [revision(days)] : [] });
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    spyOn(console, 'warn').mockImplementation(() => {});
+    spyOn(console, 'log').mockImplementation(() => {});
     const mk = (i: number, ts: number): Fill => ({
       id: `test-venue-0x${i.toString(16)}-0`, venueId: 'test-venue', market: 'MON/USDC', side: 'buy', category: 'ROUTER',
       usd: 100, baseAmount: 1, execPx: 1, txHash: '0x1', to: 'x', pool: 'p', blockNumber: i, ts, markoutsBps: [null, null, null, null, null],
@@ -880,8 +907,8 @@ describe('live startup archive gate', () => {
   it('a day held for a queued revision that is then refused is still reported', async () => {
     const { source, adapter } = await setup({ withAdapter: true });
     const { revisionTargets, resetMarker } = await import('../datasource/live.js');
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    spyOn(console, 'warn').mockImplementation(() => {});
+    spyOn(console, 'log').mockImplementation(() => {});
     const DAY = 86_400_000;
     const now = Date.now();
     const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -921,9 +948,9 @@ describe('live startup archive gate', () => {
   async function marketsRevisionScene(meta: Record<string, string>, opts: {
     b0?: number; replay?: string; setup?: { reset?: (d2: string) => string; backfill?: 'on' | 'off'; markoutBackfill?: 'on' | 'off' };
   } = {}) {
-    vi.stubEnv('BACKFILL_PACE_MS', '0');
-    vi.stubEnv('BACKFILL_CHUNK', '500');
-    vi.stubEnv('BACKFILL_MERGE_EVERY', '1');
+    stubEnv('BACKFILL_PACE_MS', '0');
+    stubEnv('BACKFILL_CHUNK', '500');
+    stubEnv('BACKFILL_MERGE_EVERY', '1');
     const DAY = 86_400_000;
     const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
     const now = Date.now();
@@ -933,8 +960,8 @@ describe('live startup archive gate', () => {
     });
     const rpc = await import('../chain/rpc.js') as any;
     const live = await import('../datasource/live.js');
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    spyOn(console, 'warn').mockImplementation(() => {});
+    spyOn(console, 'log').mockImplementation(() => {});
     // 1,000 blocks a UTC day, block 1,000 = d1's midnight
     const tsOfBlock = (b: number) => d1 + (b - 1_000) * (DAY / 1_000);
     const blockAt = (ms: number) => 1_000 + Math.ceil((ms - d1) / (DAY / 1_000));
@@ -952,15 +979,15 @@ describe('live startup archive gate', () => {
       id: `test-venue-${l.id}`, venueId: 'test-venue', market: l.market, side: 'buy', category: 'UNKNOWN', usd: l.usd, baseAmount: 1,
       execPx: l.usd, txHash: '0x1', to: 'x', pool: 'p', blockNumber: Number(l.blockNumber), ts, markoutsBps: [null, null, null, null, null],
     });
-    rpc.archiveClient.getLogs = vi.fn(async ({ fromBlock, toBlock }: any) => logs.filter((l) => l.blockNumber >= fromBlock && l.blockNumber <= toBlock));
-    rpc.archiveClient.getBlock = vi.fn(async ({ blockNumber }: any) => ({ timestamp: BigInt(Math.floor(tsOfBlock(Number(blockNumber)) / 1_000)) }));
+    rpc.archiveClient.getLogs = mock(async ({ fromBlock, toBlock }: any) => logs.filter((l) => l.blockNumber >= fromBlock && l.blockNumber <= toBlock));
+    rpc.archiveClient.getBlock = mock(async ({ blockNumber }: any) => ({ timestamp: BigInt(Math.floor(tsOfBlock(Number(blockNumber)) / 1_000)) }));
     rpc.blockAtOrAfter.mockImplementation(async (sec: number, hi: bigint) => { const b = BigInt(blockAt(sec * 1_000)); return b > hi ? hi : b; });
     const revision = { id: 'm', source: 'markets' as const, from: day(d1), markets: ['XAUt/USDC'] };
     Object.assign(adapter, {
       backfillFromUtc: '2026-01-01',
       historyRevisions: [revision],
       logSources: () => [{ key: 'swaps', address: '0x0000000000000000000000000000000000000001', events: [], kind: 'fills' }],
-      decode: vi.fn(async (_ctx: unknown, bundle: any, tsOf: (bn: bigint) => number) => bundle.swaps.map((l: any) => toFill(l, tsOf(l.blockNumber)))),
+      decode: mock(async (_ctx: unknown, bundle: any, tsOf: (bn: bigint) => number) => bundle.swaps.map((l: any) => toFill(l, tsOf(l.blockNumber)))),
     });
     const [target] = live.revisionTargets('test-venue', [revision]);
     const marker = live.resetMarker(target);
@@ -977,9 +1004,9 @@ describe('live startup archive gate', () => {
     }, [toFill(logs[0], tsOfBlock(1_200)), toFill(logs[1], tsOfBlock(1_300)), toFill(logs[3], tsOfBlock(2_400)), toFill(logs[4], tsOfBlock(2_700))]);
     source.days = source.store.all();
     // no live tail runs here: a gate runs at once, as between two tail cycles
-    source.inTail = vi.fn((fn: () => Promise<unknown>) => fn());
-    const persist = vi.spyOn(source, 'persist');
-    const emits = vi.spyOn(source, 'emitMsg');
+    source.inTail = mock((fn: () => Promise<unknown>) => fn());
+    const persist = spyOn(source, 'persist');
+    const emits = spyOn(source, 'emitMsg');
     const storedRow = (ms: number) => source.store.all().find((x: any) => x.utcDay === day(ms))?.byVenue['test-venue'];
     const row = (ms: number) => source.days.find((x: any) => x.utcDay === day(ms))?.byVenue['test-venue'];
     const swapNotes = () => source.notes.list().filter((n: StateNote) => n.code.startsWith('store.swaps.'));
@@ -1003,7 +1030,7 @@ describe('live startup archive gate', () => {
     // sweep would write its own later cursor over the rewind
     source.remarkRunning = true;
     const applied = source.applyBackfillReset(now, closedEnd);
-    await vi.waitFor(() => expect(source.store.getMeta(keys.remark)).toBe('1'));   // inserted, rewind owed
+    await waitFor(() => expect(source.store.getMeta(keys.remark)).toBe('1'));   // inserted, rewind owed
     expect(source.store.getMeta(s.remarkCursor)).toBe('2099-01-01');               // ...and held back
     source.remarkRunning = false;
     await applied;
@@ -1166,8 +1193,8 @@ describe('live startup archive gate', () => {
     const { NOTE_MSG_MAX } = await import('../notes.js');
     const { source, adapter } = await setup({ withAdapter: true });
     Object.assign(adapter, { backfillFromUtc: '2026-01-01' });
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    spyOn(console, 'warn').mockImplementation(() => {});
+    spyOn(console, 'log').mockImplementation(() => {});
     const DAY = 86_400_000;
     const now = Date.now();
     const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -1204,8 +1231,8 @@ describe('live startup archive gate', () => {
   // onboarding writes no day row.
   it('a mismatch held back during fills onboarding is reported once the fills are whole', async () => {
     const { source } = await setup({ withAdapter: true });
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    spyOn(console, 'warn').mockImplementation(() => {});
+    spyOn(console, 'log').mockImplementation(() => {});
     const DAY = 86_400_000;
     const now = Date.now();
     const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -1235,18 +1262,19 @@ describe('live startup archive gate', () => {
   });
 
   it('drains a retention backlog on the WRITER in sweeps, then VACUUMs once there — never on the main thread', async () => {
-    vi.useFakeTimers();
+    fakeTimers(FAKE_TIMERS);
     const { source } = await setup();
-    const mainPrune = vi.spyOn(source.store, 'pruneFillsBefore');
-    const mainVacuum = vi.spyOn(source.store, 'vacuumIfRoom');
+    const mainPrune = spyOn(source.store, 'pruneFillsBefore');
+    const mainVacuum = spyOn(source.store, 'vacuumIfRoom');
     const sweeps = [{ removed: 50_000, done: false }, { removed: 50_000, done: false }, { removed: 12, done: true }];
     const writer = {
-      pruneFills: vi.fn(async () => sweeps.shift()!),
-      vacuumIfRoom: vi.fn(async () => ({ plan: 'defer' as const, freeBytes: 0, liveBytes: 0, availBytes: 0, ms: 0 })),
+      pruneFills: mock(async () => sweeps.shift()!),
+      vacuumIfRoom: mock(async () => ({ plan: 'defer' as const, freeBytes: 0, liveBytes: 0, availBytes: 0, ms: 0 })),
     };
     source.storeWriter = writer;
     source.kickMaintenance();
-    await vi.runAllTimersAsync();
+    await flushMicrotasks();
+    await runAllTimersAsync();
     expect(writer.pruneFills).toHaveBeenCalledTimes(3);
     expect(writer.vacuumIfRoom).toHaveBeenCalledTimes(1);
     expect(mainPrune).not.toHaveBeenCalled();
@@ -1254,33 +1282,34 @@ describe('live startup archive gate', () => {
     // a second kick (e.g. the 10-min timer) sweeps again but never re-VACUUMs
     sweeps.push({ removed: 0, done: true });
     source.kickMaintenance();
-    await vi.runAllTimersAsync();
+    await flushMicrotasks();
+    await runAllTimersAsync();
     expect(writer.vacuumIfRoom).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
+    jest.useRealTimers();
     source.store.close();
   });
 
   it('a sweep blocked by a reader stops without VACUUM; the timer tick that drains it still VACUUMs', async () => {
-    vi.useFakeTimers();
+    fakeTimers(FAKE_TIMERS);
     const { source } = await setup();
     const sweeps: Array<{ removed: number; done: boolean; blocked?: true }> = [{ removed: 1_000, done: false, blocked: true }];
     const writer = {
-      pruneFills: vi.fn(async () => sweeps.shift()!),
-      vacuumIfRoom: vi.fn(async () => ({ plan: 'defer' as const, freeBytes: 0, liveBytes: 0, availBytes: 0, ms: 0 })),
+      pruneFills: mock(async () => sweeps.shift()!),
+      vacuumIfRoom: mock(async () => ({ plan: 'defer' as const, freeBytes: 0, liveBytes: 0, availBytes: 0, ms: 0 })),
     };
     source.storeWriter = writer;
     source.kickMaintenance(); // boot: pinned → stops at once, no retry spin
-    await vi.runAllTimersAsync();
+    await runAllTimersAsync();
     expect(writer.pruneFills).toHaveBeenCalledTimes(1);
     expect(writer.vacuumIfRoom).not.toHaveBeenCalled();
     // the retention timer fires (the same entry point) with the reader gone
     source.pruneTimer = setInterval(() => source.kickMaintenance(), 60_000);
     sweeps.push({ removed: 500, done: true });
-    await vi.advanceTimersByTimeAsync(60_000);
+    await advance(60_000);
     clearInterval(source.pruneTimer);
     expect(writer.pruneFills).toHaveBeenCalledTimes(2);
     expect(writer.vacuumIfRoom).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
+    jest.useRealTimers();
     source.store.close();
   });
 
@@ -1290,7 +1319,7 @@ describe('live startup archive gate', () => {
     const changed = { utcDay: '2026-08-25', partial: true, byVenue: { live: { usd: 2, swaps: 2 } } };
     source.days = [historical, changed];
     source.dirtyDays = new Set([changed.utcDay]);
-    const persistSnapshot = vi.spyOn(source.store, 'persistSnapshot').mockImplementation(() => ({ unmatchedCurves: [] }));
+    const persistSnapshot = spyOn(source.store, 'persistSnapshot').mockImplementation(() => ({ unmatchedCurves: [] }));
 
     await source.persist();
 
@@ -1304,7 +1333,7 @@ describe('live startup archive gate', () => {
     const changed = { utcDay: '2026-08-25', partial: true, byVenue: { live: { usd: 2, swaps: 2 } } };
     source.days = [changed];
     source.dirtyDays = new Set([changed.utcDay]);
-    vi.spyOn(source.store, 'persistSnapshot').mockImplementation(() => { throw new Error('disk unavailable'); });
+    spyOn(source.store, 'persistSnapshot').mockImplementation(() => { throw new Error('disk unavailable'); });
 
     await source.persist();
 
@@ -1327,7 +1356,7 @@ describe('live startup archive gate', () => {
       source.knownVenueIds = new Set(['test-venue']);
       try {
         source.ingest(fill('f', Date.now() - 120_000));
-        vi.spyOn(source.store, 'persistSnapshot').mockImplementationOnce(() => { throw new Error('disk busy'); });
+        spyOn(source.store, 'persistSnapshot').mockImplementationOnce(() => { throw new Error('disk busy'); });
         // A cuts the fill and fails (its requeue runs on a later microtask); B
         // is cut before that, so it carries only the curve and commits first.
         const a = source.persist();
@@ -1350,7 +1379,7 @@ describe('live startup archive gate', () => {
       source.knownVenueIds = new Set(['test-venue']);
       try {
         source.ingest(fill('f', Date.now() - 120_000));
-        const persistSnapshot = vi.spyOn(source.store, 'persistSnapshot')
+        const persistSnapshot = spyOn(source.store, 'persistSnapshot')
           .mockImplementationOnce(() => { throw new Error('disk busy'); });
         // A (the fill) is in flight and fails; stop()'s flush B carries only
         // the curve and commits the cursor first. Nothing ticks after B.
@@ -1391,7 +1420,7 @@ describe('live startup archive gate', () => {
     it('gives up after a bounded number of snapshots when the row never lands under an in-memory fill', async () => {
       const { source } = await setup();
       source.knownVenueIds = new Set(['test-venue']);
-      const persistSnapshot = vi.spyOn(source.store, 'persistSnapshot');
+      const persistSnapshot = spyOn(source.store, 'persistSnapshot');
       try {
         source.ingest(fill('pruned', Date.now() - 120_000));
         await source.persist();

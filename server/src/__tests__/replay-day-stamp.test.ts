@@ -7,7 +7,7 @@
 // at the 2026-09-18→19 boundary). What must hold: every fill on its own day,
 // with only a handful of block reads for the chunk that straddles and no extra
 // reads for the ones that do not.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { stampChunkDays } from '../datasource/live.js';
 import { utcDay } from '../util.js';

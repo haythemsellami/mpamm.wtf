@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect } from 'bun:test';
 import { quoteClober, type CloberBook, type CloberMarket } from '../clober.js';
 
 /**

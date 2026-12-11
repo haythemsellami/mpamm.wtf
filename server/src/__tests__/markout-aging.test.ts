@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import type { Fill } from '@shared';
 import { agePendingMarkouts, nearestReferenceSample, type ReferenceSample } from '../markout-aging.js';
 

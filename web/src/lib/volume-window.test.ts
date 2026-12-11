@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { defaultWindowStart, monthsBefore } from './volume-window';
 
 const days = (from: string, count: number) => {

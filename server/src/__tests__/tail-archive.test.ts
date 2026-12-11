@@ -6,17 +6,21 @@
 // healthy the whole time. These tests pin the fix: a window that is not at the
 // tip is read from the archive pool, and anything the archive cannot do falls
 // through to the hot read the tail always made.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { freshImport, mockModule, restoreModules, stubEnv, unstubAllEnvs } from '@shared/test-utils';
 
 const paths: string[] = [];
 
+// exports (copied before this file replaces them) and put them back after the last test.
+afterAll(restoreModules);
+
 afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.resetModules();
-  vi.clearAllMocks();
+  unstubAllEnvs();
+  mock.clearAllMocks();
   for (const path of paths.splice(0)) {
     try { unlinkSync(path); } catch { /* already removed */ }
   }
@@ -33,11 +37,11 @@ const log = (bn: bigint) => ({ blockNumber: bn, transactionHash: TX, logIndex: 0
 function adapter(category: 'DIRECT' | 'UNKNOWN' = 'DIRECT') {
   return {
     venues: () => [VENUE],
-    discover: vi.fn(async () => {}),
+    discover: mock(async () => {}),
     logSources: () => [{ key: 'swap', address: ['0x0000000000000000000000000000000000000001'], events: [], kind: 'fills' as const }],
     // tx.to === this address is what turns an UNKNOWN fill DIRECT (attribution.ts)
     entryPoints: () => [{ address: POOL }],
-    decode: vi.fn(async (_ctx: any, bundle: any, tsOf: (bn: bigint) => number) => (bundle.swap as any[]).map((l) => ({
+    decode: mock(async (_ctx: any, bundle: any, tsOf: (bn: bigint) => number) => (bundle.swap as any[]).map((l) => ({
       id: `${VENUE.id}-${l.transactionHash}-${l.logIndex}-${l.blockNumber}`, venueId: VENUE.id, market: 'MON/USDC', side: 'buy', category,
       usd: 100, baseAmount: 1, execPx: 100, txHash: l.transactionHash, to: '0xdead…beef', pool: 'p',
       blockNumber: Number(l.blockNumber), ts: tsOf(l.blockNumber), markoutsBps: [null, null, null, null, null],
@@ -48,35 +52,37 @@ function adapter(category: 'DIRECT' | 'UNKNOWN' = 'DIRECT') {
 async function setup(a: ReturnType<typeof adapter>, opts: { dedicated?: boolean } = {}) {
   const path = join(tmpdir(), `tail-archive-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
   paths.push(path);
-  vi.stubEnv('DB_PATH', path);
-  vi.stubEnv('BACKFILL', 'off');
-  vi.stubEnv('MARKOUT_BACKFILL', 'off');
-  vi.stubEnv('GAS_METRIC', 'off');
-  vi.stubEnv('DEPTH', 'off');
-  vi.resetModules();
+  stubEnv('DB_PATH', path);
+  stubEnv('BACKFILL', 'off');
+  stubEnv('MARKOUT_BACKFILL', 'off');
+  stubEnv('GAS_METRIC', 'off');
+  stubEnv('DEPTH', 'off');
+  // config.ts reads the env once, on first import: re-read it under this test's env
+  const config = { ...(await freshImport<typeof import('../config.js')>(fileURLToPath(new URL('../config.ts', import.meta.url)))) };
+  await mockModule(import.meta, '../config.js', () => config);
 
   const archiveStatus = { active: 'archive', degraded: false, down: false };
   const hot = {
-    head: vi.fn(async () => 100n),
-    getLogs: vi.fn(async (_p: any): Promise<any[]> => []),
-    getBlock: vi.fn(async (_p: any) => ({ timestamp: BLOCK_SEC })),
-    getTransaction: vi.fn(async (_p: any) => ({ to: POOL, from: '0x1111111111111111111111111111111111111111' })),
+    head: mock(async () => 100n),
+    getLogs: mock(async (_p: any): Promise<any[]> => []),
+    getBlock: mock(async (_p: any) => ({ timestamp: BLOCK_SEC })),
+    getTransaction: mock(async (_p: any) => ({ to: POOL, from: '0x1111111111111111111111111111111111111111' })),
     // a decode-time state read: which pool answered is what the value says
-    readContract: vi.fn(async (_p: any): Promise<unknown> => 'hot-state'),
+    readContract: mock(async (_p: any): Promise<unknown> => 'hot-state'),
   };
   const archiveGen = { value: 0 };
   const archive = {
-    getBlockNumber: vi.fn(async () => 10_000_000n),
-    getLogs: vi.fn(async (_p: any): Promise<any[]> => []),
-    getBlock: vi.fn(async (_p: any) => ({ timestamp: BLOCK_SEC })),
-    getTransaction: vi.fn(async (_p: any) => ({ to: POOL, from: '0x1111111111111111111111111111111111111111' })),
-    readContract: vi.fn(async (_p: any): Promise<unknown> => 'archive-state'),
+    getBlockNumber: mock(async () => 10_000_000n),
+    getLogs: mock(async (_p: any): Promise<any[]> => []),
+    getBlock: mock(async (_p: any) => ({ timestamp: BLOCK_SEC })),
+    getTransaction: mock(async (_p: any) => ({ to: POOL, from: '0x1111111111111111111111111111111111111111' })),
+    readContract: mock(async (_p: any): Promise<unknown> => 'archive-state'),
   };
   // the real chunker's contract, minus the chunking: the default fetch is the
   // hot client, and a caller-supplied fetch replaces it
-  const getLogsChunked = vi.fn(async (params: any, _chunk?: bigint, fetchLogs?: (p: any) => Promise<any[]>) => (fetchLogs ? fetchLogs(params) : hot.getLogs(params)));
-  const publicClient = { getBlockNumber: vi.fn(async () => 100n), getLogs: hot.getLogs, getBlock: hot.getBlock, getTransaction: hot.getTransaction, readContract: hot.readContract };
-  vi.doMock('../chain/rpc.js', () => ({
+  const getLogsChunked = mock(async (params: any, _chunk?: bigint, fetchLogs?: (p: any) => Promise<any[]>) => (fetchLogs ? fetchLogs(params) : hot.getLogs(params)));
+  const publicClient = { getBlockNumber: mock(async () => 100n), getLogs: hot.getLogs, getBlock: hot.getBlock, getTransaction: hot.getTransaction, readContract: hot.readContract };
+  await mockModule(import.meta, '../chain/rpc.js', () => ({
     hotHeadEndpoint: () => ({ generation: 0 }),
     resolveQuoteBlock: async (number: bigint, identity = {}) => ({ number, hash: `0x${number.toString(16).padStart(64, '0')}`, generation: 0, ...identity }),
     monad: { blockTime: 300 },
@@ -85,42 +91,42 @@ async function setup(a: ReturnType<typeof adapter>, opts: { dedicated?: boolean 
     headClient: { getBlockNumber: hot.head },
     archiveClient: archive,
     getLogsChunked,
-    probeChain: vi.fn(async () => ({ ok: true, block: 100 })),
-    probeArchiveChain: vi.fn(async () => ({ ok: true, block: 100 })),
-    blockAtOrAfter: vi.fn(),
-    onRpcEvent: vi.fn(),
-    onArchiveRpcEvent: vi.fn(),
+    probeChain: mock(async () => ({ ok: true, block: 100 })),
+    probeArchiveChain: mock(async () => ({ ok: true, block: 100 })),
+    blockAtOrAfter: mock(),
+    onRpcEvent: mock(),
+    onArchiveRpcEvent: mock(),
     rpcStatus: () => ({ active: 'primary', degraded: false, down: false }),
     rpcGeneration: () => 0,
     archiveRpcStatus: () => archiveStatus,
     archiveRpcGeneration: () => archiveGen.value,
     hasDedicatedArchive: opts.dedicated ?? true,
   }));
-  vi.doMock('../chain/heads.js', () => ({ HotHeadWatcher: class {} }));
-  vi.doMock('../venues/registry.js', () => ({
+  await mockModule(import.meta, '../chain/heads.js', () => ({ HotHeadWatcher: class {} }));
+  await mockModule(import.meta, '../venues/registry.js', () => ({
     ADAPTERS: [a],
     REFERENCES: {
-      start: vi.fn(async () => {}),
-      stop: vi.fn(),
-      assetUsd: vi.fn(() => 1), // warm — passes the markout-anchor gate
-      settledUsd: vi.fn(() => 1), // the LIVE price of every asset in these tests: $1
-      changePctFor: vi.fn(() => 0),
-      midForPair: vi.fn(() => 1),
-      quote: vi.fn(() => []),
+      start: mock(async () => {}),
+      stop: mock(),
+      assetUsd: mock(() => 1), // warm — passes the markout-anchor gate
+      settledUsd: mock(() => 1), // the LIVE price of every asset in these tests: $1
+      changePctFor: mock(() => 0),
+      midForPair: mock(() => 1),
+      quote: mock(() => []),
       metas: () => [],
     },
     venueMeta: () => [VENUE],
     venueIds: () => [VENUE.id],
     allVenueIds: () => [VENUE.id],
     allAdapterVenueIds: () => new Set([VENUE.id]),
-    validateRegistry: vi.fn(),
+    validateRegistry: mock(),
   }));
 
-  const live = await import('../datasource/live.js');
+  const live = await freshImport<typeof import('../datasource/live.js')>(fileURLToPath(new URL('../datasource/live.ts', import.meta.url)));
   const source = new live.LiveDataSource() as any;
-  source.initHistory = vi.fn(async () => {});
-  source.poll = vi.fn(async () => {});
-  source.backgroundHistory = vi.fn(async () => {});
+  source.initHistory = mock(async () => {});
+  source.poll = mock(async () => {});
+  source.backgroundHistory = mock(async () => {});
   source.bootHead = 0n;
   source.knownVenueIds = new Set([VENUE.id]); // start() sets it; ingest drops a fill for any other venue
   /** point the (mocked) chain tip so tailFills sees `head` = tip - 5 */
@@ -429,8 +435,8 @@ describe('decode-time reads on the archive pool are guarded reads', () => {
     const live = await import('../chain/failover.js');
     try {
       const unwatch = () => {};
-      const raw = { chain: { id: 143 }, readContract: vi.fn(async (x: number) => x * 2), watchBlocks: vi.fn(() => unwatch), extend: vi.fn(() => 'extended') };
-      const guard = vi.fn(<T>(read: () => Promise<T>) => read());
+      const raw = { chain: { id: 143 }, readContract: mock(async (x: number) => x * 2), watchBlocks: mock(() => unwatch), extend: mock(() => 'extended') };
+      const guard = mock(<T>(read: () => Promise<T>) => read());
       const client = live.guardedClient(raw, guard as any);
 
       expect(await client.readContract(21)).toBe(42);

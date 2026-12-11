@@ -4,7 +4,7 @@
 // txs, so the venue was declared not self-funded and the gas chart showed no
 // Capricorn series at all. These pin the destination, its event and the cost
 // of one real push.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { createCapricornAdapter } from '../capricorn.js';
 

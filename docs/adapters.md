@@ -19,7 +19,7 @@ The shipped adapters are the reference implementations (`server/src/venues/`):
    import { createMyVenueAdapter } from './myvenue.js';
    const ALL_ADAPTERS: VenueAdapter[] = [ /* …existing… */, createMyVenueAdapter() ];
    ```
-3. `npm -w server run typecheck`, then run it against the chain (see **Developing locally** below).
+3. `bun run --filter server typecheck`, then run it against the chain (see **Developing locally** below).
 
 ## The interface (`adapter.ts`)
 
@@ -77,16 +77,16 @@ Everything you need is on `ctx` (`AdapterContext`) — **use it instead of impor
 ## Developing locally
 
 ```bash
-npm install
+bun install
 # fastest adapter iteration loop: ONLY your venue, no heavy history jobs, scratch DB
 VENUES=myvenue BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off \
-DB_PATH=./data/scratch.db npm run dev
+DB_PATH=./data/scratch.db bun run dev
 ```
 
 - `VENUES=<id,id>` filters the adapter registry — run just your venue against the chain (references stay on; the Execution comparison works).
 - Every server script auto-loads a repo-root **`.env`** (`--env-file-if-exists=../.env`, already gitignored) — copy `.env.example` and put `RPC_HTTP_URL` there instead of exporting it per command.
 - The default public RPC works for quotes + live fill tailing but caps `getLogs` ranges — set `RPC_HTTP_URL` to a higher-limit/archive node to exercise the lifetime backfill (`BACKFILL=on`, the default). Monad's docs list providers: https://docs.monad.xyz/tooling-and-infra/rpc-providers.
-- `DATA_SOURCE=sim npm run dev` runs the offline simulator — your venue appears automatically (the sim is registry-driven). Good for UI wiring; **useless for decode correctness** — verify against the real chain.
+- `DATA_SOURCE=sim bun run dev` runs the offline simulator — your venue appears automatically (the sim is registry-driven). Good for UI wiring; **useless for decode correctness** — verify against the real chain.
 - Watch `state.notes` on `/api/markets` (the same lines go to the service log): adapter errors, discovery failures and degradations surface there. Raise your own with `ctx.note(code, msg)`, picking the code that matches the event (`venue.discovery`, `venue.market.unlisted`, `venue.quote.unavailable`, `venue.upgraded`, `venue.quarantined`, ...). The code decides the note's level and is what a consumer filters on, so it belongs at the call site rather than in the wording. An adapter can only append, never retract, so a degradation that heals must be **announced** (`venue.quote.recovered` after `venue.quote.unavailable`) — otherwise the warning stands until the window rolls it off.
 
 **A venue that goes dark must say why.** Returning `[]` from `quote()` is how a venue leaves the grid, and on its own it is indistinguishable from an adapter you have broken — a renamed function, a drifted ABI after a proxy upgrade. The core notices the silence on its own (`checkQuoteOutage` in [`live.ts`](../server/src/datasource/live.ts): no rows for 20 consecutive cycles ⇒ `venue.quote.unavailable`), so you cannot leave a venue unexplained by forgetting. What the core cannot know is the **reason** — `allowFailure` multicalls swallow the per-leg revert that carries it. Dig it out with [`quote-health.ts`](../server/src/venues/quote-health.ts):
@@ -107,7 +107,7 @@ If your venue can go dark **without** a revert — a book that answers every leg
 Run the live checklist — it exercises discovery, quoting, log decoding and unit math against the real chain and prints a report:
 
 ```bash
-npm -w server run verify-adapter -- myvenue
+bun run --filter server verify-adapter -- myvenue
 ```
 
 Then hand-verify, once, on real data:
@@ -120,7 +120,7 @@ Then hand-verify, once, on real data:
 
 ## Tests (required for new adapters)
 
-Fixture-based decode tests run in CI (`npm -w server run test`, vitest). Record real logs from the chain (the verify script prints ready-to-paste fixtures) and assert the decoded `Fill` fields — `usd`, `baseAmount`, `execPx`, `side`, deterministic `id`. See `server/src/venues/__tests__/` for the pattern. No network in tests — fixtures only.
+Fixture-based decode tests run in CI (`bun run --filter server test`, bun test). Record real logs from the chain (the verify script prints ready-to-paste fixtures) and assert the decoded `Fill` fields — `usd`, `baseAmount`, `execPx`, `side`, deterministic `id`. See `server/src/venues/__tests__/` for the pattern. No network in tests — fixtures only.
 
 ## PR checklist
 
@@ -132,8 +132,8 @@ Fixture-based decode tests run in CI (`npm -w server run test`, vitest). Record 
 - [ ] Log sources classified (`fills`/`state`/`attribution`); `logSources()` throws pre-discovery if needed; discovery merges.
 - [ ] `gasSources()` declared (or explicitly omitted with a comment saying who pays for quote updates and why it's not you).
 - [ ] Fees read on-chain. Units hand-verified against a real fill + the explorer.
-- [ ] Fixture decode tests added; `npm run typecheck` + `npm -w server run test` green.
-- [ ] `npm -w server run verify-adapter -- <id>` output pasted into the PR.
+- [ ] Fixture decode tests added; `bun run typecheck` + `bun run --filter server test` green.
+- [ ] `bun run --filter server verify-adapter -- <id>` output pasted into the PR.
 
 Tell us in the PR: what kind of venue (AMM/CLOB/vault), how quoting works, who runs the quoting keeper, and links to docs/audits. If you'd rather send that brief and have us build the adapter — that works too (Hanji shipped that way).
 

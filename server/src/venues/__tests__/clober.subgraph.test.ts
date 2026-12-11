@@ -4,7 +4,8 @@
 // clober.classify.test.ts). These pin the fallback Clober's own SDK uses: the
 // configured endpoint first, then Ormi Labs, each serving one whole
 // discovery. No network: fetch is stubbed.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, mock } from 'bun:test';
+import { stubGlobal, unstubAllGlobals } from '@shared/test-utils';
 import {
   CLOBER_SUBGRAPH_FALLBACK_URL, cloberSubgraphUrls, createCloberVaultAdapter, discoverCloberViaSubgraph, withCloberSubgraph,
 } from '../clober.js';
@@ -36,7 +37,7 @@ const BOOKS = () => json(200, { data: { books: VAULT_BOOKS } });
 /** fetch stub routed by endpoint; records which endpoints were asked */
 function stubFetch(routes: Record<string, () => Response>) {
   const asked: string[] = [];
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  stubGlobal('fetch', mock(async (url: string) => {
     asked.push(url);
     const route = routes[url];
     if (!route) throw new Error(`unexpected fetch ${url}`);
@@ -54,7 +55,7 @@ function ctxWith(notes: string[]) {
   } as any;
 }
 
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { unstubAllGlobals(); });
 
 describe('clober subgraph endpoints', () => {
   it("tries the configured endpoint, then Clober's own Ormi Labs fallback", () => {

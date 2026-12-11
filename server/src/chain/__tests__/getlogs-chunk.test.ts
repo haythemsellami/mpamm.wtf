@@ -2,7 +2,7 @@
 // the devcore4 fleet's 1000-block cap) but the failover breaker can drop us onto
 // an endpoint that refuses it — the public endpoint 413s past ~100. What must
 // hold: no range is ever skipped, and a genuinely unreadable range still throws.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { getLogsChunked } from '../rpc.js';
 
 /** an endpoint that refuses any span wider than `cap` blocks, like a 413. */

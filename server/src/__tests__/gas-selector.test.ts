@@ -2,7 +2,7 @@
 // takes swaps and admin calls must count only its keeper's update txs. Runs the
 // REAL tailBlocks path against a stubbed client, and pins the signature tokens
 // that make adding or removing a filter a series change.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

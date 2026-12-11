@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { StreamSocket } from '../stream-socket.js';
 import { EventEmitter, once } from 'node:events';
 import { gunzipSync } from 'node:zlib';
-import { WebSocket } from 'ws';
+import { openFeed } from '../ws-client.js';
+import { rawWs } from './raw-ws.js';
 import type { AddressInfo } from 'node:net';
 import { BaseSource } from '../datasource/index.js';
 import { SubscriptionGateway } from '../stream-v2.js';
@@ -30,18 +32,17 @@ class Source extends BaseSource {
   push(message: StreamMessage) { this.emitMsg(message); }
 }
 const cleanup: (() => Promise<unknown> | void)[] = [];
-afterEach(async () => { for (const stop of cleanup.splice(0).reverse()) await stop(); vi.restoreAllMocks(); });
+afterEach(async () => { for (const stop of cleanup.splice(0).reverse()) await stop(); mock.restore(); });
 const waitFor = async (predicate: () => boolean) => { for (let i = 0; i < 100 && !predicate(); i++) await new Promise((r) => setTimeout(r, 5)); expect(predicate()).toBe(true); };
 
 async function boot(source = new Source()) {
   const { startServer } = await import('../server.js');
   const server = startServer(source);
-  await once(server, 'listening');
-  cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  return { source, port: (server.address() as AddressInfo).port };
+  cleanup.push(() => server.stop(true));
+  return { source, port: server.port };
 }
 async function connect(port: number, topics: StreamTopic[], protocols: string | string[] = STREAM_V2_GZIP) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`, protocols, { perMessageDeflate: false });
+  const ws = openFeed(`ws://127.0.0.1:${port}/stream`, { protocols });
   const frames: StreamEnvelope[] = [];
   const binaries: number[] = [];
   ws.on('message', (data, binary) => {
@@ -56,10 +57,10 @@ async function connect(port: number, topics: StreamTopic[], protocols: string | 
 }
 function localPeer(gateway: SubscriptionGateway) {
   const frames: StreamEnvelope[] = [];
-  const ws = Object.assign(new EventEmitter(), { readyState: WebSocket.OPEN as number, protocol: STREAM_V2_GZIP, bufferedAmount: 0,
-    send: vi.fn((payload: string | Buffer) => frames.push(JSON.parse((typeof payload === 'string' ? payload : gunzipSync(payload)).toString()))),
-    close: vi.fn(), terminate: vi.fn(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close'); }) });
-  gateway.accept(ws as unknown as WebSocket);
+  const ws = Object.assign(new EventEmitter(), { readyState: StreamSocket.OPEN as number, protocol: STREAM_V2_GZIP, bufferedAmount: 0,
+    send: mock((payload: string | Buffer) => frames.push(JSON.parse((typeof payload === 'string' ? payload : gunzipSync(payload)).toString()))),
+    close: mock(), terminate: mock(() => { ws.readyState = 3; ws.emit('close'); }) });
+  gateway.accept(ws as unknown as StreamSocket);
   return { ws, frames, subscribe: (topics: StreamTopic[]) => ws.emit('message', JSON.stringify({ type: 'subscribe', topics })) };
 }
 
@@ -75,7 +76,7 @@ describe('subscription transport', () => {
     await waitFor(() => client.frames.length === 2);
     source.push({ ch: 'quotes', data: { ...source.getQuotes(), block: 2 } });
     await waitFor(() => client.frames.length === 3);
-    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1_001); // past the 1/s state throttle
+    const later = spyOn(Date, 'now').mockReturnValue(Date.now() + 1_001); // past the 1/s state throttle
     source.push({ ch: 'state', data: { ...source.getState(), block: 2 } });
     await waitFor(() => client.frames.length === 4);
     later.mockRestore();
@@ -94,7 +95,7 @@ describe('subscription transport', () => {
 
   it('sends the catalog once on subscription, then only when it changes', async () => {
     let now = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    spyOn(Date, 'now').mockImplementation(() => now);
     const { source, port } = await boot();
     const client = await connect(port, [{ channel: 'state' }], STREAM_V2_JSON);
     expect(client.frames[0].message.data).toHaveProperty('quoteMarkets', source.catalog);
@@ -122,7 +123,7 @@ describe('subscription transport', () => {
 
   it('preserves a catalog change when newer state replaces a pending compressed frame', async () => {
     let now = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    spyOn(Date, 'now').mockImplementation(() => now);
     const { source, port } = await boot();
     const client = await connect(port, [{ channel: 'state' }]);
     const initialBinaries = client.binaries.length;
@@ -146,7 +147,7 @@ describe('subscription transport', () => {
     { offered: [STREAM_V2_JSON, STREAM_V2_GZIP], selected: STREAM_V2_GZIP },
   ])('negotiates $selected from $offered and delivers versioned frames', async ({ offered, selected }) => {
     const { source, port } = await boot();
-    const client = await connect(port, [{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }], offered);
+    const client = await connect(port, [{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }], [...offered]);
     expect(client.ws.protocol).toBe(selected);
     expect(client.frames[0]).toMatchObject({ v: 2, message: { ch: 'quotes', data: { rows: [row] } } });
     source.push({ ch: 'quotes', data: { ...source.getQuotes(), block: 2 } });
@@ -155,11 +156,14 @@ describe('subscription transport', () => {
     expect(client.binaries).toHaveLength(selected === STREAM_V2_GZIP ? 2 : 0);
   });
 
-  it('does not negotiate unsupported protocols as legacy streams', async () => {
+  // A client that asked for a protocol the server lacks must not be handed a
+  // legacy stream it did not request: the upgrade is refused.
+  it('does not select an unsupported protocol', async () => {
     const { port } = await boot();
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`, 'mpamm.future');
-    cleanup.push(() => ws.terminate());
-    await expect(once(ws, 'open')).rejects.toThrow('Server sent no subprotocol');
+    const raw = await rawWs(port, { 'Sec-WebSocket-Protocol': 'mpamm.future' });
+    cleanup.push(() => { raw.close(); });
+    expect(raw.response).toMatch(/^HTTP\/1\.1 400/);
+    expect(raw.header('Sec-WebSocket-Protocol')).toBeUndefined();
   });
 
   it('filters before encoding, shares compression, and works without extension negotiation', async () => {
@@ -192,7 +196,7 @@ describe('subscription transport', () => {
   it('keeps a small live update behind its compressed initial snapshot', async () => {
     const source = new Source();
     const original = source.getQuotes.bind(source);
-    vi.spyOn(source, 'getQuotes').mockImplementationOnce(() => {
+    spyOn(source, 'getQuotes').mockImplementationOnce(() => {
       queueMicrotask(() => source.push({ ch: 'quotes', data: { block: 2, ts: 101, monUsd: .024, rows: [] } }));
       return original();
     });
@@ -208,12 +212,12 @@ describe('subscription transport', () => {
   it('bounds live frames queued behind initial compression and forces a resync', async () => {
     const source = new Source();
     const gateway = new SubscriptionGateway(source);
-    const ws = Object.assign(new EventEmitter(), { readyState: WebSocket.OPEN as number, protocol: STREAM_V2_GZIP, bufferedAmount: 0,
-      send: vi.fn(), close: vi.fn(), terminate: vi.fn(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close'); }) });
-    gateway.accept(ws as unknown as WebSocket);
+    const ws = Object.assign(new EventEmitter(), { readyState: StreamSocket.OPEN as number, protocol: STREAM_V2_GZIP, bufferedAmount: 0,
+      send: mock(), close: mock(), terminate: mock(() => { ws.readyState = 3; ws.emit('close'); }) });
+    gateway.accept(ws as unknown as StreamSocket);
     cleanup.push(() => gateway.close());
     ws.emit('message', JSON.stringify({ type: 'subscribe', topics: [{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }] }));
-    for (let block = 2; block < 2_000 && ws.readyState === WebSocket.OPEN; block++) {
+    for (let block = 2; block < 2_000 && ws.readyState === StreamSocket.OPEN; block++) {
       gateway.onMessage({ ch: 'quotes', data: { block, ts: 101, monUsd: .024, rows: [] } });
     }
     expect(ws.terminate).toHaveBeenCalledOnce();
@@ -229,7 +233,7 @@ describe('subscription transport', () => {
     source.catalog = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`venue-${i}`, ['MON/USDC', 'BTC/USDC']]));
     const depth = { market: 'MON/USDC', asOfBlock: 1, refMid: .024, ts: 100, venues: [{ venueId: 'venue', maxNotional: 100_000,
       points: Array.from({ length: 25 }, (_, i) => ({ notional: 10 * (i + 1), bidBps: i ? -i : 0, askBps: i })) }] };
-    vi.spyOn(source, 'getDepth').mockReturnValue({ market: depth.market, asOfBlock: 1, ts: 100, json: JSON.stringify(depth) });
+    spyOn(source, 'getDepth').mockReturnValue({ market: depth.market, asOfBlock: 1, ts: 100, json: JSON.stringify(depth) });
     const { port } = await boot(source);
     const topics: StreamTopic[] = [{ channel: 'state' }, { channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }, { channel: 'depth', market: 'MON/USDC' }];
     const a = await connect(port, topics);
@@ -252,7 +256,7 @@ describe('subscription transport', () => {
     const topics: StreamTopic[] = ['MON/USDC', 'BTC/USDC'].flatMap((market) => SIZES_USD.map((sizeUsd) => ({ channel: 'quotes' as const, market, sizeUsd, baseline: false })));
     const client = await connect(port, topics, STREAM_V2_JSON);
     await waitFor(() => client.frames.length === topics.length);
-    const reads = vi.spyOn(source, 'getState');
+    const reads = spyOn(source, 'getState');
     source.push({ ch: 'quotes', data: { ...source.getQuotes(), block: 2 } });
     await waitFor(() => client.frames.length === topics.length * 2);
     expect(reads).toHaveBeenCalledTimes(1);
@@ -343,7 +347,7 @@ describe('subscription transport', () => {
     const source = new Source();
     const quote = source.getQuotes();
     quote.rows = Array.from({ length: 300 }, () => [row, { ...row, market: 'BTC/USDC' }]).flat();
-    vi.spyOn(source, 'getQuotes').mockReturnValue(quote);
+    spyOn(source, 'getQuotes').mockReturnValue(quote);
     const gateway = new SubscriptionGateway(source);
     cleanup.push(() => gateway.close());
     const client = localPeer(gateway);
@@ -357,7 +361,7 @@ describe('subscription transport', () => {
   it('does not deliver an older compression job into a replacement subscription for the same topic', async () => {
     const source = new Source();
     let quote = source.getQuotes();
-    vi.spyOn(source, 'getQuotes').mockImplementation(() => quote);
+    spyOn(source, 'getQuotes').mockImplementation(() => quote);
     const gateway = new SubscriptionGateway(source);
     cleanup.push(() => gateway.close());
     const observer = localPeer(gateway), client = localPeer(gateway);
@@ -419,7 +423,7 @@ describe('subscription transport', () => {
   it('never computes or publishes cached aggregates before persisted history is ready', async () => {
     const source = new Source(); let ready = false;
     Object.assign(source, { isReady: () => ready });
-    const leaderboard = vi.spyOn(source, 'leaderboard').mockImplementation(async (days) => ({
+    const leaderboard = spyOn(source, 'leaderboard').mockImplementation(async (days) => ({
       days, generatedAt: 123, totalFills: ready ? 42 : 0, groups: { protocol: {}, pool: {}, to: {}, category: {} }, topSwaps: {}, outliers: [],
     }));
     const { port } = await boot(source);
@@ -446,7 +450,7 @@ describe('legacy snapshot and idle history', () => {
     Object.assign(source, { quoteSnapshotComplete: () => complete });
     const { port } = await boot(source);
     const v2 = await connect(port, [{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }], STREAM_V2_JSON);
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`);
+    const ws = openFeed(`ws://127.0.0.1:${port}/stream`);
     const quotes: QuoteSnapshot[] = [];
     ws.on('message', (data) => { const m = JSON.parse(data.toString()); if (m.ch === 'quotes') quotes.push(m.data); });
     cleanup.push(() => ws.terminate());
@@ -465,7 +469,7 @@ describe('legacy snapshot and idle history', () => {
     const pending = new Promise<QuoteSnapshot>((done) => { resolve = done; });
     Object.assign(source, { fullQuoteSnapshot: () => pending });
     const { port } = await boot(source);
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`);
+    const ws = openFeed(`ws://127.0.0.1:${port}/stream`);
     const frames: StreamMessage[] = [];
     ws.on('message', (data) => frames.push(JSON.parse(data.toString())));
     cleanup.push(() => ws.terminate());
@@ -493,7 +497,7 @@ describe('legacy snapshot and idle history', () => {
     const source = new Source();
     Object.assign(source, { fullQuoteSnapshot: () => pending });
     const { port } = await boot(source);
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`);
+    const ws = openFeed(`ws://127.0.0.1:${port}/stream`);
     cleanup.push(() => ws.terminate());
     const closed = once(ws, 'close');
     await once(ws, 'open');
@@ -503,7 +507,7 @@ describe('legacy snapshot and idle history', () => {
 
   it('expires history by wall time even when no new quotes are emitted', () => {
     let now = 1_800_000_000_000;
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    spyOn(Date, 'now').mockImplementation(() => now);
     const source = new Source();
     source.push({ ch: 'quotes', data: { ...source.getQuotes(), ts: now, frame: undefined } });
     now += 59_999;
@@ -516,7 +520,7 @@ describe('legacy snapshot and idle history', () => {
 describe('execution history delivery', () => {
   it('retains unseen quotes through zero subscribers and serves the same aggregate to every viewer', async () => {
     let now = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    spyOn(Date, 'now').mockImplementation(() => now);
     const { source, port } = await boot();
     const push = (block: number) => { now += 300; source.push({ ch: 'quotes', data: { ...source.getQuotes(), block, ts: now, frame: undefined } }); };
     push(1); // collected before the first viewer arrived

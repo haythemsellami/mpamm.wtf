@@ -1,7 +1,7 @@
 /**
  * Live adapter verification checklist (docs/adapters.md → "Verifying your adapter"):
  *
- *   npm -w server run verify-adapter -- <venueId>
+ *   bun run --filter server verify-adapter -- <venueId>
  *
  * Exercises the adapter against the REAL chain — discovery, quoting, log
  * decoding — and prints a PASS/WARN/FAIL report plus a ready-to-paste test
@@ -24,7 +24,7 @@ const fail = (m: string) => results.push(['FAIL', m]);
 
 const venueId = process.argv[2];
 if (!venueId) {
-  console.error('usage: npm -w server run verify-adapter -- <venueId>');
+  console.error('usage: bun run --filter server verify-adapter -- <venueId>');
   process.exit(2);
 }
 

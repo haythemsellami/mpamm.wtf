@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi, afterEach } from 'vitest';
+import { describe, expect, it, jest, spyOn, afterEach } from 'bun:test';
 import { crc32 } from 'node:zlib';
 import { KrakenFeed } from '../kraken.js';
 
@@ -12,7 +12,7 @@ function feed() {
   for (const s of symbols) status(f, s);
   return f;
 }
-afterEach(() => vi.useRealTimers());
+afterEach(() => jest.useRealTimers());
 
 describe('Kraken token books', () => {
   it('replays real snapshots and incremental updates with exact-decimal checksums', () => {
@@ -53,14 +53,14 @@ describe('Kraken token books', () => {
   });
 
   it('honors market/engine status, heartbeat liveness, and reset until a new snapshot', () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const f = feed(), first = messages[0], sym = JSON.parse(first).data[0].symbol;
     (f as any).onMessage(first);
     status(f, sym, 'cancel_only'); expect(f.mid(sym)).toBe(0);
     status(f, sym); expect(f.mid(sym)).toBeGreaterThan(0);
-    vi.advanceTimersByTime(29_000); (f as any).onMessage('{"channel":"heartbeat"}');
-    vi.advanceTimersByTime(29_000); expect(f.mid(sym)).toBeGreaterThan(0);
-    vi.advanceTimersByTime(2_000); expect(f.mid(sym)).toBe(0);
+    jest.advanceTimersByTime(29_000); (f as any).onMessage('{"channel":"heartbeat"}');
+    jest.advanceTimersByTime(29_000); expect(f.mid(sym)).toBeGreaterThan(0);
+    jest.advanceTimersByTime(2_000); expect(f.mid(sym)).toBe(0);
     (f as any).onMessage('{"channel":"heartbeat"}');
     (f as any).onMessage('{"channel":"status","data":[{"system":"maintenance"}]}');
     expect(f.mid(sym)).toBe(0);
@@ -112,7 +112,7 @@ describe('Kraken token books', () => {
     const f = feed();
     for (const raw of messages) (f as any).onMessage(raw);
     const [rejected, ...others] = symbols;
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
     expect(() => (f as any).onMessage(JSON.stringify({ method: 'subscribe', success: false, error: `Currency pair not supported ${rejected}`, symbol: rejected }))).not.toThrow();
     expect(f.mid(rejected)).toBe(0);
     for (const s of others) expect(f.mid(s)).toBeGreaterThan(0);
@@ -121,7 +121,7 @@ describe('Kraken token books', () => {
   });
   // A closure Kraken reports is not a failure; a dead connection is.
   it('tells a market Kraken reports closed apart from a broken feed', () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const f = feed(), sym = symbols[0];
     expect(f.marketClosed(sym)).toBe(false);                  // online
     status(f, sym, 'cancel_only'); expect(f.marketClosed(sym)).toBe(true);
@@ -129,7 +129,7 @@ describe('Kraken token books', () => {
     status(f, sym);
     (f as any).onMessage('{"channel":"status","data":[{"system":"maintenance"}]}');
     expect(f.marketClosed(sym)).toBe(true);
-    vi.advanceTimersByTime(31_000);                           // silent connection
+    jest.advanceTimersByTime(31_000);                           // silent connection
     expect(f.marketClosed(sym)).toBe(false);
     (f as any).reset(); (f as any).onMessage('{"channel":"heartbeat"}');
     expect(f.marketClosed(sym)).toBe(false);                  // nothing reported yet

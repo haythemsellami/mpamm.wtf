@@ -4,7 +4,7 @@
 // matters, what raised it) are stamped at the emit site, the sanitizer still
 // runs before anything is stored, and the window's cap can no longer let one
 // chatty subsystem evict the note that explains an incident.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { NOTE_LEVEL, type StateNote } from '@shared';
 import { NoteBuffer, noteSubsystem, scrubNote } from '../notes.js';
 import { QUOTE_DARK_CYCLES, checkArchivePending, checkGapFill, checkQuoteOutage, checkReferenceStarvation } from '../datasource/live.js';

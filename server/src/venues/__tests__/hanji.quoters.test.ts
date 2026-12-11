@@ -5,7 +5,7 @@
 // fourteen, gen8 eight). These lock down the two ways the list goes wrong: a
 // generation dropped, or a look-alike added — plus the FastLane relay route
 // and the concurrent XAUt0/USDC quoter, whose misses are just as silent.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { createHanjiAdapter } from '../hanji.js';
 import { readFileSync } from 'node:fs';
 import { classifyGasSourceChange, gasSourcesSignature, relayedTxHashes } from '../../gas.js';
@@ -86,7 +86,7 @@ describe('adding a generation rebuilds the minimum', () => {
     // so the rebuild is bounded by gen8's creation day (2026-09-21).
     const prev = GENERATIONS.slice(0, 8).sort().join(',');
     const atGen8 = SIG_BEFORE_XAUT;
-    expect(classifyGasSourceChange(prev, atGen8)).toEqual({ kind: 'partial', added: [GEN8] });
+    expect(classifyGasSourceChange(prev, atGen8)).toEqual({ kind: 'partial', added: [GEN8] } as never);
   });
 
   it('adding the XAUt0/USDC quoter rebuilds from its own creation day, not the lifetime', () => {
@@ -98,7 +98,7 @@ describe('adding a generation rebuilds the minimum', () => {
   it('adding the xStock quoters rebuilds from the first one’s creation day (2026-11-08), not the lifetime', () => {
     const change = classifyGasSourceChange(SIG_BEFORE_STOCKS, sigNow);
     expect(change.kind).toBe('partial');
-    expect(change.added.sort()).toEqual([STOCKS, STOCKS_2].sort());
+    expect(change.added.sort()).toEqual([STOCKS, STOCKS_2].sort() as never);
   });
 
   it('appending is a PARTIAL rebuild — earlier days survive', () => {
@@ -109,7 +109,7 @@ describe('adding a generation rebuilds the minimum', () => {
     // (gen0, 2026-06-26), which is after Hanji's 2026-06-05 anchor. Dropping
     // any listed generation would make this 'full' and re-scan the lifetime.
     expect(change.kind).toBe('partial');
-    expect(change.added.sort()).toEqual([GENERATIONS[0], newest].sort());
+    expect(change.added.sort()).toEqual([GENERATIONS[0], newest].sort() as never);
   });
 
   it('re-running with the same list is a no-op', () => {

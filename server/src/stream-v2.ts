@@ -1,7 +1,6 @@
-import { randomUUID } from 'node:crypto';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
-import { WebSocket } from 'ws';
+import { StreamSocket } from './stream-socket.js';
 import {
   parseTopics, topicKey, STREAM_V2_GZIP,
   type QuoteSnapshot, type StreamTopic, type StreamEnvelope, type StreamMessage, type TopicMessage,
@@ -13,7 +12,7 @@ const BACKLOG = 256_000;
 type Payload = string | Buffer;
 type Queued = { topic: string; subscription: symbol; payload: Payload | Promise<Payload>; bytes: number };
 type Peer = {
-  ws: WebSocket; topics: Map<string, symbol>;
+  ws: StreamSocket; topics: Map<string, symbol>;
   sending: boolean; queuedBytes: number; queue: Queued[];
 };
 type Group = {
@@ -35,7 +34,7 @@ export function streamQuotes(quotes: QuoteSnapshot): QuoteSnapshot {
 /** Public frames are encoded once per topic. Slow snapshots replace pending
  * snapshots; durable fill updates either arrive in order or force a resync. */
 export class SubscriptionGateway {
-  readonly epoch = randomUUID();
+  readonly epoch = crypto.randomUUID();
   readonly metrics = { connections: 0, topics: 0, encodes: 0, rawBytes: 0, encodedBytes: 0, sentBytes: 0, coalesced: 0, slowClients: 0 };
   private groups = new Map<string, Group>();
   private sequences = new Map<string, number>();
@@ -43,7 +42,7 @@ export class SubscriptionGateway {
 
   constructor(private readonly source: DataSource) {}
 
-  accept(ws: WebSocket): void {
+  accept(ws: StreamSocket): void {
     const peer: Peer = { ws, topics: new Map(), sending: false, queuedBytes: 0, queue: [] };
     this.peers.add(peer);
     this.metrics.connections = this.peers.size;
@@ -231,7 +230,7 @@ export class SubscriptionGateway {
 
   private send(peer: Peer, topic: string, payload: Payload | Promise<Payload>, bytes = payload instanceof Promise ? 0 : Buffer.byteLength(payload)): void {
     const subscription = peer.topics.get(topic);
-    if (!subscription || peer.ws.readyState !== WebSocket.OPEN) return;
+    if (!subscription || peer.ws.readyState !== StreamSocket.OPEN) return;
     if (peer.ws.bufferedAmount + peer.queuedBytes + bytes > BACKLOG) {
       this.metrics.slowClients++;
       peer.ws.terminate();
@@ -250,13 +249,13 @@ export class SubscriptionGateway {
 
   private async drain(peer: Peer): Promise<void> {
     try {
-      while (peer.queue.length && peer.ws.readyState === WebSocket.OPEN) {
+      while (peer.queue.length && peer.ws.readyState === StreamSocket.OPEN) {
         const next = peer.queue[0];
         const payload = await next.payload;
         if (peer.queue[0] !== next) continue;
         peer.queue.shift();
         peer.queuedBytes -= next.bytes;
-        if (peer.ws.readyState !== WebSocket.OPEN) break;
+        if (peer.ws.readyState !== StreamSocket.OPEN) break;
         if (peer.ws.bufferedAmount + Buffer.byteLength(payload) > BACKLOG) {
           this.metrics.slowClients++;
           peer.ws.terminate();

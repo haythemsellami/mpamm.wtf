@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import type { QuoteRow } from '@shared';
 import { createHanjiAdapter } from '../hanji.js';
 

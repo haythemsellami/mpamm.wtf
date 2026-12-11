@@ -29,7 +29,7 @@ Each adapter receives one quote call per evaluated block for all configured size
 
 ## Shared execution history measurements
 
-The [September 21 retention replay](benchmarks/execution-history-runtime.json) uses the recorded 213-row matrix for one synthetic hour at 300ms cadence on Node 24.11.1. At 6, 12 and 60 minutes it retains exactly 200 full chart frames and 1,200 compact spread frames. The numeric spread payload stays at 3,052,800 bytes; this excludes JavaScript object overhead and is not process RSS. Recording a frame measured 0.033ms p95; an uncached selection summary measured 1.44ms p95, and repeated reads within the shared cache bucket measured 0.015ms p95. Timings exclude quote generation and RPC. Reproduce with `node --import tsx scripts/benchmark-execution-history.ts` from `server/`.
+The [September 21 retention replay](benchmarks/execution-history-runtime.json) uses the recorded 213-row matrix for one synthetic hour at 300ms cadence on Node 24.11.1 (recorded before the Bun migration). At 6, 12 and 60 minutes it retains exactly 200 full chart frames and 1,200 compact spread frames. The numeric spread payload stays at 3,052,800 bytes; this excludes JavaScript object overhead and is not process RSS. Recording a frame measured 0.033ms p95; an uncached selection summary measured 1.44ms p95, and repeated reads within the shared cache bucket measured 0.015ms p95. Timings exclude quote generation and RPC. Reproduce with `bun scripts/benchmark-execution-history.ts` from `server/`.
 
 The [live retention check](benchmarks/execution-history-live.json) ran for 310 seconds with zero WebSocket subscribers, Metric and CEX references, and backfills/depth/gas disabled. Independently recorded observations reproduced both BTC/USDC $1k and ETH/USDC $10k five-minute summaries to within 2.7e-15 bps. Each final window contained 276 observed frames, including 171 executable Metric samples; chart history retained only the latest 38 frames spanning 58.9 seconds. This Node 26.9.0 local integration run used HTTP heads and ended with 19.2% coverage over the last minute: it validates continuous collection and aggregate correctness, not complete block coverage or production capacity. Unit and browser checks run on the production Node 24 major version.
 
@@ -115,21 +115,21 @@ The live end-to-end sample used one Metric BTC/USDC $1k subscriber with gzip and
 Run benchmarks individually, without concurrent load generators. They write JSON to the specified path. The delivery fixture is public quote data; runtime uses a disposable database. Live commands use read-only RPC calls and a disposable local store.
 
 ```sh
-npm ci
-npm run typecheck
-npm -w server run test
-npm -w web run test
-npm run build
-npx playwright install chromium
-npm -w web run test:e2e
-npm -w server run benchmark:delivery -- /tmp/delivery.json
-npm -w server run benchmark:runtime -- /tmp/runtime.json
-BENCHMARK_FILLS=1000000 npm -w server run benchmark:runtime -- /tmp/runtime-million.json
-npm -w server run benchmark:markouts -- /tmp/markouts.json
-npm -w server run benchmark:heads -- /tmp/heads.json
+bun install
+bun run typecheck
+bun run --filter server test
+bun run --filter web test
+bun run build
+bunx playwright install chromium
+bun run --filter web test:e2e
+bun run --filter server benchmark:delivery -- /tmp/delivery.json
+bun run --filter server benchmark:runtime -- /tmp/runtime.json
+BENCHMARK_FILLS=1000000 bun run --filter server benchmark:runtime -- /tmp/runtime-million.json
+bun run --filter server benchmark:markouts -- /tmp/markouts.json
+bun run --filter server benchmark:heads -- /tmp/heads.json
 ```
 
-For the live stream test, run a local backend with `DATA_SOURCE=live VENUES=metric BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off DB_PATH=/tmp/mpamm-live-check.db API_PORT=8894 npm -w server run start`, then `npm -w server run benchmark:live -- ws://127.0.0.1:8894/stream /tmp/live-stream.json`. Configure the RPC/CEX environment normally; the report contains no provider URLs or credentials. Keep the configured node close to the deployment region.
+For the live stream test, run a local backend with `DATA_SOURCE=live VENUES=metric BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off DB_PATH=/tmp/mpamm-live-check.db API_PORT=8894 bun run --filter server start`, then `bun run --filter server benchmark:live -- ws://127.0.0.1:8894/stream /tmp/live-stream.json`. Configure the RPC/CEX environment normally; the report contains no provider URLs or credentials. Keep the configured node close to the deployment region.
 
 ## Protocol and rollout
 
@@ -145,7 +145,7 @@ WebSocket negotiation explicitly prefers `mpamm.v2.gzip` when offered, otherwise
 
 Unchanged analytics data reuses its existing immutable artifact and original `generatedAt`, even after the aggregation TTL expires. A regression checks 100 timestamp-only refreshes plus simultaneous requests reuse the same artifact; a corrected fill produces a new revision. The URL remains a hash of the exact bytes, so neither a refresh nor a restart changes a published response in place.
 
-The backend and frontend ship together. The standalone [edge worker](../infra/analytics-cache-worker.ts) and [route configuration](../infra/wrangler.analytics.toml) are prepared for review, **not deployed by this PR**. After the backend deployment, deploy with `npx wrangler deploy --config infra/wrangler.analytics.toml` from an account authorized for the zone. It caches only immutable public aggregate successes; manifests, errors, personalized requests and live endpoints pass through. The [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) is local to an edge location and can evict objects. A first request/miss still reaches the origin; validate cache hits and origin bytes before claiming bill reductions. The application works without this optional deployment.
+The backend and frontend ship together. The standalone [edge worker](../infra/analytics-cache-worker.ts) and [route configuration](../infra/wrangler.analytics.toml) are prepared for review, **not deployed by this PR**. After the backend deployment, deploy with `bunx wrangler deploy --config infra/wrangler.analytics.toml` from an account authorized for the zone. It caches only immutable public aggregate successes; manifests, errors, personalized requests and live endpoints pass through. The [Cloudflare Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) is local to an edge location and can evict objects. A first request/miss still reaches the origin; validate cache hits and origin bytes before claiming bill reductions. The application works without this optional deployment.
 
 Operator controls:
 

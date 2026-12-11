@@ -1,14 +1,11 @@
-import express from 'express';
-import compression from 'compression';
-import { constants as zlib } from 'node:zlib';
 import { AnalyticsPublications } from './analytics-publications.js';
 import { SubscriptionGateway, streamQuotes } from './stream-v2.js';
 import { STREAM_V2_GZIP, STREAM_V2_JSON, SIZES_USD } from '@shared';
-import cors from 'cors';
-import { createServer, type Server } from 'node:http';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { WebSocketServer, WebSocket } from 'ws';
+import type { Server } from 'bun';
+import { StreamSocket, type SocketData } from './stream-socket.js';
+import { reply, corsHeaders, notFound, negotiate } from './http-util.js';
+import { serveStatic, serveIndex } from './static-files.js';
 import { MARKETS, STREAM_PATH, LEADERBOARD_WINDOW_DAYS, type MarketsResponse, type MarketState, type StreamMessage, type StreamState } from '@shared';
 import type { DataSource } from './datasource/index.js';
 import { config } from './config.js';
@@ -49,11 +46,9 @@ const DEPTH_HEARTBEAT_MS = 15_000;
  * single-digit ms of CPU per second even with tens of clients.
  */
 export const PERMESSAGE_DEFLATE = {
-  zlibDeflateOptions: { level: 6 },
-  serverNoContextTakeover: true,
-  clientNoContextTakeover: true,
-  concurrencyLimit: 10,
-  threshold: 1024,
+  compress: 'shared', // one compressor, reset per message: no per-connection window
+  decompress: 'shared',
+  threshold: 1024, // applied per send in StreamSocket (Bun compresses only when asked)
 } as const;
 
 /** The hello frame: everything the client needs to render, minus the
@@ -84,7 +79,7 @@ export function newestFillTs(fills: readonly { ts: number }[]): number | undefin
  *  policy is unit-tested — a wrong 'cut' here would disconnect real users, and
  *  a missing one leaks the heap (see the OOM note on the broadcast loop). */
 export function streamAction(readyState: number, bufferedAmount: number): 'send' | 'drop' | 'cut' {
-  if (readyState !== WebSocket.OPEN) return 'drop';           // closing/closed — forget it
+  if (readyState !== StreamSocket.OPEN) return 'drop';           // closing/closed — forget it
   return bufferedAmount > MAX_BACKLOG_BYTES ? 'cut' : 'send'; // hopeless vs healthy
 }
 
@@ -117,35 +112,33 @@ export function trySseWrite(response: SseWriter, chunk: string): boolean {
  * stream. The frontend renders purely off these and never touches the chain,
  * subgraph, or CEX feeds directly.
  */
-export function startServer(source: DataSource): Server {
-  const app = express();
+export interface RunningServer {
+  readonly port: number;
+  /** Closes the listener; `force` also drops open SSE/WS connections. */
+  stop(force?: boolean): Promise<void>;
+}
+
+type Handler = (req: Request, url: URL) => Response | Promise<Response>;
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}): [number, string, Headers] =>
+  [status, JSON.stringify(body), new Headers({ 'Content-Type': 'application/json; charset=utf-8', ...headers })];
+const warming = () => json({ error: 'history warming' }, 503, { 'Retry-After': '1' });
+
+export function startServer(source: DataSource): RunningServer {
   const gateway = new SubscriptionGateway(source);
   const publications = new AnalyticsPublications();
-  app.use(cors());
+  const production = process.env.NODE_ENV === 'production';
+  const serveWeb = Boolean(config.webDist && existsSync(config.webDist));
 
-  // REST + static compression happens HERE: Railway's edge forwards responses
-  // byte-for-byte, and the big routes are large JSON rebuilt per request
-  // (/api/fills ~0.5MB, /api/markets ~0.3MB). Brotli at quality 4, not the
-  // zlib default of 11 — 11 spends far more CPU per request than the extra
-  // bytes it saves. Never the depth SSE stream: a compressor buffers, which
-  // would hold its frames back. The analytics artifact sets its own
-  // Content-Encoding, which the middleware leaves alone.
-  app.use(compression({
-    brotli: { params: { [zlib.BROTLI_PARAM_QUALITY]: 4 } },
-    filter: (req, res) => !String(res.getHeader('Content-Type') ?? '').startsWith('text/event-stream') && compression.filter(req, res),
-  }));
-
-  // HSTS (production only): once a browser has seen this over HTTPS, it forces
-  // HTTPS for a year — including subdomains (www.*) — so there's no plain-http
-  // hop to cache as "not secure". Guarded by NODE_ENV so it never pins localhost
-  // in dev; TLS is terminated at Railway's edge, which only serves us over HTTPS.
-  // No `preload` directive — that's a separate, hard-to-reverse hstspreload.org opt-in.
-  if (process.env.NODE_ENV === 'production') {
-    app.use((_req, res, next) => {
-      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-      next();
-    });
-  }
+  // REST + static compression happens in `reply` (http-util.ts): Railway's edge
+  // forwards responses byte-for-byte, and the big routes are large JSON rebuilt
+  // per request (/api/fills ~0.5MB, /api/markets ~0.3MB). Brotli at quality 4,
+  // not the library default of 11 — 11 spends far more CPU per request than the
+  // extra bytes it saves. Never the depth SSE stream: a compressor buffers,
+  // which would hold its frames back. The analytics artifact sets its own
+  // Content-Encoding, which `reply` leaves alone.
+  type Result = [status: number, body: string | Uint8Array | null, headers: Headers];
+  type Route = (req: Request, url: URL) => Result | Promise<Result>;
 
   // `ok` is liveness and nothing else: this is the deploy healthcheck
   // (.railway/railway.ts), and failing it on a held tail would block the very
@@ -159,236 +152,322 @@ export function startServer(source: DataSource): Server {
   // head source) and `quoteFrame`, the latest frame's own record (its block,
   // lifecycle timestamps, per-adapter timings, venues that emitted no row).
   // Instantaneous by design; the history is the `quote.*` notes in the log.
-  app.get('/api/health', (_req, res) => {
+  const health: Route = () => {
     const state = source.getState();
     const tail = source.tailStatus?.();
     const quotes = source.getQuotes();
-    res.json({
+    return json({
       ok: true, source: source.mode, block: state.block,
       ...(tail ? { tail: { ...tail, lastFillTs: newestFillTs(source.getFills()) } } : {}),
       realtime: state.realtime,
       ...(quotes.frame ? { quoteFrame: { block: quotes.block, ...quotes.frame } } : {}),
       stream: { protocol: 'v2', ...gateway.metrics },
     });
-  });
+  };
 
-  app.get('/api/bootstrap', (req, res) => {
-    if (source.isReady?.() === false) return res.setHeader('Retry-After', '1').status(503).json({ error: 'history warming' });
+  const bootstrap: Route = (_req, url) => {
+    if (source.isReady?.() === false) return warming();
     const { notes: _, ...state } = source.getState();
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ state, quotes: { block: state.block, monUsd: state.monUsd, ts: Date.now(), rows: [] }, fills: [], volume: req.query.volume === '1' ? source.getVolume() : [] });
-  });
+    return json({ state, quotes: { block: state.block, monUsd: state.monUsd, ts: Date.now(), rows: [] }, fills: [], volume: url.searchParams.get('volume') === '1' ? source.getVolume() : [] },
+      200, { 'Cache-Control': 'no-store' });
+  };
 
-  app.get('/api/markets', async (_req, res) => {
+  const markets: Route = async () => {
     let quotes;
     try { quotes = await (source.fullQuoteSnapshot?.() ?? source.getQuotes()); }
-    catch { return res.status(503).json({ error: 'quote snapshot unavailable' }); }
+    catch { return json({ error: 'quote snapshot unavailable' }, 503); }
     const body: MarketsResponse = {
       state: source.getState(),
       quotes,
       fills: source.getFills(),
       volume: source.getVolume(),
     };
-    res.json(body);
-  });
+    return json(body);
+  };
 
-  // the venue registry (adapters + CEX reference) — id/name/color/kind/role.
-  // The frontend also gets this inside /api/markets state.venues; this is a
-  // standalone endpoint for external consumers.
-  app.get('/api/venues', (_req, res) => res.json(venueMeta()));
-
-  app.get('/api/quotes', async (_req, res) => {
-    try { res.json(await (source.fullQuoteSnapshot?.() ?? source.getQuotes())); }
-    catch { res.status(503).json({ error: 'quote snapshot unavailable' }); }
-  });
+  const quotes: Route = async () => {
+    try { return json(await (source.fullQuoteSnapshot?.() ?? source.getQuotes())); }
+    catch { return json({ error: 'quote snapshot unavailable' }, 503); }
+  };
   // the last ~60s of real quote ticks for one (market, size) — seeds the
   // Execution chart on load / pair-switch so it never fabricates flat history.
-  app.get('/api/quotes/history', (req, res) => {
-    const market = typeof req.query.market === 'string' ? req.query.market : '';
-    const size = positiveNumberParam(req.query.size);
-    if (!market || size === undefined) return res.status(400).json({ error: 'market and size query params required' });
-    res.json(source.quoteHistory(market, size));
-  });
-  app.get('/api/quotes/stats', (req, res) => {
-    const market = depthMarketParam(req.query.market);
-    const size = positiveNumberParam(req.query.size);
+  const quotesHistory: Route = (_req, url) => {
+    const market = param(url, 'market') ?? '';
+    const size = positiveNumberParam(param(url, 'size'));
+    if (!market || size === undefined) return json({ error: 'market and size query params required' }, 400);
+    return json(source.quoteHistory(market, size));
+  };
+  const quotesStats: Route = (_req, url) => {
+    const market = depthMarketParam(param(url, 'market'));
+    const size = positiveNumberParam(param(url, 'size'));
     if (!market || size === undefined || !(SIZES_USD as readonly number[]).includes(size)) {
-      return res.status(400).json({ error: 'registered market and size required' });
+      return json({ error: 'registered market and size required' }, 400);
     }
-    res.setHeader('Cache-Control', 'no-store');
-    res.json(source.quoteStats(market, size));
-  });
+    return json(source.quoteStats(market, size), 200, { 'Cache-Control': 'no-store' });
+  };
   // Depth computation is owned by an isolated worker. REST is a cache read only;
   // it can never open RPC work on this event loop.
-  app.get('/api/depth', (req, res) => {
-    const market = depthMarketParam(req.query.market);
-    if (!market) return res.status(400).json({ error: 'market must be registered' });
+  const depth: Route = (_req, url) => {
+    const market = depthMarketParam(param(url, 'market'));
+    if (!market) return json({ error: 'market must be registered' }, 400);
     const publication = source.getDepth(market);
-    if (!publication) return res.status(503).json({ error: 'depth warming' });
-    res.setHeader('Cache-Control', 'no-store');
-    res.type('application/json').send(publication.json);
-  });
+    if (!publication) return json({ error: 'depth warming' }, 503);
+    return [200, publication.json, new Headers({ 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8' })];
+  };
+
+  const fills: Route = (_req, url) => {
+    if (source.isReady?.() === false) return warming();
+    // ?days=N → last N days (from the persisted store); ?limit caps the count.
+    const days = positiveNumberParam(param(url, 'days'));
+    const sinceMs = days === undefined ? undefined : Date.now() - days * 86_400_000;
+    const requestedLimit = positiveNumberParam(param(url, 'limit'));
+    const limit = Math.min(Math.floor(requestedLimit ?? 1000), 50_000);
+    return json(source.queryFills({ sinceMs, limit }));
+  };
+  // aggregated leaderboard/markout stats over the FULL window (?days=1|7|30) —
+  // computed server-side next to the rows; shipping raw fills silently truncated
+  // the wide windows at the fetch cap. TAKER-signed; clients derive MAKER.
+  const leaderboardPublication: Route = async (_req, url) => {
+    const days = positiveNumberParam(param(url, 'days')) ?? 1;
+    if (!(LEADERBOARD_WINDOW_DAYS as readonly number[]).includes(days)) return json({ error: 'invalid window' }, 400);
+    if (source.isReady?.() === false) return warming();
+    try {
+      const artifact = await publications.publish(await source.leaderboard(days));
+      return json({ url: `/api/analytics/${artifact.revision}.json`, generatedAt: artifact.generatedAt }, 200,
+        { 'Cache-Control': 'public, max-age=0, s-maxage=5, must-revalidate' });
+    } catch { return json({ error: 'aggregation unavailable' }, 503); }
+  };
+  const analytics = (revision: string, req: Request): Result => {
+    const artifact = /^[a-f0-9]{64}$/.test(revision) ? publications.get(revision) : undefined;
+    if (!artifact) { const [s, b, h] = json({ error: 'revision expired; refresh publication' }, 404, { 'Cache-Control': 'no-store' }); return [s, b, h]; }
+    const tag = `W/"${revision}"`;
+    const headers = new Headers({ 'Cache-Control': 'public, max-age=31536000, immutable', ETag: tag, Vary: 'Accept-Encoding' });
+    if (req.headers.get('if-none-match') === tag) return [304, null, headers];
+    headers.set('Content-Type', 'application/json; charset=utf-8');
+    if (negotiate(req.headers.get('accept-encoding'), ['gzip'])) {
+      headers.set('Content-Encoding', 'gzip');
+      return [200, artifact.gzip, headers];
+    }
+    return [200, artifact.json, headers];
+  };
+
+  const leaderboard: Route = async (_req, url) => {
+    const days = positiveNumberParam(param(url, 'days')) ?? 1;
+    if (!(LEADERBOARD_WINDOW_DAYS as readonly number[]).includes(days)) {
+      return json({ error: `days must be one of ${LEADERBOARD_WINDOW_DAYS.join(', ')}` }, 400);
+    }
+    if (source.isReady?.() === false) return warming();
+    try { return json(await source.leaderboard(days)); }
+    catch { return json({ error: 'aggregation failed' }, 500); }
+  };
+  // markout curves (−5s → +15s) aggregated per venue/flow/route/category over
+  // the window — small cells the client sums under any filter. TAKER-signed.
+  const markoutCurves: Route = async (_req, url) => {
+    const days = positiveNumberParam(param(url, 'days')) ?? 1;
+    if (!(LEADERBOARD_WINDOW_DAYS as readonly number[]).includes(days)) {
+      return json({ error: `days must be one of ${LEADERBOARD_WINDOW_DAYS.join(', ')}` }, 400);
+    }
+    if (source.isReady?.() === false) return warming();
+    try {
+      return json(await source.markoutCurves(days), 200, { 'Cache-Control': 'public, max-age=0, s-maxage=30, must-revalidate' });
+    } catch { return json({ error: 'aggregation failed' }, 500); }
+  };
+  // QUOTE_UPDATE_BURN: per-venue quote-update gas per UTC day (MON + tx
+  // counts), plus which venues are sampled estimates (UI shows ≈).
+  const gas: Route = () => json(source.gasSeries());
+
+  const volume: Route = (_req, url) => {
+    // honor ?from=&to= (YYYY-MM-DD, lexicographic). Both scope columns
+    // (cloberVenue / cloberVault) are carried per row and the client selects, so
+    // ?scope is accepted but informational (audit I7).
+    const from = param(url, 'from');
+    const to = param(url, 'to');
+    let days = source.getVolume();
+    if (from) days = days.filter((d) => d.utcDay >= from);
+    if (to) days = days.filter((d) => d.utcDay <= to);
+    return json(days);
+  };
+
+  // venue registry (adapters + CEX reference) — id/name/color/kind/role.
+  // The frontend also gets this inside /api/markets state.venues; this is a
+  // standalone endpoint for external consumers.
+  const venues: Route = () => json(venueMeta());
+
+  // Exact paths, matched case-insensitively and ignoring one trailing slash
+  // (express's defaults, which the dashboard and external callers may rely on).
+  const routes = new Map<string, Route>([
+    ['/api/health', health], ['/api/bootstrap', bootstrap], ['/api/markets', markets], ['/api/venues', venues],
+    ['/api/quotes', quotes], ['/api/quotes/history', quotesHistory], ['/api/quotes/stats', quotesStats],
+    ['/api/depth', depth], ['/api/fills', fills], ['/api/leaderboard/publication', leaderboardPublication],
+    ['/api/leaderboard', leaderboard], ['/api/markout-curves', markoutCurves], ['/api/gas', gas], ['/api/volume', volume],
+  ]);
 
   // One-way demand + updates are a natural SSE stream: the first viewer starts
   // the market in the worker, every other viewer shares it, and only completed
   // snapshots cross into this process. Pre-serialized payloads keep fanout cheap.
-  app.get('/api/depth/stream', (req, res) => {
-    const market = depthMarketParam(req.query.market);
-    if (!market) return res.status(400).json({ error: 'market must be registered' });
-    res.status(200);
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders();
-
+  function depthStream(req: Request, url: URL, server: Server<SocketData>): Response {
+    const market = depthMarketParam(param(url, 'market'))!;
+    server.timeout(req, 0); // a quiet SSE connection must outlive Bun's idle timeout
+    const encoder = new TextEncoder();
     let closed = false;
     let unwatch = () => {};
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
     const cleanup = () => {
       if (closed) return;
       closed = true;
       if (heartbeat) clearInterval(heartbeat);
       unwatch();
+      try { controller.close(); } catch { /* already closed */ }
+    };
+    // Bytes queued for a peer that is not draining, as `trySseWrite` bounds them.
+    const writer = {
+      get destroyed() { return closed; },
+      get writableLength() { return Math.max(0, -(controller.desiredSize ?? 0)); },
+      write: (chunk: string) => { controller.enqueue(encoder.encode(chunk)); },
+      destroy: cleanup,
     };
     const write = (chunk: string) => {
-      if (!closed && !trySseWrite(res, chunk)) cleanup();
+      if (!closed && !trySseWrite(writer, chunk)) cleanup();
     };
-    res.once('close', cleanup);
-    res.once('error', cleanup);
-    write('retry: 1000\n\n');
-    if (closed) return;
-    heartbeat = setInterval(() => {
-      write(': keepalive\n\n');
-    }, DEPTH_HEARTBEAT_MS);
-    heartbeat.unref();
-    unwatch = source.watchDepth(market, (publication) => write(`data: ${publication.json}\n\n`));
-    if (closed) unwatch();
-  });
-  app.get('/api/fills', (req, res) => {
-    if (source.isReady?.() === false) return res.setHeader('Retry-After', '1').status(503).json({ error: 'history warming' });
-    // ?days=N → last N days (from the persisted store); ?limit caps the count.
-    const days = positiveNumberParam(req.query.days);
-    const sinceMs = days === undefined ? undefined : Date.now() - days * 86_400_000;
-    const requestedLimit = positiveNumberParam(req.query.limit);
-    const limit = Math.min(Math.floor(requestedLimit ?? 1000), 50_000);
-    res.json(source.queryFills({ sinceMs, limit }));
-  });
-  // aggregated leaderboard/markout stats over the FULL window (?days=1|7|30) —
-  // computed server-side next to the rows; shipping raw fills silently truncated
-  // the wide windows at the fetch cap. TAKER-signed; clients derive MAKER.
-  app.get('/api/leaderboard/publication', async (req, res) => {
-    const days = positiveNumberParam(req.query.days) ?? 1;
-    if (!(LEADERBOARD_WINDOW_DAYS as readonly number[]).includes(days)) return res.status(400).json({ error: 'invalid window' });
-    if (source.isReady?.() === false) return res.setHeader('Retry-After', '1').status(503).json({ error: 'history warming' });
-    try {
-      const artifact = await publications.publish(await source.leaderboard(days));
-      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=5, must-revalidate');
-      res.json({ url: `/api/analytics/${artifact.revision}.json`, generatedAt: artifact.generatedAt });
-    } catch { res.status(503).json({ error: 'aggregation unavailable' }); }
-  });
-  app.get('/api/analytics/:revision.json', (req, res) => {
-    const revision = req.params.revision;
-    const artifact = /^[a-f0-9]{64}$/.test(revision) ? publications.get(revision) : undefined;
-    if (!artifact) { res.setHeader('Cache-Control', 'no-store'); return res.status(404).json({ error: 'revision expired; refresh publication' }); }
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    res.setHeader('ETag', `W/"${revision}"`);
-    res.setHeader('Vary', 'Accept-Encoding');
-    if (req.headers['if-none-match'] === `W/"${revision}"`) return res.status(304).end();
-    res.type('application/json');
-    if (req.acceptsEncodings('gzip')) {
-      res.setHeader('Content-Encoding', 'gzip');
-      return res.send(artifact.gzip);
-    }
-    res.send(artifact.json);
-  });
-
-  app.get('/api/leaderboard', async (req, res) => {
-    const days = positiveNumberParam(req.query.days) ?? 1;
-    if (!(LEADERBOARD_WINDOW_DAYS as readonly number[]).includes(days)) {
-      return res.status(400).json({ error: `days must be one of ${LEADERBOARD_WINDOW_DAYS.join(', ')}` });
-    }
-    if (source.isReady?.() === false) return res.setHeader('Retry-After', '1').status(503).json({ error: 'history warming' });
-    try { res.json(await source.leaderboard(days)); }
-    catch { res.status(500).json({ error: 'aggregation failed' }); }
-  });
-  // markout curves (−5s → +15s) aggregated per venue/flow/route/category over
-  // the window — small cells the client sums under any filter. TAKER-signed.
-  app.get('/api/markout-curves', async (req, res) => {
-    const days = positiveNumberParam(req.query.days) ?? 1;
-    if (!(LEADERBOARD_WINDOW_DAYS as readonly number[]).includes(days)) {
-      return res.status(400).json({ error: `days must be one of ${LEADERBOARD_WINDOW_DAYS.join(', ')}` });
-    }
-    if (source.isReady?.() === false) return res.setHeader('Retry-After', '1').status(503).json({ error: 'history warming' });
-    try {
-      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=30, must-revalidate');
-      res.json(await source.markoutCurves(days));
-    } catch { res.status(500).json({ error: 'aggregation failed' }); }
-  });
-  // QUOTE_UPDATE_BURN: per-venue quote-update gas per UTC day (MON + tx
-  // counts), plus which venues are sampled estimates (UI shows ≈).
-  app.get('/api/gas', (_req, res) => res.json(source.gasSeries()));
-
-  app.get('/api/volume', (req, res) => {
-    // honor ?from=&to= (YYYY-MM-DD, lexicographic). Both scope columns
-    // (cloberVenue / cloberVault) are carried per row and the client selects, so
-    // ?scope is accepted but informational (audit I7).
-    const from = typeof req.query.from === 'string' ? req.query.from : undefined;
-    const to = typeof req.query.to === 'string' ? req.query.to : undefined;
-    let days = source.getVolume();
-    if (from) days = days.filter((d) => d.utcDay >= from);
-    if (to) days = days.filter((d) => d.utcDay <= to);
-    res.json(days);
-  });
-
-  // Production single-service: serve the built frontend same-origin (so the
-  // relative /api + /stream URLs just work). Skipped in dev (Vite serves it).
-  if (config.webDist && existsSync(config.webDist)) {
-    app.use(express.static(config.webDist));
-    app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api') || req.path === STREAM_PATH) return next();
-      res.sendFile(join(config.webDist, 'index.html'));
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        write('retry: 1000\n\n');
+        if (closed) return;
+        heartbeat = setInterval(() => { write(': keepalive\n\n'); }, DEPTH_HEARTBEAT_MS);
+        heartbeat.unref();
+        unwatch = source.watchDepth(market, (publication) => write(`data: ${publication.json}\n\n`));
+        if (closed) unwatch();
+      },
+      cancel: cleanup,
+    }, { highWaterMark: 0, size: (chunk?: Uint8Array) => chunk?.byteLength ?? 0 });
+    const headers = new Headers({
+      'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
     });
-    console.log(`[mpamm] serving frontend from ${config.webDist}`);
+    decorate(req, headers);
+    return new Response(body, { status: 200, headers });
   }
 
-  const httpServer = createServer(app);
-  const wss = new WebSocketServer({
-    server: httpServer, path: STREAM_PATH, maxPayload: 16_384, perMessageDeflate: PERMESSAGE_DEFLATE,
-    // Prefer a supported v2 encoding even when it is not offered first.
-    // Clients offering no subprotocol retain the legacy stream.
-    handleProtocols: (protocols) => protocols.has(STREAM_V2_GZIP) ? STREAM_V2_GZIP : protocols.has(STREAM_V2_JSON) ? STREAM_V2_JSON : false,
-  });
+  /** CORS + HSTS on every response. HSTS (production only): once a browser has
+   *  seen this over HTTPS, it forces HTTPS for a year — including subdomains
+   *  (www.*) — so there's no plain-http hop to cache as "not secure". Guarded
+   *  by NODE_ENV so it never pins localhost in dev; TLS is terminated at
+   *  Railway's edge, which only serves us over HTTPS. No `preload` directive —
+   *  that's a separate, hard-to-reverse hstspreload.org opt-in. */
+  function decorate(req: Request, headers: Headers): void {
+    corsHeaders(req, headers);
+    if (production && req.method !== 'OPTIONS') headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
 
-  const clients = new Set<WebSocket>();
-  const legacyReady = new Set<WebSocket>();
-  // Clients that owe us a pong from the last heartbeat round.
-  const awaitingPong = new Set<WebSocket>();
-  wss.on('connection', (ws) => {
-    clients.add(ws);
-    const v2 = ws.protocol === STREAM_V2_GZIP || ws.protocol === STREAM_V2_JSON;
-    if (v2) gateway.accept(ws);
-    else {
-      // A legacy consumer requires every adapter to have completed. Wait for
-      // the shared collector instead of handing it a partial deadline frame.
-      safeSend(ws, { ch: 'state', data: helloFrame(source.getState()) });
-      if (source.fullQuoteSnapshot) {
-        void source.fullQuoteSnapshot(true).then((quotes) => {
-          if (!clients.has(ws) || ws.readyState !== WebSocket.OPEN) return;
-          safeSend(ws, { ch: 'quotes', data: streamQuotes(quotes) });
-          legacyReady.add(ws);
-        }).catch(() => cut(ws));
-      } else {
-        safeSend(ws, { ch: 'quotes', data: streamQuotes(source.getQuotes()) });
-        legacyReady.add(ws);
+  async function finish(req: Request, [status, body, headers]: Result, etag = true): Promise<Response> {
+    decorate(req, headers);
+    return reply(req, status, body, headers, etag);
+  }
+
+  async function handle(req: Request, server: Server<SocketData>): Promise<Response> {
+    const url = new URL(req.url);
+    if (url.pathname === STREAM_PATH && req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+      // Prefer a supported v2 encoding even when it is not offered first.
+      // Clients offering no subprotocol retain the legacy stream.
+      const offered = new Set((req.headers.get('sec-websocket-protocol') ?? '').split(',').map((p) => p.trim()).filter(Boolean));
+      const protocol = offered.has(STREAM_V2_GZIP) ? STREAM_V2_GZIP : offered.has(STREAM_V2_JSON) ? STREAM_V2_JSON : '';
+      // Bun would echo an unsupported offer back and serve it the legacy stream;
+      // `ws` completed the handshake without a protocol, which every client
+      // then refuses. Refusing here has the same effect.
+      if (offered.size && !protocol) return new Response('Unsupported subprotocol', { status: 400 });
+      if (server.upgrade(req, { data: { protocol }, headers: protocol ? { 'Sec-WebSocket-Protocol': protocol } : undefined })) return undefined as unknown as Response;
+      return new Response('Bad Request', { status: 400 });
+    }
+    if (req.method === 'OPTIONS') { // cors(): preflight answered for every path
+      const headers = new Headers();
+      decorate(req, headers);
+      return new Response(null, { status: 204, headers });
+    }
+    const get = req.method === 'GET' || req.method === 'HEAD';
+    const key = (url.pathname.length > 1 ? url.pathname.replace(/\/$/, '') : url.pathname).toLowerCase();
+    if (get) {
+      if (key === '/api/depth/stream') {
+        return depthMarketParam(param(url, 'market')) ? depthStream(req, url, server)
+          : finish(req, json({ error: 'market must be registered' }, 400));
+      }
+      const route = routes.get(key);
+      if (route) return finish(req, await route(req, url));
+      const analyticsRevision = /^\/api\/analytics\/([^/]+)\.json$/i.exec(url.pathname.replace(/\/$/, ''))?.[1];
+      if (analyticsRevision !== undefined) {
+        let revision = analyticsRevision;
+        try { revision = decodeURIComponent(revision); } catch { /* keep raw */ }
+        return finish(req, analytics(revision, req));
+      }
+      // Production single-service: serve the built frontend same-origin (so the
+      // relative /api + /stream URLs just work). Skipped in dev (Vite serves it).
+      if (serveWeb) {
+        let res = await serveStatic(req, config.webDist, url.pathname, url.search);
+        if (!res && !url.pathname.startsWith('/api') && url.pathname !== STREAM_PATH) res = await serveIndex(req, config.webDist);
+        if (res) { decorate(req, res.headers); return res; }
       }
     }
-    ws.on('pong', () => awaitingPong.delete(ws));
-    ws.on('close', () => drop(ws));
-    ws.on('error', () => drop(ws));
-  });
-  const drop = (ws: WebSocket) => { clients.delete(ws); legacyReady.delete(ws); awaitingPong.delete(ws); };
-  const cut = (ws: WebSocket) => { drop(ws); try { ws.terminate(); } catch { /* already gone */ } };
+    const [status, body, headers] = notFound(req, url.pathname);
+    return finish(req, [status, body, headers], false);
+  }
+
+  // Ping bookkeeping: clients that owe us a pong from the last heartbeat round.
+  const clients = new Set<StreamSocket>();
+  const legacyReady = new Set<StreamSocket>();
+  const awaitingPong = new Set<StreamSocket>();
+  const drop = (ws: StreamSocket) => { clients.delete(ws); legacyReady.delete(ws); awaitingPong.delete(ws); };
+  const cut = (ws: StreamSocket) => { drop(ws); try { ws.terminate(); } catch { /* already gone */ } };
+
+  let server: Server<SocketData>;
+  try {
+    server = Bun.serve<SocketData>({
+      port: config.port,
+      // Bun closes a connection idle for this long; the max keeps slow aggregations alive.
+      idleTimeout: 255,
+      fetch: (req, srv) => handle(req, srv as Server<SocketData>),
+      error: (err) => { console.error('[mpamm] request failed:', err.message); return new Response('Internal Server Error', { status: 500 }); },
+      websocket: {
+        maxPayloadLength: 16_384,
+        perMessageDeflate: { compress: PERMESSAGE_DEFLATE.compress, decompress: PERMESSAGE_DEFLATE.decompress },
+        idleTimeout: 0,
+        sendPings: false, // our heartbeat below owns liveness
+        open(raw) {
+          const ws = new StreamSocket(raw, raw.data.protocol ?? '');
+          raw.data.socket = ws;
+          clients.add(ws);
+          const v2 = ws.protocol === STREAM_V2_GZIP || ws.protocol === STREAM_V2_JSON;
+          if (v2) gateway.accept(ws);
+          else {
+            // A legacy consumer requires every adapter to have completed. Wait for
+            // the shared collector instead of handing it a partial deadline frame.
+            safeSend(ws, { ch: 'state', data: helloFrame(source.getState()) });
+            if (source.fullQuoteSnapshot) {
+              void source.fullQuoteSnapshot(true).then((quotes) => {
+                if (!clients.has(ws) || ws.readyState !== StreamSocket.OPEN) return;
+                safeSend(ws, { ch: 'quotes', data: streamQuotes(quotes) });
+                legacyReady.add(ws);
+              }).catch(() => cut(ws));
+            } else {
+              safeSend(ws, { ch: 'quotes', data: streamQuotes(source.getQuotes()) });
+              legacyReady.add(ws);
+            }
+          }
+        },
+        message(raw, message) { raw.data.socket?.emit('message', typeof message === 'string' ? Buffer.from(message) : message, typeof message !== 'string'); },
+        pong(raw) { const ws = raw.data.socket; if (ws) awaitingPong.delete(ws); },
+        close(raw) { const ws = raw.data.socket; if (ws) { drop(ws); ws.emit('close'); } },
+      },
+    });
+  } catch (err) {
+    // Fail cleanly on a listen error (e.g. another instance already on this port).
+    if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+      console.error(`[mpamm] API_PORT ${config.port} is already in use — another instance is running, or set API_PORT to a free port.`);
+    } else {
+      console.error('[mpamm] server error:', (err as Error).message);
+    }
+    process.exit(1);
+  }
 
   const onMessage = (m: StreamMessage) => {
     gateway.onMessage(m);
@@ -429,39 +508,32 @@ export function startServer(source: DataSource): Server {
   }, HEARTBEAT_MS);
   heartbeat.unref();
 
-  // Fail cleanly on a listen error (e.g. another instance already on this port)
-  // instead of crashing with an unhandled 'error' event.
-  const onFatal = (err: NodeJS.ErrnoException) => {
-    if (err.code === 'EADDRINUSE') {
-      console.error(`[mpamm] API_PORT ${config.port} is already in use — another instance is running, or set API_PORT to a free port.`);
-    } else {
-      console.error('[mpamm] server error:', err.message);
-    }
-    process.exit(1);
+  console.log(`[mpamm] ${source.mode} source · http://localhost:${server.port} · ws ${STREAM_PATH}`);
+  if (serveWeb) console.log(`[mpamm] serving frontend from ${config.webDist}`);
+
+  return {
+    port: server.port ?? config.port,
+    async stop(force = false) {
+      gateway.close(); clearInterval(heartbeat); source.off('message', onMessage);
+      await server.stop(force);
+    },
   };
-  httpServer.on('error', onFatal);
-  wss.on('error', onFatal);
-
-  httpServer.listen(config.port, () => {
-    console.log(`[mpamm] ${source.mode} source · http://localhost:${config.port} · ws ${STREAM_PATH}`);
-  });
-
-  httpServer.on('close', () => { gateway.close(); clearInterval(heartbeat); source.off('message', onMessage); });
-  return httpServer;
 }
 
-function safeSend(ws: WebSocket, m: StreamMessage): void {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+function safeSend(ws: StreamSocket, m: StreamMessage): void {
+  if (ws.readyState === StreamSocket.OPEN) ws.send(JSON.stringify(m));
 }
 
-function positiveNumberParam(v: unknown): number | undefined {
-  const raw = Array.isArray(v) ? v[0] : v;
+function param(url: URL, name: string): string | undefined {
+  return url.searchParams.get(name) ?? undefined;
+}
+
+function positiveNumberParam(raw: string | undefined): number | undefined {
   if (typeof raw !== 'string' || raw.trim() === '') return undefined;
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
-function depthMarketParam(v: unknown): string | undefined {
-  const raw = Array.isArray(v) ? v[0] : v;
+function depthMarketParam(raw: string | undefined): string | undefined {
   return typeof raw === 'string' && (MARKETS as readonly string[]).includes(raw) ? raw : undefined;
 }

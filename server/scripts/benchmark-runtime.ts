@@ -26,7 +26,7 @@ for (let start = 0; start < count; start += 1000) store.upsertFills(Array.from({
     blockNumber: i, txHash: '0x1', to: `router-${i % 18}`, pool: `pool-${i % 20}`, markoutsBps: [0, 1, 2, 3, 4].map((h) => ((i * 13 + h) % 101) - 50) };
 }));
 store.close();
-const child = (mode: string) => JSON.parse(execFileSync(process.execPath, ['--import', 'tsx', '--expose-gc', fileURLToPath(new URL('./benchmark-analytics.ts', import.meta.url)), path, mode], { encoding: 'utf8' }));
+const child = (mode: string) => JSON.parse(execFileSync(process.execPath, ['--expose-gc', fileURLToPath(new URL('./benchmark-analytics.ts', import.meta.url)), path, mode], { encoding: 'utf8' }));
 const direct = child('direct'), isolated = child('worker');
 if (direct.hash !== isolated.hash) throw new Error('aggregate mismatch');
 const { hash: _, ...directMetrics } = direct;

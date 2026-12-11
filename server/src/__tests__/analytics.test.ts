@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { computeLeaderboard, type LbFill } from '../analytics.js';
 
 const fill = (id: string, market: string): LbFill => ({

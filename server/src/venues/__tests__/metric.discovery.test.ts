@@ -3,7 +3,7 @@
 // benchmarkable pools, quoting only funded ones, counting every oracle the
 // providers read for burn — plus the generation split: v1 (live) discovers,
 // quotes and tails; v0 (retired) costs nothing live and stays decodable.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { TOKENS } from '@shared';
 import { createMetricAdapter } from '../metric.js';
 import { admitMetricPool, isMetricPoolLive, metricPoolLiveness } from '../metric-shared.js';

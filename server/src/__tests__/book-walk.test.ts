@@ -2,7 +2,7 @@
 // helper (walkLevels). Each case is hand-computed from the book. The feeds
 // differ in one deliberate way: when nothing fills, Bybit/Binance report the
 // mid and Kraken reports 0.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { BybitFeed, walkLevels } from '../bybit.js';
 import { BinanceFeed } from '../binance.js';
 

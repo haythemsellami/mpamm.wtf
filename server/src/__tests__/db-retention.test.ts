@@ -2,9 +2,9 @@
 // when the 1 GB disk filled: an every-5s mid curve (~half the file) plus a
 // single boot-time retention DELETE that needed WAL room the disk no longer
 // had. These lock down the pieces that keep the file bounded.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { unlinkSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { Database as DatabaseSync } from 'bun:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PRUNE_BATCH_ROWS, VACUUM_MIN_FREE_BYTES, VACUUM_SPACE_FACTOR, VolumeStore, retentionCutoffMs, vacuumPlan } from '../db.js';
@@ -28,7 +28,7 @@ const fill = (i: number, ts: number) => ({
   usd: 1, baseAmount: 1, execPx: 1, txHash: '0x1', to: 'x', pool: 'p', blockNumber: i, ts, markoutsBps: [null, null, null, null, null],
 });
 const tables = (path: string) => {
-  const db = new DatabaseSync(path, { readOnly: true });
+  const db = new DatabaseSync(path, { readonly: true });
   const names = (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>).map((r) => r.name);
   db.close();
   return names;
@@ -96,7 +96,7 @@ describe('busy checkpoint', () => {
     store.persistSnapshot([], {}, Array.from({ length: 5 * PRUNE_BATCH_ROWS }, (_, i) => fill(i, i + 1)));
     store.checkpointWal();
     // the leaderboard worker's shape: a read-only connection inside one transaction
-    const reader = new DatabaseSync(path, { readOnly: true });
+    const reader = new DatabaseSync(path, { readonly: true });
     reader.exec('BEGIN');
     reader.prepare('SELECT count(*) FROM fills').get();
     expect(store.pruneFillsBefore(1e12, 50)).toEqual({ removed: PRUNE_BATCH_ROWS, done: false, blocked: true });
@@ -116,7 +116,7 @@ describe('busy checkpoint on the final batch', () => {
     const store = new VolumeStore(path);
     store.persistSnapshot([], {}, Array.from({ length: 10 }, (_, i) => fill(i, i + 1)));
     store.checkpointWal();
-    const reader = new DatabaseSync(path, { readOnly: true });
+    const reader = new DatabaseSync(path, { readonly: true });
     reader.exec('BEGIN');
     reader.prepare('SELECT count(*) FROM fills').get();
     expect(store.pruneFillsBefore(1e12, 50)).toEqual({ removed: 10, done: false, blocked: true });
@@ -137,7 +137,7 @@ describe('disk-full back-off', () => {
     const real = store.pruneFills.bind(store);
     const sizes: number[] = [];
     // the disk only has room for small batches until the first two land
-    const spy = vi.spyOn(store, 'pruneFills').mockImplementation((before, limit = PRUNE_BATCH_ROWS) => {
+    const spy = spyOn(store, 'pruneFills').mockImplementation((before, limit = PRUNE_BATCH_ROWS) => {
       sizes.push(limit);
       if (limit > PRUNE_BATCH_ROWS / 4 && sizes.length < 4) throw full();
       return real(before, limit);
@@ -153,11 +153,11 @@ describe('disk-full back-off', () => {
     const path = fresh();
     const store = new VolumeStore(path);
     store.persistSnapshot([], {}, [fill(1, 1)]);
-    vi.spyOn(store, 'pruneFills').mockImplementationOnce(() => { throw Object.assign(new Error('boom'), { errcode: 1 }); });
+    spyOn(store, 'pruneFills').mockImplementationOnce(() => { throw Object.assign(new Error('boom'), { errcode: 1 }); });
     expect(() => store.pruneFillsBefore(1e12)).toThrow('boom');
-    vi.spyOn(store, 'pruneFills').mockImplementation(() => { throw full(); });
+    spyOn(store, 'pruneFills').mockImplementation(() => { throw full(); });
     expect(() => store.pruneFillsBefore(1e12)).toThrow('disk is full');
-    vi.restoreAllMocks();
+    mock.restore();
     store.close();
   });
 });
@@ -209,26 +209,26 @@ describe('boot VACUUM capacity gate', () => {
   it('a failed VACUUM still truncates the WAL it grew, then rethrows', () => {
     const path = fresh();
     const store = new VolumeStore(path);
-    const cp = vi.spyOn(store, 'checkpointWal');
-    vi.spyOn((store as any).db, 'exec').mockImplementationOnce(() => { throw Object.assign(new Error('database or disk is full'), { errcode: 13 }); });
+    const cp = spyOn(store, 'checkpointWal');
+    spyOn((store as any).db, 'exec').mockImplementationOnce(() => { throw Object.assign(new Error('database or disk is full'), { errcode: 13 }); });
     expect(() => store.vacuum()).toThrow('disk is full');
     expect(cp).toHaveBeenCalledTimes(1);
-    vi.restoreAllMocks();
+    mock.restore();
     store.close();
   });
 
   it('vacuumIfRoom calls VACUUM only on a run plan', () => {
     const path = fresh();
     const store = new VolumeStore(path);
-    const spy = vi.spyOn(store, 'vacuum');
+    const spy = spyOn(store, 'vacuum');
     // stub the page accounting: 100 MB file, 80 MB of it free pages (20 MB live)
-    vi.spyOn(store, 'freeBytes').mockReturnValue(80 * MB);
-    vi.spyOn(store, 'fileBytes').mockReturnValue(100 * MB);
+    spyOn(store, 'freeBytes').mockReturnValue(80 * MB);
+    spyOn(store, 'fileBytes').mockReturnValue(100 * MB);
     expect(store.vacuumIfRoom(10 * MB)).toMatchObject({ plan: 'defer', liveBytes: 20 * MB });
     expect(spy).not.toHaveBeenCalled();
     expect(store.vacuumIfRoom(1000 * MB).plan).toBe('run');
     expect(spy).toHaveBeenCalledTimes(1);
-    vi.restoreAllMocks();
+    mock.restore();
     store.close();
   });
 });

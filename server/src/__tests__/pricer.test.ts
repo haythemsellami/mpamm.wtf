@@ -3,7 +3,7 @@
 // settled on-chain must not fail for want of one, because decode throwing holds
 // the shared tail for every venue. A Kraken xStock in its 24/5 closure is the
 // case: its last good price values the fill, and nothing else.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { UsdPricer } from '../pricer.js';
 
 const closed = (key: string) => (key === 'SPYx' ? 0 : key === 'MON' ? 0.02 : 0);

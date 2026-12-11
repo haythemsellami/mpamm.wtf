@@ -5,11 +5,10 @@
       "ES2023"
     ],
     "types": [
-      "node"
+      "bun"
     ],
     "moduleResolution": "Bundler",
     "noEmit": true,
-    "baseUrl": ".",
     "paths": {
       "@shared": [
         "../shared/src/index.ts"
@@ -21,7 +20,6 @@
   },
   "include": [
     "src/**/*.ts",
-    "scripts/**/*.ts",
-    "vitest.config.ts"
+    "scripts/**/*.ts"
   ]
 }

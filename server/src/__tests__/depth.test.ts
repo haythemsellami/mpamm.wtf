@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect } from 'bun:test';
 import { DEPTH_SAMPLES, SIZES_USD, depthSizes, type QuoteRow } from '@shared';
 import { buildDepthSnapshot } from '../depth.js';
 

@@ -1,4 +1,4 @@
-import WebSocket from 'ws';
+import { openFeed, WS_OPEN, type FeedSocket } from './ws-client.js';
 import { crc32 } from 'node:zlib';
 import { config } from './config.js';
 import { walkLevels, type WalkResult } from './bybit.js';
@@ -51,7 +51,7 @@ export class KrakenFeed {
   private lastTicker = new Map<string, number>();
   private engineOnline = false;
   private engineStatus?: string;   // as Kraken reported it; undefined until it does
-  private ws?: WebSocket;
+  private ws?: FeedSocket;
   private watchdog?: ReturnType<typeof setInterval>;
   private reconnect?: ReturnType<typeof setTimeout>;
   private stopped = true;
@@ -117,7 +117,7 @@ export class KrakenFeed {
   private connect(): void {
     if (this.stopped) return;
     this.reset(); this.lastMsgTs = Date.now();
-    const ws = new WebSocket(config.krakenWs);
+    const ws = openFeed(config.krakenWs);
     this.ws = ws;
     let openedAt = 0;
     ws.on('open', () => {
@@ -128,7 +128,7 @@ export class KrakenFeed {
       ws.send(JSON.stringify({ method: 'subscribe', params: { channel: 'ticker', symbol: this.symbols } }));
     });
     ws.on('message', (buf) => {
-      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      if (this.ws !== ws || ws.readyState !== WS_OPEN) return;
       try { this.onMessage(buf.toString()); }
       catch (e) {
         console.warn(`[kraken] ${e instanceof Error ? e.message : 'invalid feed message'}; reconnecting for fresh books`);
@@ -153,7 +153,7 @@ export class KrakenFeed {
   // no further trades.
   private retryBooks(): void {
     const ws = this.ws;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WS_OPEN) return;
     const now = Date.now();
     for (const [symbol, repair] of this.repairs) {
       if (now < repair.retryAt) continue;

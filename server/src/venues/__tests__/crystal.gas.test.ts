@@ -7,28 +7,34 @@
 // pass() over the series production held: the rebuild must start on the day
 // the keeper gained code and keep every day before it. No network; the one
 // archive lookup (blockAtOrAfter) is mocked.
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it, mock } from 'bun:test';
 import { readFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createCrystalAdapter } from '../crystal.js';
-import { createHanjiAdapter } from '../hanji.js';
-import { GasTracker, classifyGasSourceChange, gasSourcesSignature, relayedTxHashes } from '../../gas.js';
-import { VolumeStore } from '../../db.js';
+import { fileURLToPath } from 'node:url';
+import { freshImport, mockModule, restoreModules } from '@shared/test-utils';
 import type { GasSource } from '../adapter.js';
 
+const at = (rel: string) => fileURLToPath(new URL(rel, import.meta.url));
+
 // 2026-11-07 opens at block 40,000 in the pass() test's small block space
-vi.mock('../../chain/rpc.js', () => ({
-  blockAtOrAfter: vi.fn(async (ts: number) => {
-    if (new Date(ts * 1000).toISOString().slice(0, 10) !== '2026-11-07') throw new Error(`unexpected day boundary lookup: ${ts}`);
-    return 40_000n;
-  }),
-}));
+const blockAtOrAfter = mock(async (ts: number) => {
+  if (new Date(ts * 1000).toISOString().slice(0, 10) !== '2026-11-07') throw new Error(`unexpected day boundary lookup: ${ts}`);
+  return 40_000n;
+});
+await mockModule(import.meta, '../../chain/rpc.js', (real) => ({ ...real, blockAtOrAfter }));
+afterAll(restoreModules);
+
+// fresh instances, loaded after the mock, so the adapters and the tracker bind to it and no cached module keeps it
+const { createCrystalAdapter } = await freshImport<typeof import('../crystal.js')>(at('../crystal.js'));
+const { createHanjiAdapter } = await freshImport<typeof import('../hanji.js')>(at('../hanji.js'));
+const { GasTracker, classifyGasSourceChange, gasSourcesSignature, relayedTxHashes } = await freshImport<typeof import('../../gas.js')>(at('../../gas.js'));
+const { VolumeStore } = await freshImport<typeof import('../../db.js')>(at('../../db.js'));
 
 const FX = JSON.parse(readFileSync(new URL('./fixtures/crystal-keeper.json', import.meta.url), 'utf8'));
 
-const VAULT = '0x020f863a6212a9ed5caa73a087e62acd371b7334';
-const KEEPER = '0xaf9ed4d3153d821046885b4aea0f778addbb3de5';
+const VAULT = '0x020f863a6212a9ed5caa73a087e62acd371b7334' as const;
+const KEEPER = '0xaf9ed4d3153d821046885b4aea0f778addbb3de5' as const;
 const HANDLER = '0xd32edf6642d917dbbe7b8bf8e5d6f5df6a9fff58';
 const RELAY_TOKEN = `${KEEPER}@${HANDLER}:0x0c7abd22:5`;
 

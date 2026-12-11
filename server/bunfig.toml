@@ -1,0 +1,3 @@
+[test]
+# one port-0 server per suite, whichever suite imports config first.
+preload = ["./test-env.ts"]

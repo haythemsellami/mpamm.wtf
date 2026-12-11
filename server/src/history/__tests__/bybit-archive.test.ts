@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, mock, type Mock } from 'bun:test';
 import { mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bybitBookMidSeries, pairMidSeries, reduceBookMids } from '../cex.js';
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from '@shared/test-utils';
 
 /**
  * Bybit orderbook archives → BBO-mid series — no network. `fetch` serves
@@ -41,23 +42,23 @@ function zip(name: string, body: string, opts: { crc?: number } = {}): Uint8Arra
 
 let dir: string;
 let files: Map<string, Uint8Array>;
-let fetchMock: ReturnType<typeof vi.fn>;
+let fetchMock: Mock<(u: string | URL, init?: RequestInit) => Promise<Response>>;
 const url = (sym: string, d: string) => `https://quote-saver.bycsi.com/orderbook/spot/${sym}/${d}_${sym}_ob200.data.zip`;
 const publish = (sym: string, d: string, lines: string[]) => files.set(url(sym, d), zip(`${d}_${sym}_ob200.data`, lines.join('\n') + '\n'));
 const gets = () => fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method !== 'HEAD').map(([u]) => String(u));
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'bybit-archive-'));
-  vi.stubEnv('HIST_CACHE_DIR', dir);
+  stubEnv('HIST_CACHE_DIR', dir);
   files = new Map();
-  fetchMock = vi.fn(async (u: string | URL, init?: RequestInit) => {
+  fetchMock = mock(async (u: string | URL, init?: RequestInit) => {
     const f = files.get(String(u));
     if (!f) return new Response(null, { status: 404 });
     return new Response(init?.method === 'HEAD' ? null : f, { status: 200 });
   });
-  vi.stubGlobal('fetch', fetchMock);
+  stubGlobal('fetch', fetchMock);
 });
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { unstubAllEnvs(); unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }); });
 
 async function* lines(xs: string[]) { yield* xs; }
 

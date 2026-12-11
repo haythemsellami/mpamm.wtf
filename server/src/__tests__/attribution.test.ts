@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { FillAttributor, KNOWN_MEV, KNOWN_MEV_OPERATORS, KNOWN_ROUTERS } from '../attribution.js';
 import type { Fill } from '@shared';
 import type { VenueAdapter } from '../venues/adapter.js';

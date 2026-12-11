@@ -51,7 +51,7 @@ function sync(): void {
   if (direct) return;
   if (!shared && !failedShared && typeof SharedWorker !== 'undefined') {
     try {
-      const worker = new SharedWorker(new URL('./stream.shared-worker.ts', import.meta.url), { type: 'module', name: 'mpamm-stream-v2' });
+      const worker = new SharedWorker('/stream.shared-worker.js', { type: 'module', name: 'mpamm-stream-v2' });
       shared = worker;
       worker.onerror = () => { if (shared === worker) fallback(); };
       worker.port.onmessage = ({ data }: MessageEvent<{ id?: string; ids?: string[]; envelope?: ReceivedEnvelope; status?: StreamStatus; upstreamLive?: boolean }>) => {

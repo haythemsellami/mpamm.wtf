@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { HttpRequestError, TimeoutError } from 'viem';
 import type { NoteCode } from '@shared';
 import { RpcBreaker, allPreferAvailability, guardRpcRead, isAvailabilityFailure, isTransportFailure, type BreakerEndpoint } from '../failover.js';

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { TOKENS, pairOf } from '@shared';
 import {
   WRAPPER_RATES_MAX_AGE_MS, WrapperRates, createWrapperRateReporter, shareWrappersOf,

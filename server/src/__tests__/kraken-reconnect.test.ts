@@ -2,14 +2,15 @@
 // that fails right after its first message (an unscoped rejection) must
 // back off, not reconnect every half second:
 // the backoff used to reset on ANY parsed message, so it never grew.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, jest, mock, spyOn } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { crc32 } from 'node:zlib';
+import { mockModule, restoreModules } from '@shared/test-utils';
 
-const sockets = vi.hoisted(() => [] as any[]);
-vi.mock('ws', async () => {
+const sockets: any[] = [];
+await mockModule(import.meta, '../ws-client.js', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
-  // closes once, as `ws` does: terminating a closed socket is a no-op
+  // closes once, as the real client does: terminating a closed socket is a no-op
   class FakeSocket extends Emitter {
     static OPEN = 1;
     readyState = FakeSocket.OPEN;
@@ -20,11 +21,12 @@ vi.mock('ws', async () => {
     terminate() { if (!this.closed) { this.closed = true; this.emit('close'); } }
     close() { this.terminate(); }
   }
-  return { default: FakeSocket };
+  return { openFeed: () => new FakeSocket(), WS_OPEN: FakeSocket.OPEN };
 });
-import { KrakenFeed } from '../kraken.js';
+const { KrakenFeed } = await import('../kraken.js');
 
-afterEach(() => { vi.useRealTimers(); sockets.length = 0; vi.restoreAllMocks(); });
+afterAll(restoreModules);
+afterEach(() => { jest.useRealTimers(); sockets.length = 0; mock.restore(); });
 
 /** open the newest socket, send it one good message, then one that fails */
 function failAfterFirstMessage() {
@@ -36,8 +38,8 @@ function failAfterFirstMessage() {
 
 describe('Kraken reconnect backoff', () => {
   it('grows while every connection fails right after its first message', async () => {
-    vi.useFakeTimers();
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.useFakeTimers();
+    spyOn(console, 'warn').mockImplementation(() => {});
     const f = new KrakenFeed(['SPYx/USD']);
     await f.start();
     const delays: number[] = [];
@@ -45,7 +47,7 @@ describe('Kraken reconnect backoff', () => {
       const before = sockets.length;
       failAfterFirstMessage();
       let waited = 0;
-      while (sockets.length === before) { vi.advanceTimersByTime(100); waited += 100; }
+      while (sockets.length === before) { jest.advanceTimersByTime(100); waited += 100; }
       delays.push(waited);
     }
     expect(delays).toEqual([500, 1000, 2000, 4000, 8000]);
@@ -53,39 +55,39 @@ describe('Kraken reconnect backoff', () => {
   });
 
   it('starts over after a connection that stayed up, and caps at a minute', async () => {
-    vi.useFakeTimers();
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.useFakeTimers();
+    spyOn(console, 'warn').mockImplementation(() => {});
     const f = new KrakenFeed(['SPYx/USD']);
     await f.start();
     for (let i = 0; i < 9; i++) {           // 0.5 s doubling past the cap
       const before = sockets.length;
       failAfterFirstMessage();
-      while (sockets.length === before) vi.advanceTimersByTime(1_000);
+      while (sockets.length === before) jest.advanceTimersByTime(1_000);
     }
     const capped = sockets.length;
     failAfterFirstMessage();
-    vi.advanceTimersByTime(59_999);
+    jest.advanceTimersByTime(59_999);
     expect(sockets.length).toBe(capped);
-    vi.advanceTimersByTime(1);
+    jest.advanceTimersByTime(1);
     expect(sockets.length).toBe(capped + 1);
 
     // a healthy minute, kept alive by heartbeats, then a drop: 500 ms again
     const ws = sockets[sockets.length - 1] as EventEmitter & { terminate(): void };
     ws.emit('open');
-    for (let t = 0; t < 61; t++) { vi.advanceTimersByTime(1_000); ws.emit('message', Buffer.from('{"channel":"heartbeat"}')); }
+    for (let t = 0; t < 61; t++) { jest.advanceTimersByTime(1_000); ws.emit('message', Buffer.from('{"channel":"heartbeat"}')); }
     const before = sockets.length;
     ws.terminate();
-    vi.advanceTimersByTime(499);
+    jest.advanceTimersByTime(499);
     expect(sockets.length).toBe(before);
-    vi.advanceTimersByTime(1);
+    jest.advanceTimersByTime(1);
     expect(sockets.length).toBe(before + 1);
     f.stop();
   });
 });
 
 it('repairs just the damaged subscription and keeps pricing other stocks and the stable cross', async () => {
-  vi.useFakeTimers();
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  jest.useFakeTimers();
+  spyOn(console, 'warn').mockImplementation(() => {});
   const bad = 'SPCXx/USD', good = 'SPYx/USD', cross = 'USDC/USD';
   const f = new KrakenFeed([bad, good, cross]);
   await f.start();
@@ -107,7 +109,7 @@ it('repairs just the damaged subscription and keeps pricing other stocks and the
     // sent with the failure, not on the next watchdog tick
     const unsub = ws.sent.at(-1);
     expect(unsub).toMatchObject({ method: 'unsubscribe', params: { symbol: [bad], depth: 25 } });
-    vi.advanceTimersByTime(10_000);
+    jest.advanceTimersByTime(10_000);
     expect(ws.sent.at(-1)).toBe(unsub);
     book(bad);   // old subscription, its unsubscribe has not been acknowledged
     expect(f.mid(bad)).toBe(0);
@@ -120,14 +122,14 @@ it('repairs just the damaged subscription and keeps pricing other stocks and the
     send({ method: 'subscribe', success: false, req_id: unsub.req_id, error: 'late response' });
     expect(ws.closed).toBe(false);
     const count = ws.sent.length;
-    vi.advanceTimersByTime(20_000);
+    jest.advanceTimersByTime(20_000);
     expect(ws.sent).toHaveLength(count);
   } finally { f.stop(); }
 });
 
 it('retries a silent repair on a live connection and cancels its requests on disconnect', async () => {
-  vi.useFakeTimers();
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  jest.useFakeTimers();
+  spyOn(console, 'warn').mockImplementation(() => {});
   const symbol = 'SPYx/USD';
   const f = new KrakenFeed([symbol]);
   await f.start();
@@ -138,23 +140,23 @@ it('retries a silent repair on a live connection and cancels its requests on dis
     send({ channel: 'book', type: 'update', data: [{ symbol }] });
     const first = ws.sent.at(-1);
     expect(first.method).toBe('unsubscribe');
-    vi.advanceTimersByTime(20_000);
+    jest.advanceTimersByTime(20_000);
     send({ channel: 'heartbeat' });
-    vi.advanceTimersByTime(9_999);
+    jest.advanceTimersByTime(9_999);
     expect(ws.sent.at(-1)).toBe(first);
-    vi.advanceTimersByTime(1);
+    jest.advanceTimersByTime(1);
     const retry = ws.sent.at(-1);
     expect(retry.method).toBe('unsubscribe');
     expect(retry.req_id).not.toBe(first.req_id);
     send({ method: 'unsubscribe', req_id: first.req_id, success: true });
     expect(ws.sent.at(-1)).toBe(retry);
     ws.terminate();
-    vi.advanceTimersByTime(500);
+    jest.advanceTimersByTime(500);
     const next = sockets[1];
     next.emit('open');
     send({ method: 'unsubscribe', req_id: retry.req_id, success: true });
     next.emit('message', Buffer.from('{"channel":"heartbeat"}'));
-    vi.advanceTimersByTime(10_000);
+    jest.advanceTimersByTime(10_000);
     expect(next.sent.map((msg: any) => msg.params.channel)).toEqual(['instrument', 'book', 'ticker']);
   } finally { f.stop(); }
 });
@@ -175,8 +177,8 @@ async function repairedFeed(symbol: string) {
 }
 
 it('resubscribes after a rejected unsubscribe, and says so when the resubscribe is rejected', async () => {
-  vi.useFakeTimers();
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  jest.useFakeTimers();
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
   const { f, ws, send } = await repairedFeed('NVDAx/USD');
   try {
     send({ channel: 'book', type: 'update', data: [{ symbol: 'NVDAx/USD', asks: [], bids: [], checksum: 0 }] });
@@ -193,8 +195,8 @@ it('resubscribes after a rejected unsubscribe, and says so when the resubscribe 
 });
 
 it('keeps the repair when its fresh snapshot also fails, and retries on the watchdog', async () => {
-  vi.useFakeTimers();
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  jest.useFakeTimers();
+  const warn = spyOn(console, 'warn').mockImplementation(() => {});
   const { f, ws, send, book } = await repairedFeed('ANTx/USD');
   try {
     book('update', 0);
@@ -207,9 +209,9 @@ it('keeps the repair when its fresh snapshot also fails, and retries on the watc
     book('update');                              // deltas on a rejected snapshot are not applied
     expect(f.mid('ANTx/USD')).toBe(0);
 
-    vi.advanceTimersByTime(20_000);
+    jest.advanceTimersByTime(20_000);
     send({ channel: 'heartbeat' });
-    vi.advanceTimersByTime(10_000);
+    jest.advanceTimersByTime(10_000);
     const retry = ws.sent.at(-1);
     expect(retry).toMatchObject({ method: 'unsubscribe', params: { symbol: ['ANTx/USD'] } });
     expect(retry.req_id).not.toBe(unsub.req_id);

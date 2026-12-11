@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { HttpRequestError } from 'viem';
 import { isAvailabilityFailure } from '../failover.js';
 import { blockAtOrAfter } from '../rpc.js';

@@ -2,10 +2,12 @@
 // The bug this covers: the boot "resuming: gap-filling N block(s)" note was
 // sticky for the process lifetime, so it kept implying the tail was behind long
 // after the cursor had caught up to the boot head and gone current.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, describe, expect, it } from 'bun:test';
+import { fileURLToPath } from 'node:url';
+import { freshImport, restoreModules } from '@shared/test-utils';
 import { checkGapFill, shouldGapFill } from '../datasource/live.js';
 
-afterEach(() => vi.resetModules());
+afterAll(restoreModules);
 
 const RESUME = 'resuming: gap-filling 128 block(s) since last run';
 
@@ -98,8 +100,8 @@ describe('shouldGapFill', () => {
 
 describe('GAPFILL_MAX_BLOCKS default', () => {
   it('is unlimited unless explicitly set — a re-tightened default re-creates the 2026-09-17 loss', async () => {
-    vi.resetModules();
-    const { config } = await import('../config.js');
+    // Fresh evaluation of config.ts so its env-derived defaults are read again.
+    const { config } = await freshImport<typeof import('../config.js')>(fileURLToPath(new URL('../config.ts', import.meta.url)));
     expect(config.gapFillMaxBlocks).toBe(Number.MAX_SAFE_INTEGER);
   });
 });

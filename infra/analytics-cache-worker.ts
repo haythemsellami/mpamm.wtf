@@ -22,14 +22,14 @@ export async function serveAnalytics(request: Request, cache: EdgeCache, context
   headers.set('Accept-Encoding', gzip ? 'gzip' : 'identity');
   const keyUrl = new URL(url);
   keyUrl.searchParams.set('representation', gzip ? 'gzip' : 'identity');
-  const key = new Request(keyUrl, { headers });
+  const key = new Request(keyUrl.href, { headers });
   const cached = await cache.match(key);
   if (cached) return cached;
   const response = await origin(new Request(request, { headers }));
   if (response.status === 200 && !response.headers.has('Set-Cookie')
     && /\bpublic\b/.test(response.headers.get('Cache-Control') ?? '')
     && /\bimmutable\b/.test(response.headers.get('Cache-Control') ?? '')) {
-    context.waitUntil(cache.put(key, response.clone()));
+    context.waitUntil(cache.put(key, response.clone() as Response));
   }
   return response;
 }
