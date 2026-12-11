@@ -11,6 +11,8 @@ COPY package.json bun.lock bunfig.toml tsconfig.base.json ./
 COPY shared/package.json ./shared/
 COPY server/package.json ./server/
 COPY web/package.json ./web/
+# the root `overrides` points ws at this local shim (native WebSocket), so it must exist at install time
+COPY shims ./shims
 RUN bun install --frozen-lockfile
 COPY shared ./shared
 COPY server ./server
