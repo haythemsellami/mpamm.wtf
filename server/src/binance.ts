@@ -1,4 +1,4 @@
-import WebSocket from 'ws';
+import { openFeed, type FeedSocket } from './ws-client.js';
 import { config } from './config.js';
 import { walkLevels, type WalkResult } from './bybit.js';
 
@@ -18,7 +18,7 @@ const freshBook = (): Book => ({ bids: new Map(), asks: new Map(), bestBid: 0, b
 
 export class BinanceFeed {
   private books = new Map<string, Book>(); // keyed by UPPERCASE symbol
-  private ws?: WebSocket;
+  private ws?: FeedSocket;
   private backoff = 500;
   private stopped = false;
   private watchdog?: ReturnType<typeof setInterval>;
@@ -91,7 +91,7 @@ export class BinanceFeed {
   private connect(): void {
     if (this.stopped) return;
     const streams = this.symbols.flatMap((s) => [`${s.toLowerCase()}@depth20@100ms`, `${s.toLowerCase()}@bookTicker`]).join('/');
-    const ws = new WebSocket(`${config.binanceWs}/stream?streams=${streams}`);
+    const ws = openFeed(`${config.binanceWs}/stream?streams=${streams}`);
     this.ws = ws;
     ws.on('open', () => { this.backoff = 500; });
     ws.on('message', (buf) => this.onMessage(buf.toString()));

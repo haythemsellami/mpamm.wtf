@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'bun:test';
-import type { StreamSocket } from '../stream-socket.js';
+import { StreamSocket } from '../stream-socket.js';
 import { EventEmitter, once } from 'node:events';
 import { gunzipSync } from 'node:zlib';
-import { WebSocket } from 'ws';
+import { openFeed } from '../ws-client.js';
+import { rawWs } from './raw-ws.js';
 import type { AddressInfo } from 'node:net';
 import { BaseSource } from '../datasource/index.js';
 import { SubscriptionGateway } from '../stream-v2.js';
@@ -41,7 +42,7 @@ async function boot(source = new Source()) {
   return { source, port: server.port };
 }
 async function connect(port: number, topics: StreamTopic[], protocols: string | string[] = STREAM_V2_GZIP) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`, protocols, { perMessageDeflate: false });
+  const ws = openFeed(`ws://127.0.0.1:${port}/stream`, { protocols });
   const frames: StreamEnvelope[] = [];
   const binaries: number[] = [];
   ws.on('message', (data, binary) => {
@@ -56,9 +57,9 @@ async function connect(port: number, topics: StreamTopic[], protocols: string | 
 }
 function localPeer(gateway: SubscriptionGateway) {
   const frames: StreamEnvelope[] = [];
-  const ws = Object.assign(new EventEmitter(), { readyState: WebSocket.OPEN as number, protocol: STREAM_V2_GZIP, bufferedAmount: 0,
+  const ws = Object.assign(new EventEmitter(), { readyState: StreamSocket.OPEN as number, protocol: STREAM_V2_GZIP, bufferedAmount: 0,
     send: vi.fn((payload: string | Buffer) => frames.push(JSON.parse((typeof payload === 'string' ? payload : gunzipSync(payload)).toString()))),
-    close: vi.fn(), terminate: vi.fn(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close'); }) });
+    close: vi.fn(), terminate: vi.fn(() => { ws.readyState = 3; ws.emit('close'); }) });
   gateway.accept(ws as unknown as StreamSocket);
   return { ws, frames, subscribe: (topics: StreamTopic[]) => ws.emit('message', JSON.stringify({ type: 'subscribe', topics })) };
 }
@@ -155,11 +156,14 @@ describe('subscription transport', () => {
     expect(client.binaries).toHaveLength(selected === STREAM_V2_GZIP ? 2 : 0);
   });
 
-  it('does not negotiate unsupported protocols as legacy streams', async () => {
+  // A client that asked for a protocol the server lacks must not be handed a
+  // legacy stream it did not request: the upgrade is refused.
+  it('does not select an unsupported protocol', async () => {
     const { port } = await boot();
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`, 'mpamm.future');
-    cleanup.push(() => ws.terminate());
-    await expect(once(ws, 'open')).rejects.toThrow('Server sent no subprotocol');
+    const raw = await rawWs(port, { 'Sec-WebSocket-Protocol': 'mpamm.future' });
+    cleanup.push(() => { raw.close(); });
+    expect(raw.response).toMatch(/^HTTP\/1\.1 400/);
+    expect(raw.header('Sec-WebSocket-Protocol')).toBeUndefined();
   });
 
   it('filters before encoding, shares compression, and works without extension negotiation', async () => {
@@ -208,12 +212,12 @@ describe('subscription transport', () => {
   it('bounds live frames queued behind initial compression and forces a resync', async () => {
     const source = new Source();
     const gateway = new SubscriptionGateway(source);
-    const ws = Object.assign(new EventEmitter(), { readyState: WebSocket.OPEN as number, protocol: STREAM_V2_GZIP, bufferedAmount: 0,
-      send: vi.fn(), close: vi.fn(), terminate: vi.fn(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close'); }) });
+    const ws = Object.assign(new EventEmitter(), { readyState: StreamSocket.OPEN as number, protocol: STREAM_V2_GZIP, bufferedAmount: 0,
+      send: vi.fn(), close: vi.fn(), terminate: vi.fn(() => { ws.readyState = 3; ws.emit('close'); }) });
     gateway.accept(ws as unknown as StreamSocket);
     cleanup.push(() => gateway.close());
     ws.emit('message', JSON.stringify({ type: 'subscribe', topics: [{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }] }));
-    for (let block = 2; block < 2_000 && ws.readyState === WebSocket.OPEN; block++) {
+    for (let block = 2; block < 2_000 && ws.readyState === StreamSocket.OPEN; block++) {
       gateway.onMessage({ ch: 'quotes', data: { block, ts: 101, monUsd: .024, rows: [] } });
     }
     expect(ws.terminate).toHaveBeenCalledOnce();
@@ -446,7 +450,7 @@ describe('legacy snapshot and idle history', () => {
     Object.assign(source, { quoteSnapshotComplete: () => complete });
     const { port } = await boot(source);
     const v2 = await connect(port, [{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }], STREAM_V2_JSON);
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`);
+    const ws = openFeed(`ws://127.0.0.1:${port}/stream`);
     const quotes: QuoteSnapshot[] = [];
     ws.on('message', (data) => { const m = JSON.parse(data.toString()); if (m.ch === 'quotes') quotes.push(m.data); });
     cleanup.push(() => ws.terminate());
@@ -465,7 +469,7 @@ describe('legacy snapshot and idle history', () => {
     const pending = new Promise<QuoteSnapshot>((done) => { resolve = done; });
     Object.assign(source, { fullQuoteSnapshot: () => pending });
     const { port } = await boot(source);
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`);
+    const ws = openFeed(`ws://127.0.0.1:${port}/stream`);
     const frames: StreamMessage[] = [];
     ws.on('message', (data) => frames.push(JSON.parse(data.toString())));
     cleanup.push(() => ws.terminate());
@@ -493,7 +497,7 @@ describe('legacy snapshot and idle history', () => {
     const source = new Source();
     Object.assign(source, { fullQuoteSnapshot: () => pending });
     const { port } = await boot(source);
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`);
+    const ws = openFeed(`ws://127.0.0.1:${port}/stream`);
     cleanup.push(() => ws.terminate());
     const closed = once(ws, 'close');
     await once(ws, 'open');

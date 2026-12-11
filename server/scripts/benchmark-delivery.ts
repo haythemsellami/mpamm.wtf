@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { cpus, platform, arch } from 'node:os';
-import { WebSocket } from 'ws';
+import { openFeed, type FeedSocket } from '../src/ws-client.js';
 import { gunzipSync } from 'node:zlib';
 import { BaseSource } from '../src/datasource/index.js';
 import { MARKETS, SIZES_USD, STREAM_V2_GZIP, type QuoteSnapshot, type MarketState } from '@shared';
@@ -28,14 +28,16 @@ async function sample(viewers: number, mode: 'legacy-raw' | 'legacy-deflate' | '
   const source = new Source();
   const server = startServer(source);
   const port = server.port;
-  const clients: WebSocket[] = [];
+  const clients: FeedSocket[] = [];
+  let wireBytes = 0; // bytes at the client's message event: permessage-deflate is already undone there
   const received: number[] = [], latency: number[] = [];
   let bootstrapPayloadBytes = 0, bootstrapJsonBytes = 0;
   for (let i = 0; i < viewers; i++) {
     const v2 = mode === 'v2-shared-gzip';
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`, v2 ? STREAM_V2_GZIP : [], { perMessageDeflate: mode === 'legacy-deflate' });
+    const ws = openFeed(`ws://127.0.0.1:${port}/stream`, { protocols: v2 ? STREAM_V2_GZIP : undefined });
     received[i] = 0;
-    ws.on('message', (raw, binary) => {
+    ws.on('message', (raw: string | Buffer, binary: boolean) => {
+      wireBytes += Buffer.byteLength(raw);
       const json = (binary ? gunzipSync(raw as Buffer) : raw).toString();
       const parsed = JSON.parse(json);
       const message = v2 ? parsed.message : parsed;
@@ -48,8 +50,7 @@ async function sample(viewers: number, mode: 'legacy-raw' | 'legacy-deflate' | '
   }
   await pause(100);
   const initialHealth = await fetch(`http://127.0.0.1:${port}/api/health`).then((r) => r.json()) as any;
-  const bytes = () => clients.reduce((total, ws) => total + (ws as unknown as { _socket: { bytesRead: number } })._socket.bytesRead, 0);
-  const before = bytes(), cpu = process.cpuUsage();
+  const before = wireBytes, cpu = process.cpuUsage();
   let rssPeak = process.memoryUsage().rss;
   const memory = setInterval(() => { rssPeak = Math.max(rssPeak, process.memoryUsage().rss); }, 50);
   const start = performance.now();
@@ -58,11 +59,11 @@ async function sample(viewers: number, mode: 'legacy-raw' | 'legacy-deflate' | '
   await pause(100);
   const elapsedMs = performance.now() - start;
   clearInterval(memory);
-  const wireBytes = bytes() - before;
+  const measuredBytes = wireBytes - before;
   const usage = process.cpuUsage(cpu);
   latency.sort((a, b) => a - b);
   const health = await fetch(`http://127.0.0.1:${port}/api/health`).then((r) => r.json()) as any;
-  const report = { viewers, mode, frames, elapsedMs, wireBytes, perViewerKBps: wireBytes / viewers / (elapsedMs / 1000) / 1000,
+  const report = { viewers, mode, frames, elapsedMs, wireBytes: measuredBytes, perViewerKBps: measuredBytes / viewers / (elapsedMs / 1000) / 1000,
     totalCpuMs: (usage.user + usage.system) / 1000, processRssPeakMB: rssPeak / 1024 ** 2,
     receiptP95Ms: latency[Math.floor((latency.length - 1) * .95)], receivedMin: Math.min(...received),
     ...(mode === 'v2-shared-gzip' ? { bootstrapPayloadBytesPerViewer: bootstrapPayloadBytes / viewers, bootstrapJsonBytesPerViewer: bootstrapJsonBytes / viewers, bootstrapCompressionJobs: initialHealth.stream.encodes } : {}),

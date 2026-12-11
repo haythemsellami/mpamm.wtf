@@ -18,11 +18,8 @@
   },
   "dependencies": {
     "@mpamm/shared": "*",
-    "viem": "^2.57.4",
-    "ws": "^8.22.0"
+    "viem": "^2.57.4"
   },
-  "devDependencies": {
-    "@types/ws": "^8.18.2"
-  },
+  "devDependencies": {},
   "license": "AGPL-3.0-only"
 }

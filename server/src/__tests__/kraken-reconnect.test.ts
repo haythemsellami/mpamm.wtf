@@ -7,9 +7,9 @@ import { EventEmitter } from 'node:events';
 import { crc32 } from 'node:zlib';
 
 const sockets = vi.hoisted(() => [] as any[]);
-vi.mock('ws', async () => {
+vi.mock('../ws-client.js', async () => {
   const { EventEmitter: Emitter } = await import('node:events');
-  // closes once, as `ws` does: terminating a closed socket is a no-op
+  // closes once, as the real client does: terminating a closed socket is a no-op
   class FakeSocket extends Emitter {
     static OPEN = 1;
     readyState = FakeSocket.OPEN;
@@ -20,7 +20,7 @@ vi.mock('ws', async () => {
     terminate() { if (!this.closed) { this.closed = true; this.emit('close'); } }
     close() { this.terminate(); }
   }
-  return { default: FakeSocket };
+  return { openFeed: () => new FakeSocket(), WS_OPEN: FakeSocket.OPEN };
 });
 import { KrakenFeed } from '../kraken.js';
 

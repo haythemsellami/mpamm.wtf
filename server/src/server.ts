@@ -373,6 +373,10 @@ export function startServer(source: DataSource): RunningServer {
       // Clients offering no subprotocol retain the legacy stream.
       const offered = new Set((req.headers.get('sec-websocket-protocol') ?? '').split(',').map((p) => p.trim()).filter(Boolean));
       const protocol = offered.has(STREAM_V2_GZIP) ? STREAM_V2_GZIP : offered.has(STREAM_V2_JSON) ? STREAM_V2_JSON : '';
+      // Bun would echo an unsupported offer back and serve it the legacy stream;
+      // `ws` completed the handshake without a protocol, which every client
+      // then refuses. Refusing here has the same effect.
+      if (offered.size && !protocol) return new Response('Unsupported subprotocol', { status: 400 });
       if (server.upgrade(req, { data: { protocol }, headers: protocol ? { 'Sec-WebSocket-Protocol': protocol } : undefined })) return undefined as unknown as Response;
       return new Response('Bad Request', { status: 400 });
     }

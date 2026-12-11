@@ -5,7 +5,6 @@
 // the current tick size. These lock in the policy: healthy clients are never
 // cut, hopeless ones always are.
 import { describe, expect, it, vi } from 'bun:test';
-import { WebSocket } from 'ws';
 import { MAX_BACKLOG_BYTES, streamAction, trySseWrite } from '../server.js';
 
 const QUOTE_TICK_BYTES = 46_000; // measured on prod: 170 rows ≈ 46KB
