@@ -44,7 +44,9 @@ One file (or directory) under `service/crates/venues/src/`, implementing
 
 ## Prices
 
-- Stable-quoted markets: USD is the quote amount.
+- Stable-quoted markets: USD is the quote amount. That includes the stable/stable
+  crosses (USDC/AUSD): their legs are token keys, not assets, so map a pair to its
+  tokens with `util::token_keys_for_pair` rather than through `registry.asset_of`.
 - A crypto-quoted leg: `cx.pricer.usd_for_token`, never a reference directly. The
   pricer is as of the block's proposal time (from the exchange history), so a block
   decoded late is priced at its own time.

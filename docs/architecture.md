@@ -234,7 +234,7 @@ The quote engine quotes every venue at every block, pinned to that block, readin
 - Venue modules read through an `alloy` provider pointed at the node's RPC on localhost. Every state read is pinned to the block hash, so all reads in a job see one proposal.
 - Every quote `eth_call` carries an explicit gas limit of at most 8,100,000. A read that needs more fails loudly instead of being retried in the 20-slot pool. The heavy reads found today are split during the port: Hanji's helper call (today's first Multicall3 aggregate of 15 books measured 11.3M on 2026-11-27; one book per call is 0.22–0.90M) and Uniswap v4's 22M and 150M calls (one leg per call is 38k–2.8M; legs that walk past 8M fail and sit out).
 - Independent calls go out as one JSON-RPC batch, which the node runs in parallel; the local node has no provider batch limits.
-- The pair-terms reference (exchange mid, wrapper rate, stablecoin cross) is captured once at the start of each job.
+- The pair-terms reference (exchange mid, wrapper rate, stablecoin cross) is captured once at the start of each job. A stable/stable market (USDC/AUSD) has no exchange book of its own: its reference is the ratio of its legs' USDT prices (USDC from Binance USDCUSDT, USDT0 = 1, AUSD from Kraken AUSD/USD over USDT/USD), and it has no exchange rows. A leg book that is down leaves the market unmarked rather than pegged at 1.
 
 ### Deadlines and late venues
 
@@ -360,6 +360,7 @@ Trade ids stay `venue-txHash-logIndex`, with the block-level log index. The fail
 
 - Markouts anchor on the trade's proposal time, at today's horizons (0, 5, 10, 30 and 60 s), against the pair-terms reference.
 - The reference history keeps every exchange update, not today's 100 ms sample, so the precise anchor actually buys precision.
+- Marks the history couldn't give come from the exchanges' keyless archives, which only Bybit and Binance have. Kraken-priced markets (xStocks, and the stable crosses with an AUSD leg) are marked live only.
 - Later horizons age in memory and are written as they complete, as today.
 
 ### Exact gas
