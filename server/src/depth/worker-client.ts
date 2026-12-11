@@ -6,15 +6,9 @@ import type { DepthWorkerRequest, DepthWorkerResponse } from './protocol.js';
 
 const IDLE_EXIT_MS = 30_000;
 const RESTART_MS = 1_000;
-const DEPTH_HEAP_MB = 96;
-
-/** The service runs under a 320MB heap cap on small production instances. A
- *  child inheriting that same allowance could let the two processes exceed the
- *  container limit, even though depth needs only a small bounded heap. */
-function depthNodeOptions(value = process.env.NODE_OPTIONS ?? ''): string {
-  const withoutHeapCap = value.replace(/--max[-_]old[-_]space[-_]size(?:=|\s+)\d+/g, '').trim();
-  return `${withoutHeapCap}${withoutHeapCap ? ' ' : ''}--max-old-space-size=${DEPTH_HEAP_MB}`;
-}
+/** Bun ignores NODE_OPTIONS heap caps; `--smol` (lower-memory GC) is its
+ *  equivalent, so the depth child is forked with it explicitly. */
+export const DEPTH_EXEC_ARGV = ['--smol'];
 
 function hasExited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null;
@@ -110,10 +104,10 @@ export class DepthWorkerClient {
     try {
       child = fork(entry, [], {
         cwd: process.cwd(),
+        execArgv: DEPTH_EXEC_ARGV,
         stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
         env: {
           ...process.env,
-          NODE_OPTIONS: depthNodeOptions(),
           RPC_HTTP_URL: depthRpc,
           RPC_WS_URL: config.rpcDepthWs || (depthRpc === config.rpcHttp ? config.rpcWs : ''),
           RPC_WS_BACKUP_URLS: (config.rpcDepth ? config.rpcDepthWsBackups : config.rpcWsBackups).join(','),

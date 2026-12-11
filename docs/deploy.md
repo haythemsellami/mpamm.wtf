@@ -271,7 +271,7 @@ pending leaves that day to it. Crystal's own day is repaired by its
 
 ## Operational notes
 
-- **Memory**: the JS heap is capped at `NODE_OPTIONS=--max-old-space-size=320` (set in `.railway/railway.ts`); the leaderboard aggregation is paged and the backfills stream. Railway has no instance sizes: memory is billed by usage up to the plan's per-service limit. If steady-state OOMs recur, raise the heap cap in the file rather than looking for a bigger box.
+- **Memory**: Bun ignores `NODE_OPTIONS=--max-old-space-size`, so there is no heap cap; the server (and the forked depth child) run with `bun --smol` (lower-memory GC). Measured over a 10 min sim run: default peak RSS ~466 MB, `--smol` ~354 MB. The leaderboard aggregation is paged and the backfills stream. Railway has no instance sizes: memory is billed by usage up to the plan's per-service limit. Set a Railway memory alert (e.g. ~80% of the plan limit); the live-mode steady-state figure still has to be validated on Railway.
 - **Restarts are safe everywhere**: every long job (volume backfill, markout onboarding, gas scan) is cursor-resumable, and ingest commits atomically with its cursor — a kill mid-scan never double-counts. One SQLite worker owns every post-boot mutation and acknowledges each only after COMMIT; shutdown attempts one final live snapshot and reports a failed acknowledgement before exiting.
 - **Watch `state.notes`** (`/api/markets`, and the same lines in the service log): every degradation — starving reference feed, deferred CEX archive, unreadable RPC ranges — is surfaced there, sanitized of URLs/keys. Filter `level: "warn"` for the ones that want a human, or a `code` prefix (`rpc.`, `backfill.`, `markout.`, `gas.`) for one subsystem.
 

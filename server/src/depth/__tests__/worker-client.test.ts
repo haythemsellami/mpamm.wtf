@@ -65,6 +65,17 @@ describe('DepthWorkerClient lifecycle', () => {
     }
   });
 
+  it('forks the depth child with --smol and no NODE_OPTIONS heap cap', async () => {
+    const child = new FakeChild();
+    forkMock.mockReturnValue(child as unknown as ChildProcess);
+    const client = new DepthWorkerClient(() => {});
+    client.setDemand('MON/USDC', true);
+    expect(forkMock.mock.calls[0][2].execArgv).toContain('--smol');
+    expect(forkMock.mock.calls[0][2].env.NODE_OPTIONS).toBeUndefined();
+    child.exitCode = 0;
+    await client.stop();
+  });
+
   it('force-kills a worker that does not stop after becoming idle', async () => {
     const child = new FakeChild();
     forkMock.mockReturnValue(child as unknown as ChildProcess);

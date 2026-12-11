@@ -6,7 +6,7 @@
   "main": "src/index.ts",
   "scripts": {
     "dev": "bun --watch --env-file=../.env src/index.ts",
-    "start": "bun --env-file=../.env src/index.ts",
+    "start": "bun --smol --env-file=../.env src/index.ts",
     "typecheck": "bun check",
     "test": "bun test --parallel",
     "verify-adapter": "bun --env-file=../.env scripts/verify-adapter.ts",
