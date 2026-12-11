@@ -36,6 +36,22 @@ describe('openFeed', () => {
     await once(feed, 'close');
   });
 
+  it('delivers a JSON payload identically as text or binary frame (parsers call toString()/String())', async () => {
+    const payload = JSON.stringify({ stream: 'btcusdt@depth', data: { b: [['1.5', '2']], é: '✓' } });
+    const server = Bun.serve({
+      port: 0,
+      fetch(req, srv) { return srv.upgrade(req) ? undefined : new Response('no'); },
+      websocket: { open(ws) { ws.send(payload); ws.send(Buffer.from(payload)); } },
+    });
+    stops.push(() => { void server.stop(true); });
+    const feed = openFeed(`ws://127.0.0.1:${server.port}`);
+    const got: Array<string | Buffer> = [];
+    feed.on('message', (m) => got.push(m));
+    while (got.length < 2) await new Promise((r) => setTimeout(r, 10));
+    for (const m of got) { expect(m.toString()).toBe(payload); expect(String(m)).toBe(payload); expect(JSON.parse(m.toString())).toEqual(JSON.parse(payload)); }
+    feed.terminate();
+  });
+
   it('terminate() ends the connection with a close event', async () => {
     const server = echoServer();
     const feed = openFeed(`ws://127.0.0.1:${server.port}`);
