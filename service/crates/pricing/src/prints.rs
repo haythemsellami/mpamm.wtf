@@ -47,7 +47,8 @@ impl FillTimePrices {
                 continue;
             }
             let Some(pair) = registry.pair_of(&f.market) else { continue };
-            if pair.is_asset_quoted() {
+            // A stable cross's base is a stable, not an asset: no asset print.
+            if pair.is_asset_quoted() || pair.stable_cross {
                 continue;
             }
             let r = self.recent.entry(pair.base.clone()).or_default();
@@ -116,6 +117,9 @@ mod tests {
         approx.px_approx = true;
         p.observe(reg, &[fill("MON/ETH", 0.00001, 4_000.0), approx]);
         assert_eq!(p.usd_at("BTC", 4_000.0, 10_000.0), None);
+        // A stable cross's price is no asset's print.
+        p.observe(reg, &[fill("USDC/AUSD", 1.0004, 4_000.0)]);
+        assert_eq!(p.usd_at("USDC", 4_000.0, 10_000.0), None);
         // A print is used only when nearer than now.
         assert_eq!(p.usd_at("MON", 9_000.0, 10_000.0), None);
         // Old prints leave the median window.

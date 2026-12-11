@@ -6,8 +6,9 @@
 //! leg, where the quote leg is the stable's own cross (USDCUSDT, USDC/USD…),
 //! or for a crypto-quoted pair the quote asset's own mid (crossed through
 //! USDT/USD when the two books are in different dollars, times its wrapper
-//! basis). Any required leg missing makes the reference unavailable (0):
-//! never a guess.
+//! basis). A stable/stable cross (USDC/AUSD) is the ratio of its legs'
+//! USDT-terms prices. Any required leg missing makes the reference
+//! unavailable (0): never a guess.
 //!
 //! The math runs over `Exchanges`, so the same code serves the live books
 //! and the price history at a past time.
@@ -93,7 +94,7 @@ impl Fees {
 }
 
 /// The USDT/USD book on Kraken, which crosses USDT- and USD-quoted legs.
-pub const USDT_USD: &str = "USDT/USD";
+pub const USDT_USD: &str = mpamm_registry::USDT_USD;
 
 pub struct Reference<'a, E: Exchanges, R: Rates> {
     pub registry: &'a Registry,
@@ -175,10 +176,32 @@ impl<E: Exchanges, R: Rates> Reference<'_, E, R> {
         }
     }
 
+    /// A stable's price in USDT terms, for a stable cross's legs (today's
+    /// `usdtPerStable`): its first book over its second
+    /// (`Registry::stable_leg_books`), 1 for Tether's own USDT. 0 while a book
+    /// is down: the cross is unmarked then, never pegged at parity.
+    pub fn usdt_per_stable(&self, key: &str) -> f64 {
+        let Some(books) = self.registry.stable_leg_books(key) else { return 0.0 };
+        let mids: Vec<f64> = books.iter().map(|&(cex, s)| self.ex.mid(cex, s)).collect();
+        if !mids.iter().all(|&m| m > 0.0) {
+            return 0.0;
+        }
+        match mids.as_slice() {
+            [] => 1.0,
+            [m] => *m,
+            [m, over, ..] => m / over,
+        }
+    }
+
     /// The pair's reference mid in its own terms: the bps anchor and the
-    /// markout mark. 0 when any leg is unavailable.
+    /// markout mark. 0 when any leg is unavailable. A stable cross has no
+    /// base book: it is the ratio of its legs' USDT-terms prices.
     pub fn mid_for_pair(&self, market: &str) -> f64 {
         let Some(pair) = self.registry.pair_of(market) else { return 0.0 };
+        if pair.stable_cross {
+            let (b, q) = (self.usdt_per_stable(&pair.base), self.usdt_per_stable(&pair.quote));
+            return if b > 0.0 && q > 0.0 { b / q } else { 0.0 };
+        }
         let (mid, factor) = (self.raw_mid(&pair.base), self.pair_factor(pair));
         if mid > 0.0 && factor > 0.0 {
             mid * factor
@@ -226,7 +249,8 @@ impl<E: Exchanges, R: Rates> Reference<'_, E, R> {
         let mut rows = Vec::new();
         let mut walks: std::collections::HashMap<(Cex, String, u64), (Walk, Walk)> = std::collections::HashMap::new();
         for pair in &self.registry.pairs {
-            if markets.is_some_and(|f| !f(&pair.symbol)) {
+            // A stable cross has no book to walk: no rows, only its mid.
+            if pair.stable_cross || markets.is_some_and(|f| !f(&pair.symbol)) {
                 continue;
             }
             let Some(a) = self.registry.asset_of(&pair.base) else { continue };

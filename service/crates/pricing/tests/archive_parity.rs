@@ -126,7 +126,7 @@ async fn pair_mids_from_archives_match_today() {
             }
         }
     }
-    assert_eq!(pairs, 52);
+    assert_eq!(pairs, 54, "USDC/USDT0 in both windows included");
     assert!(priced > 2_000 && nulls > 300, "the golden exercises both: {priced} priced, {nulls} null");
     let _ = std::fs::remove_dir_all(&dir);
 }

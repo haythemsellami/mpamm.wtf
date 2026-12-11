@@ -295,6 +295,20 @@ pub fn symbols_for(registry: &Registry) -> (Vec<String>, Vec<String>, Vec<String
         }
     }
     for p in &registry.pairs {
+        if p.stable_cross {
+            // No base book: each leg's USDT-terms books (Binance USDCUSDT,
+            // Kraken AUSD/USD and USDT/USD).
+            for leg in [&p.base, &p.quote] {
+                for (cex, s) in registry.stable_leg_books(leg).unwrap_or_default() {
+                    match cex {
+                        Cex::Bybit => push(&mut bybit, s),
+                        Cex::Binance => push(&mut binance, s),
+                        Cex::Kraken => push(&mut kraken, s),
+                    }
+                }
+            }
+            continue;
+        }
         if let Some(w) = registry.wrap_basis_for(p) {
             push(&mut binance, w);
         }

@@ -63,9 +63,17 @@ fn legs_follow_todays_sources_and_roles() {
     assert_eq!(l("wANTx/USDC"), None);
     assert_eq!(l("QQQx/MON"), None);
     assert_eq!(l("NOPE/USDC"), None);
-    // A symbol never plays two roles (the reference reads it by symbol).
+    // A stable cross reads its legs' books at 1 s, as a base: the leg is the
+    // price. USDT0 is 1 (no book); AUSD's books are Kraken's (no archive).
+    assert_eq!(l("USDC/USDT0"), Some(vec![(Cex::Binance, s("USDCUSDT"), Role::Base)]));
+    assert_eq!(l("USDC/AUSD"), None);
+    assert_eq!(l("USDT0/AUSD"), None);
+    // A symbol never plays two roles in one pair (the reference reads it by
+    // symbol); across pairs, only a stable cross's leg reads a book at 1 s
+    // that another pair reads as its slow quote cross (the archives fetch
+    // each interval apart).
     let mut seen: Vec<(Cex, String, Role)> = Vec::new();
-    for p in &r.pairs {
+    for p in r.pairs.iter().filter(|p| !p.stable_cross) {
         for leg in legs(r, &p.symbol).unwrap_or_default() {
             if let Some(other) = seen.iter().find(|(c, s, _)| *c == leg.cex && *s == leg.symbol) {
                 assert_eq!(other.2, leg.role, "{} {}", p.symbol, leg.symbol);

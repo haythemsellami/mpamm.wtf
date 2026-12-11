@@ -35,20 +35,12 @@ fn asset_for_token_matches_typescript() {
 fn wrap_basis_cex_base_token_and_mon_match_typescript() {
     let r = Registry::get();
     let g = golden();
-    let mut held_back = Vec::new();
-    for row in g["wrapBasisFor"].as_array().unwrap() {
-        let symbol = row[0].as_str().unwrap();
-        // Markets this build holds out of the registry (Registry::unported).
-        let Some(pair) = r.pair_of(symbol) else {
-            held_back.push(symbol);
-            continue;
-        };
+    let rows = g["wrapBasisFor"].as_array().unwrap();
+    assert_eq!(rows.len(), r.pairs.len(), "every pair is answered");
+    for row in rows {
+        let pair = r.pair_of(row[0].as_str().unwrap()).expect("registered");
         assert_eq!(r.wrap_basis_for(pair), s(&row[1]), "wrapBasisFor({})", row[0]);
     }
-    held_back.sort_unstable();
-    let mut unported: Vec<&str> = r.unported.iter().map(String::as_str).collect();
-    unported.sort_unstable();
-    assert_eq!(held_back, unported, "only the unported markets are missing");
     for row in g["cexForBase"].as_array().unwrap() {
         assert_eq!(Some(r.cex_for_base(row[0].as_str().unwrap()).id()), s(&row[1]), "cexForBase({})", row[0]);
     }

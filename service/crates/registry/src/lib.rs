@@ -128,10 +128,10 @@ pub struct Registry {
     pub tokens: IndexMap<String, Token>,
     pub assets: IndexMap<String, Asset>,
     pub pairs: Vec<Pair>,
-    /// Registry markets this build does not serve, held out of `pairs`.
-    #[serde(skip)]
-    pub unported: Vec<String>,
 }
+
+/// Kraken's USDT/USD book: crosses USDT- and USD-quoted legs.
+pub const USDT_USD: &str = "USDT/USD";
 
 /// `0x` + 40 hex digits, any case.
 pub fn parse_address(s: &str) -> Option<[u8; 20]> {
@@ -148,13 +148,7 @@ pub fn parse_address(s: &str) -> Option<[u8; 20]> {
 
 impl Registry {
     pub fn parse(json: &str) -> Result<Self, String> {
-        let mut r: Registry = serde_json::from_str(json).map_err(|e| format!("registry: {e}"))?;
-        // Stable/stable crosses (the TypeScript service's #182) need a
-        // reference this service doesn't compute yet (the USDT-terms ratio of
-        // the legs, from Binance and Kraken books). Held out, they are
-        // unregistered here: venues drop their trades, the API never lists them.
-        r.unported = r.pairs.iter().filter(|p| p.stable_cross).map(|p| p.symbol.clone()).collect();
-        r.pairs.retain(|p| !p.stable_cross);
+        let r: Registry = serde_json::from_str(json).map_err(|e| format!("registry: {e}"))?;
         r.validate()?;
         Ok(r)
     }
@@ -193,6 +187,20 @@ impl Registry {
         for p in &self.pairs {
             if !symbols.insert(p.symbol.as_str()) {
                 problems.push(format!("pair {}: duplicate symbol", p.symbol));
+            }
+            if p.stable_cross {
+                // Two distinct stables, each priced from some book: a cross
+                // whose leg has no source could never be marked.
+                let stable = |k: &str| self.tokens.get(k).is_some_and(|t| t.stable);
+                if p.is_asset_quoted() || p.base == p.quote || !stable(&p.base) || !stable(&p.quote) {
+                    problems.push(format!("pair {}: a stable cross needs two distinct stable tokens", p.symbol));
+                }
+                for leg in [&p.base, &p.quote] {
+                    if self.stable_leg_books(leg).is_none() {
+                        problems.push(format!("pair {}: leg {leg} has no USDT-terms source", p.symbol));
+                    }
+                }
+                continue;
             }
             if !self.assets.contains_key(&p.base) {
                 problems.push(format!("pair {}: base {} not an asset", p.symbol, p.base));
@@ -276,6 +284,21 @@ impl Registry {
     pub fn cex_for_base(&self, base: &str) -> Cex {
         self.assets.get(base).map_or(Cex::Bybit, |a| a.cex)
     }
+
+    /// The books a stable's USDT-terms price is read from, for a stable
+    /// cross's legs (today's `stableLegBooks`): none for Tether's own USDT
+    /// (it is 1), the Binance `<STABLE>USDT` book, or Kraken's
+    /// `<STABLE>/USD` over `USDT/USD`. `None`: no source.
+    pub fn stable_leg_books(&self, key: &str) -> Option<Vec<(Cex, &str)>> {
+        let t = self.tokens.get(key)?;
+        if t.is_usdt {
+            return Some(Vec::new());
+        }
+        if let Some(c) = &t.usdt_cross {
+            return Some(vec![(Cex::Binance, c.as_str())]);
+        }
+        t.usd_cross.as_deref().map(|c| vec![(Cex::Kraken, c), (Cex::Kraken, USDT_USD)])
+    }
 }
 
 pub fn is_mon_symbol(sym: &str) -> bool {
@@ -292,7 +315,7 @@ mod tests {
         assert_eq!(r.chain_id, 143);
         assert_eq!(r.tokens.len(), 30);
         assert_eq!(r.assets.len(), 24);
-        assert_eq!(r.pairs.len(), 161);
+        assert_eq!(r.pairs.len(), 164);
         // The unwrapped ANTx is asset ANTX: the wrapped share keeps the key ANTx.
         assert_eq!((r.assets["ANTX"].symbol.as_str(), r.assets["ANTx"].token.as_str()), ("ANTx", "WANTX"));
         assert_eq!(r.pair_of("ANTx/USDC").map(|p| p.base.as_str()), Some("ANTX"));
@@ -304,11 +327,45 @@ mod tests {
     }
 
     #[test]
-    fn stable_crosses_are_held_back() {
+    fn stable_crosses_and_their_leg_books() {
         let r = Registry::get();
-        assert_eq!(r.unported, ["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]);
-        assert!(r.pairs.iter().all(|p| !p.stable_cross));
-        assert!(r.pair_of("USDC/USDT0").is_none() && r.markets().all(|m| m != "USDT0/AUSD"));
+        let crosses: Vec<&str> = r.pairs.iter().filter(|p| p.stable_cross).map(|p| p.symbol.as_str()).collect();
+        assert_eq!(crosses, ["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]);
+        assert_eq!(r.pair_of("USDC/AUSD").map(|p| (p.base.as_str(), p.quote.as_str())), Some(("USDC", "AUSD")));
+        assert_eq!(r.stable_leg_books("USDT0"), Some(vec![]));
+        assert_eq!(r.stable_leg_books("USDC"), Some(vec![(Cex::Binance, "USDCUSDT")]));
+        assert_eq!(r.stable_leg_books("AUSD"), Some(vec![(Cex::Kraken, "AUSD/USD"), (Cex::Kraken, "USDT/USD")]));
+        assert_eq!(r.stable_leg_books("WBTC"), None, "no cross of any kind");
+    }
+
+    #[test]
+    fn a_stable_cross_must_join_two_priced_stables() {
+        let with = |f: &dyn Fn(&mut serde_json::Value)| {
+            let mut v: serde_json::Value = serde_json::from_str(REGISTRY_JSON).unwrap();
+            f(&mut v);
+            Registry::parse(&v.to_string())
+        };
+        let cross = |v: &serde_json::Value| {
+            v["pairs"].as_array().unwrap().iter().position(|p| p["symbol"] == "USDC/USDT0").unwrap()
+        };
+        let err = with(&|v| {
+            let i = cross(v);
+            v["pairs"][i]["quote"] = "WBTC".into();
+        })
+        .unwrap_err();
+        assert!(err.contains("two distinct stable tokens"), "{err}");
+        let err = with(&|v| {
+            let i = cross(v);
+            v["pairs"][i]["quote"] = "USDC".into();
+        })
+        .unwrap_err();
+        assert!(err.contains("two distinct stable tokens"), "{err}");
+        let err = with(&|v| {
+            v["tokens"]["USDT0"]["isUsdt"] = false.into();
+            v["tokens"]["USDT0"].as_object_mut().unwrap().remove("usdCross");
+        })
+        .unwrap_err();
+        assert!(err.contains("leg USDT0 has no USDT-terms source"), "{err}");
     }
 
     #[test]

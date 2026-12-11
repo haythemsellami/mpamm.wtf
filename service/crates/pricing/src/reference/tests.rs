@@ -129,6 +129,37 @@ fn a_missing_leg_makes_the_reference_unavailable() {
 }
 
 #[test]
+fn a_stable_cross_is_the_ratio_of_its_legs_usdt_prices() {
+    let f = market();
+    let r = Reference { registry: Registry::get(), ex: &f, rates: &Rate(1.0) };
+    // USDC from Binance USDCUSDT (not Bybit's, which a Bybit base reads);
+    // USDT0 is 1; AUSD is Kraken AUSD/USD over USDT/USD.
+    let ausd = 0.9990 / 1.0010;
+    for (market, want) in [("USDC/USDT0", 1.0001), ("USDC/AUSD", 1.0001 / ausd), ("USDT0/AUSD", 1.0 / ausd)] {
+        let got = r.mid_for_pair(market);
+        assert!(close(got, want), "{market}: got {got}, want {want}");
+    }
+    assert!(close(r.usdt_per_stable("USDT0"), 1.0) && r.usdt_per_stable("WBTC") == 0.0);
+    let rows = r.quote(&[1_000.0], None, &Fees::default(), 0.0);
+    assert!(rows.iter().all(|row| !row.market.contains("USDT0/") && row.market != "USDC/AUSD"), "no book, no rows");
+
+    // A down leg book unmarks every cross priced from it, never pegs it at 1.
+    for (book, unmarked, kept) in [
+        ((Cex::Binance, "USDCUSDT"), &["USDC/USDT0", "USDC/AUSD"][..], "USDT0/AUSD"),
+        ((Cex::Kraken, "AUSD/USD"), &["USDC/AUSD", "USDT0/AUSD"][..], "USDC/USDT0"),
+        ((Cex::Kraken, "USDT/USD"), &["USDC/AUSD", "USDT0/AUSD"][..], "USDC/USDT0"),
+    ] {
+        let mut f = market();
+        f.mids.remove(&book);
+        let r = Reference { registry: Registry::get(), ex: &f, rates: &Rate(1.0) };
+        for m in unmarked {
+            assert_eq!(r.mid_for_pair(m), 0.0, "{m} without {book:?}");
+        }
+        assert!(r.mid_for_pair(kept) > 0.0, "{kept} doesn't read {book:?}");
+    }
+}
+
+#[test]
 fn settled_usd_keeps_a_closed_markets_last_price() {
     let mut f = market();
     f.mids.remove(&(Cex::Kraken, "SPYx/USD"));

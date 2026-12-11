@@ -238,6 +238,9 @@ pub fn supports(registry: &Registry, market: &str) -> bool {
 /// `Reference` reads from the live books.
 pub fn legs(registry: &Registry, market: &str) -> Option<Vec<Leg>> {
     let pair = registry.pair_of(market)?;
+    if pair.stable_cross {
+        return stable_cross_legs(registry, pair);
+    }
     let base = registry.asset_of(&pair.base)?;
     if base.cex == Cex::Kraken {
         return None;
@@ -263,6 +266,25 @@ pub fn legs(registry: &Registry, market: &str) -> Option<Vec<Leg>> {
         add(q.cex, &q.cex_symbol, Role::Base);
     } else if let Some(cross) = registry.tokens.get(&pair.quote).and_then(|t| t.usdt_cross.as_deref()) {
         add(if base.cex == Cex::Binance { Cex::Binance } else { Cex::Bybit }, cross, Role::Slow);
+    }
+    Some(out)
+}
+
+/// A stable cross's legs: each leg's USDT-terms books as 1-second closes,
+/// like a base (every markout offset inside a minute reads its own second).
+/// Only Binance books have a keyless archive, so a cross with a leg read
+/// from Kraken (AUSD) is marked live only.
+fn stable_cross_legs(registry: &Registry, pair: &Pair) -> Option<Vec<Leg>> {
+    let mut out: Vec<Leg> = Vec::new();
+    for leg in [&pair.base, &pair.quote] {
+        for (cex, symbol) in registry.stable_leg_books(leg)? {
+            if cex != Cex::Binance {
+                return None;
+            }
+            if !out.iter().any(|l| l.cex == cex && l.symbol == symbol) {
+                out.push(Leg { cex, symbol: symbol.to_string(), role: Role::Base });
+            }
+        }
     }
     Some(out)
 }
