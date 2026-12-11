@@ -28,7 +28,7 @@ const port = server.port ?? server.address!().port;
 const sock = net.connect(port, '127.0.0.1');
 let buf = Buffer.alloc(0); let handshake = ''; let upgraded = false;
 const frames: Array<{ rsv1: boolean; opcode: number; wire: number; payload: number; json?: number }> = [];
-sock.on('data', (chunk) => {
+sock.on('data', (chunk: Buffer) => {
   buf = Buffer.concat([buf, chunk]);
   if (!upgraded) {
     const end = buf.indexOf('\r\n\r\n');

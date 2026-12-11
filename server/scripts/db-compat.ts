@@ -5,7 +5,7 @@
 // store's write paths, `dump` prints every read path as JSON, `schema` prints
 // sqlite_master plus the file-level PRAGMAs read with this runtime's own
 // driver. Diff the output across runtimes.
-import { seed, append, dumpStore } from './db-compat-lib.ts';
+import { seed, append, dumpStore } from './db-compat-lib';
 
 const [mode, path] = process.argv.slice(2);
 if (mode === 'schema') {

@@ -13,7 +13,7 @@ export async function rawWs(port: number, headers: Record<string, string> = {}) 
   let upgraded = false;
   const frames: WireFrame[] = [];
   let notify = () => {};
-  sock.on('data', (chunk) => {
+  sock.on('data', (chunk: Buffer) => {
     buf = Buffer.concat([buf, chunk]);
     if (!upgraded) {
       const end = buf.indexOf('\r\n\r\n');
