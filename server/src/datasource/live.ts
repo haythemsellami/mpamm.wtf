@@ -2053,7 +2053,7 @@ export class LiveDataSource extends BaseSource {
     onRpcEvent((e) => this.noteOnce(e.code, e.msg));
     if (hasDedicatedArchive) onArchiveRpcEvent((e) => this.noteOnce(e.code, e.msg));
     // Fail fast when NO endpoint serves or the primary is on the wrong chain
-    // (docs/architecture.md: operations) rather than half-start; a dead primary
+    // (docs/legacy/architecture.md: operations) rather than half-start; a dead primary
     // with a healthy backup boots degraded instead of failing.
     const probe = await probeChain();
     if (!probe.ok) throw new Error(`Monad RPC sanity check failed (${probe.reason}). Set DATA_SOURCE=sim to run offline.`);
@@ -4700,7 +4700,7 @@ export class LiveDataSource extends BaseSource {
         explained: (id, since, except) => this.notes.holds('venue.quote.unavailable', id, since, except),
       });
     }
-    annotateCex(venueRows, refRows); // docs/architecture.md: fill stream — matched per market, so each venue row hits its pair's CEX
+    annotateCex(venueRows, refRows); // docs/legacy/architecture.md: fill stream — matched per market, so each venue row hits its pair's CEX
     const rows = [...venueRows, ...refRows];
     const present = new Set(rows.map((row) => row.venueId));
     const expected = new Set([

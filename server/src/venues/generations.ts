@@ -13,7 +13,7 @@ import type { AdapterContext, EntryPoint, GasRevision, GasSource, HistoryRevisio
  * keys (`<gen>:<key>`) and hands each generation back exactly what it asked
  * for. A retired generation stays decode-capable for lifetime replays and
  * declares a bounded span (LogSource.untilBlock), so the core never fetches it
- * live. See docs/adapters.md → Retiring contracts.
+ * live. See docs/legacy/adapters.md → Retiring contracts.
  */
 export type VenueGeneration = Omit<VenueAdapter, 'venues' | 'backfill' | 'backfillFromUtc' | 'historyRevisions' | 'gasRevisions'>;
 

@@ -14,7 +14,7 @@ import type { MulticallOutcome, QuoteHealthReport } from './quote-health.js';
  * `registry.ts` — no core edits. An adapter can source its data fully on-chain,
  * from a subgraph, or a mix; it just has to return the shared shapes.
  *
- * See docs/adapters.md for a walkthrough and `_template.ts` for a copy-paste stub.
+ * See docs/legacy/adapters.md for a walkthrough and `_template.ts` for a copy-paste stub.
  */
 
 /** Shared infrastructure handed to every adapter — use these instead of importing
@@ -82,7 +82,7 @@ export interface LogSource {
    *  block, a retired contract's last activity. Unset = unbounded. The core
    *  never fetches the source outside it (tail, volume backfill, markout
    *  onboarding): a retired generation costs zero RPC yet stays replayable
-   *  (docs/adapters.md → Retiring contracts). A bound is a PROMISE, not a
+   *  (docs/legacy/adapters.md → Retiring contracts). A bound is a PROMISE, not a
    *  filter — logs outside it are never seen, so declare one only where the
    *  chain proves the contract inert beyond it. */
   fromBlock?: bigint;
@@ -345,7 +345,7 @@ export interface ReferenceRegistry {
   /** the CEX reference mid for a PAIR, expressed in the pair's own terms:
    *  base book mid converted for USD/USDT, base/quote wrapper bases, and
    *  the quote asset or stable cross. This is the bps anchor + markout mark —
-   *  like-for-like with what actually trades on-chain (docs/architecture.md: pair-terms reference). */
+   *  like-for-like with what actually trades on-chain (docs/legacy/architecture.md: pair-terms reference). */
   midForPair(market: string): number;
   /** The mid of one book a stable/stable cross's leg is read from
    *  (stableLegBooks: Binance USDCUSDT, Kraken AUSD/USD and USDT/USD). 0 while
