@@ -1,10 +1,10 @@
-import { describe, expect, it, vi } from 'bun:test';
+import { describe, expect, it, mock } from 'bun:test';
 import type { DailyVolume, Fill, MarketState, QuoteSnapshot } from '@shared';
 import { BaseSource, type DepthPublication } from '../index.js';
 
 class DemandSource extends BaseSource {
   readonly mode = 'sim' as const;
-  readonly demand = vi.fn<(market: string, active: boolean) => void>();
+  readonly demand = mock<(market: string, active: boolean) => void>();
 
   start(): Promise<void> { return Promise.resolve(); }
   stop(): void {}
@@ -26,8 +26,8 @@ const publication = (block: number): DepthPublication => ({
 describe('depth demand fanout', () => {
   it('runs one market producer for any number of viewers and stops after the last leaves', () => {
     const source = new DemandSource();
-    const first = vi.fn();
-    const second = vi.fn();
+    const first = mock();
+    const second = mock();
 
     const closeFirst = source.watchDepth('MON/USDC', first);
     const closeSecond = source.watchDepth('MON/USDC', second);
@@ -47,7 +47,7 @@ describe('depth demand fanout', () => {
   it('replays the last completed curve immediately while fresh work warms', () => {
     const source = new DemandSource();
     source.publish(publication(20));
-    const viewer = vi.fn();
+    const viewer = mock();
 
     const close = source.watchDepth('MON/USDC', viewer);
 

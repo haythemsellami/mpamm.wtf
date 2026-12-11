@@ -5,17 +5,21 @@
 // Runs the REAL Metric adapter through the REAL tailFills() against a mocked
 // chain, so it pins the core/adapter contract the fix relies on: a decode
 // throw holds the cursor, and the retry re-snapshots logSources().
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { freshImport, mockModule, restoreModules, stubEnv, unstubAllEnvs } from '@shared/test-utils';
 import { TOKENS } from '@shared';
 
 const paths: string[] = [];
+// exports (copied before this file replaces them) and put them back after the last test.
+afterAll(restoreModules);
+
 afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.resetModules();
-  vi.clearAllMocks();
+  unstubAllEnvs();
+  mock.clearAllMocks();
   for (const path of paths.splice(0)) {
     try { unlinkSync(path); } catch { /* already removed */ }
   }
@@ -46,17 +50,19 @@ const chainLogs = (address: string | string[]) => {
 async function setup() {
   const path = join(tmpdir(), `metric-reread-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
   paths.push(path);
-  vi.stubEnv('DB_PATH', path);
-  vi.stubEnv('BACKFILL', 'off');
-  vi.stubEnv('MARKOUT_BACKFILL', 'off');
-  vi.stubEnv('GAS_METRIC', 'off');
-  vi.stubEnv('DEPTH', 'off');
-  vi.resetModules();
+  stubEnv('DB_PATH', path);
+  stubEnv('BACKFILL', 'off');
+  stubEnv('MARKOUT_BACKFILL', 'off');
+  stubEnv('GAS_METRIC', 'off');
+  stubEnv('DEPTH', 'off');
+  // config.ts reads the env once, on first import: re-read it under this test's env
+  const config = { ...(await freshImport<typeof import('../config.js')>(fileURLToPath(new URL('../config.ts', import.meta.url)))) };
+  await mockModule(import.meta, '../config.js', () => config);
 
   // The v1 factory lists one pool at boot and NEW once it exists; every pool is
   // a funded WMON/USDC pool with a price.
   let listed = [WMON_POOL];
-  const multicall = vi.fn(async ({ contracts, allowFailure }: any) => {
+  const multicall = mock(async ({ contracts, allowFailure }: any) => {
     const out = contracts.map((c: any) => {
       if (c.functionName === 'idxToPool') return { status: 'success', result: listed[Number(c.args[0]) - 1] };
       if (c.functionName === 'getImmutables') return { status: 'success', result: { factory: FACTORY, token0: TOKENS.WMON.address, token1: TOKENS.USDC.address, immutablePriceProvider: '0x' + 'b'.repeat(40) } };
@@ -68,10 +74,10 @@ async function setup() {
     });
     return allowFailure === false ? out.map((r: any) => r.result) : out;
   });
-  const readContract = vi.fn(async ({ functionName }: any) => (functionName === 'nextPoolIdx' ? BigInt(listed.length + 1) : 1n));
-  const getHead = vi.fn(async () => B + 100n);
-  const getLogsChunked = vi.fn(async ({ address }: any) => chainLogs(address));
-  vi.doMock('../chain/rpc.js', () => ({
+  const readContract = mock(async ({ functionName }: any) => (functionName === 'nextPoolIdx' ? BigInt(listed.length + 1) : 1n));
+  const getHead = mock(async () => B + 100n);
+  const getLogsChunked = mock(async ({ address }: any) => chainLogs(address));
+  await mockModule(import.meta, '../chain/rpc.js', () => ({
     hotHeadEndpoint: () => ({ generation: 0 }),
     resolveQuoteBlock: async (number: bigint, identity = {}) => ({ number, hash: `0x${number.toString(16).padStart(64, '0')}`, generation: 0, ...identity }),
     monad: { blockTime: 300 },
@@ -80,35 +86,35 @@ async function setup() {
     headClient: { getBlockNumber: getHead },
     archiveClient: {},
     getLogsChunked,
-    probeChain: vi.fn(async () => ({ ok: true, block: 100 })),
-    probeArchiveChain: vi.fn(async () => ({ ok: true, block: 100 })),
-    blockAtOrAfter: vi.fn(),
-    onRpcEvent: vi.fn(),
-    onArchiveRpcEvent: vi.fn(),
+    probeChain: mock(async () => ({ ok: true, block: 100 })),
+    probeArchiveChain: mock(async () => ({ ok: true, block: 100 })),
+    blockAtOrAfter: mock(),
+    onRpcEvent: mock(),
+    onArchiveRpcEvent: mock(),
     rpcStatus: () => ({ active: 'primary', degraded: false, down: false }),
     rpcGeneration: () => 0,
     archiveRpcStatus: () => ({ active: 'archive', degraded: false, down: false }),
     archiveRpcGeneration: () => 0,
     hasDedicatedArchive: true,
   }));
-  vi.doMock('../chain/heads.js', () => ({ HotHeadWatcher: class {} }));
-  const { createMetricAdapter } = await import('../venues/metric.js');
+  await mockModule(import.meta, '../chain/heads.js', () => ({ HotHeadWatcher: class {} }));
+  const { createMetricAdapter } = await freshImport<typeof import('../venues/metric.js')>(fileURLToPath(new URL('../venues/metric.ts', import.meta.url)));
   const metric = createMetricAdapter();
-  vi.doMock('../venues/registry.js', () => ({
+  await mockModule(import.meta, '../venues/registry.js', () => ({
     ADAPTERS: [metric],
     REFERENCES: {
-      start: vi.fn(async () => {}), stop: vi.fn(),
-      assetUsd: vi.fn(() => 1), changePctFor: vi.fn(() => 0), midForPair: vi.fn(() => 1),
-      quote: vi.fn(() => []), metas: () => [],
+      start: mock(async () => {}), stop: mock(),
+      assetUsd: mock(() => 1), changePctFor: mock(() => 0), midForPair: mock(() => 1),
+      quote: mock(() => []), metas: () => [],
     },
     venueMeta: () => metric.venues(),
     venueIds: () => new Set(['metric']),
     allVenueIds: () => ['metric'],
     allAdapterVenueIds: () => new Set(['metric']),
-    validateRegistry: vi.fn(),
+    validateRegistry: mock(),
   }));
 
-  const { LiveDataSource } = await import('../datasource/live.js');
+  const { LiveDataSource } = await freshImport<typeof import('../datasource/live.js')>(fileURLToPath(new URL('../datasource/live.ts', import.meta.url)));
   const source = new LiveDataSource() as any;
   source.knownVenueIds = new Set(['metric']);
   await metric.discover(source.ctxFor(metric));   // boot discovery: the factory lists the WMON pool only

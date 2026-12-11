@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, jest, mock } from 'bun:test';
+import { advanceTimersAsync } from '@shared/test-utils';
 import { HotHeadWatcher } from '../heads.js';
 
 class FakeSocket extends EventEmitter {
@@ -10,14 +11,14 @@ class FakeSocket extends EventEmitter {
 }
 
 afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
+  jest.useRealTimers();
+  mock.restore();
 });
 
 describe('HotHeadWatcher', () => {
   it('polls below block cadence and emits only monotonically newer heads', async () => {
-    vi.useFakeTimers();
-    const getBlockNumber = vi.fn()
+    jest.useFakeTimers();
+    const getBlockNumber = mock()
       .mockResolvedValueOnce(100n)
       .mockResolvedValueOnce(100n)
       .mockResolvedValueOnce(99n)
@@ -26,20 +27,20 @@ describe('HotHeadWatcher', () => {
     const watcher = new HotHeadWatcher({ getBlockNumber } as any, { pollMs: 75 });
 
     watcher.start({ onBlock: (block) => seen.push(block) });
-    await vi.advanceTimersByTimeAsync(225);
+    await advanceTimersAsync(225);
 
     expect(seen).toEqual([100n, 101n]);
     watcher.stop();
   });
 
   it('subscribes to newHeads, dedupes it against HTTP, and falls back safely', async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const socket = new FakeSocket();
     const seen: Array<{ block: bigint; source: string }> = [];
-    const fallback = vi.fn();
-    const connected = vi.fn();
+    const fallback = mock();
+    const connected = mock();
     const watcher = new HotHeadWatcher(
-      { getBlockNumber: vi.fn(async () => 100n) } as any,
+      { getBlockNumber: mock(async () => 100n) } as any,
       { pollMs: 75, wsUrl: 'wss://credential-bearing.example/ws/key', openSocket: () => socket as any },
     );
 
@@ -48,7 +49,7 @@ describe('HotHeadWatcher', () => {
       onWsConnected: connected,
       onWsFallback: fallback,
     });
-    await vi.advanceTimersByTimeAsync(0);
+    await advanceTimersAsync(0);
     socket.emit('open');
     expect(JSON.parse(socket.sent[0])).toMatchObject({ method: 'eth_chainId', params: [] });
     socket.emit('message', JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x8f' }));
@@ -65,22 +66,22 @@ describe('HotHeadWatcher', () => {
   });
 
   it('reconnects after failure and reports recovery only once a new head arrives', async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const first = new FakeSocket();
     const second = new FakeSocket();
     const sockets = [first, second];
-    const fallback = vi.fn();
-    const recovered = vi.fn();
+    const fallback = mock();
+    const recovered = mock();
     const watcher = new HotHeadWatcher(
-      { getBlockNumber: vi.fn(async () => 100n) } as any,
+      { getBlockNumber: mock(async () => 100n) } as any,
       { pollMs: 75, wsUrl: 'wss://example.invalid/ws', openSocket: () => sockets.shift() as any },
     );
 
-    watcher.start({ onBlock: vi.fn(), onWsFallback: fallback, onWsRecovered: recovered });
+    watcher.start({ onBlock: mock(), onWsFallback: fallback, onWsRecovered: recovered });
     first.emit('error', new Error('upgrade failed'));
     expect(fallback).toHaveBeenCalledOnce();
 
-    await vi.advanceTimersByTimeAsync(1_000);
+    await advanceTimersAsync(1_000);
     second.emit('open');
     second.emit('message', JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x8f' }));
     second.emit('message', JSON.stringify({ jsonrpc: '2.0', id: 2, result: '0xsub' }));
@@ -91,9 +92,9 @@ describe('HotHeadWatcher', () => {
   });
 
   it('ignores buffered heads from a socket after it has been detached', async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const socket = new FakeSocket();
-    const getBlockNumber = vi.fn().mockResolvedValueOnce(100n).mockResolvedValue(101n);
+    const getBlockNumber = mock().mockResolvedValueOnce(100n).mockResolvedValue(101n);
     const seen: Array<{ block: bigint; source: string }> = [];
     const watcher = new HotHeadWatcher(
       { getBlockNumber } as any,
@@ -101,7 +102,7 @@ describe('HotHeadWatcher', () => {
     );
 
     watcher.start({ onBlock: (block, source) => seen.push({ block, source }) });
-    await vi.advanceTimersByTimeAsync(0);
+    await advanceTimersAsync(0);
     socket.emit('open');
     socket.emit('message', JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x8f' }));
     socket.emit('message', JSON.stringify({ jsonrpc: '2.0', id: 2, result: '0xsub' }));
@@ -110,24 +111,24 @@ describe('HotHeadWatcher', () => {
     // A detached connection can still deliver data already queued by the
     // socket implementation. It must not advance the monotonic head cursor.
     socket.emit('message', JSON.stringify({ method: 'eth_subscription', params: { subscription: '0xsub', result: { number: '0x989680' } } }));
-    await vi.advanceTimersByTimeAsync(75);
+    await advanceTimersAsync(75);
 
     expect(seen).toEqual([{ block: 100n, source: 'http' }, { block: 101n, source: 'http' }]);
     watcher.stop();
   });
 
   it('rejects a WebSocket from the wrong chain before it can publish a head', async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const socket = new FakeSocket();
     const seen: bigint[] = [];
-    const fallback = vi.fn();
+    const fallback = mock();
     const watcher = new HotHeadWatcher(
-      { getBlockNumber: vi.fn(async () => 100n) } as any,
+      { getBlockNumber: mock(async () => 100n) } as any,
       { pollMs: 75, wsUrl: 'wss://example.invalid/ws', openSocket: () => socket as any },
     );
 
     watcher.start({ onBlock: (block) => seen.push(block), onWsFallback: fallback });
-    await vi.advanceTimersByTimeAsync(0);
+    await advanceTimersAsync(0);
     socket.emit('open');
     socket.emit('message', JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x1' }));
     socket.emit('message', JSON.stringify({ method: 'eth_subscription', params: { subscription: '0xsub', result: { number: '0x989680' } } }));
@@ -138,16 +139,16 @@ describe('HotHeadWatcher', () => {
   });
 
   it('keeps HTTP polling alive when socket creation fails synchronously', async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const seen: bigint[] = [];
-    const fallback = vi.fn();
+    const fallback = mock();
     const watcher = new HotHeadWatcher(
-      { getBlockNumber: vi.fn(async () => 100n) } as any,
+      { getBlockNumber: mock(async () => 100n) } as any,
       { pollMs: 75, wsUrl: 'not-a-url', openSocket: () => { throw new Error('invalid URL'); } },
     );
 
     watcher.start({ onBlock: (block) => seen.push(block), onWsFallback: fallback });
-    await vi.advanceTimersByTimeAsync(0);
+    await advanceTimersAsync(0);
 
     expect(seen).toEqual([100n]);
     expect(fallback).toHaveBeenCalledOnce();
@@ -155,11 +156,11 @@ describe('HotHeadWatcher', () => {
   });
 
   it('ignores malformed notifications without disrupting subsequent heads', async () => {
-    vi.useFakeTimers();
-    const socket = new FakeSocket(), seen = vi.fn();
-    const watcher = new HotHeadWatcher({ getBlockNumber: vi.fn(async () => 100n) } as any,
+    jest.useFakeTimers();
+    const socket = new FakeSocket(), seen = mock();
+    const watcher = new HotHeadWatcher({ getBlockNumber: mock(async () => 100n) } as any,
       { pollMs: 75, wsUrl: 'wss://example.invalid', openSocket: () => socket as any });
-    watcher.start({ onBlock: seen }); await vi.advanceTimersByTimeAsync(0);
+    watcher.start({ onBlock: seen }); await advanceTimersAsync(0);
     socket.emit('open'); socket.emit('message', JSON.stringify({ id: 1, result: '0x8f' }));
     socket.emit('message', JSON.stringify({ id: 2, result: '0xsub' }));
     for (const raw of ['null', 'true', '[]', '{']) expect(() => socket.emit('message', raw)).not.toThrow();
@@ -170,13 +171,13 @@ describe('HotHeadWatcher', () => {
     watcher.stop();
   });
   it('falls back to standard heads when the provider lacks Monad subscriptions', async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const socket = new FakeSocket();
-    const seen = vi.fn();
-    const watcher = new HotHeadWatcher({ getBlockNumber: vi.fn(async () => 100n) } as any,
+    const seen = mock();
+    const watcher = new HotHeadWatcher({ getBlockNumber: mock(async () => 100n) } as any,
       { pollMs: 75, wsUrl: 'wss://example.invalid', openSocket: () => socket as any });
     watcher.start({ onBlock: seen });
-    await vi.advanceTimersByTimeAsync(0);
+    await advanceTimersAsync(0);
     socket.emit('open');
     socket.emit('message', JSON.stringify({ id: 1, result: '0x8f' }));
     socket.emit('message', JSON.stringify({ id: 2, error: { code: -32602 } }));
@@ -188,13 +189,13 @@ describe('HotHeadWatcher', () => {
   });
 
   it('replaces a proposal, dedupes commitment upgrades and rejects a losing proposal after finality', async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const socket = new FakeSocket();
-    const seen = vi.fn(), replaced = vi.fn();
-    const watcher = new HotHeadWatcher({ getBlockNumber: vi.fn(async () => 99n) } as any,
+    const seen = mock(), replaced = mock();
+    const watcher = new HotHeadWatcher({ getBlockNumber: mock(async () => 99n) } as any,
       { pollMs: 75, wsUrl: 'wss://example.invalid', openSocket: () => socket as any });
     watcher.start({ onBlock: seen, onReplaced: replaced });
-    await vi.advanceTimersByTimeAsync(0);
+    await advanceTimersAsync(0);
     socket.emit('open'); socket.emit('message', JSON.stringify({ id: 1, result: '0x8f' }));
     socket.emit('message', JSON.stringify({ id: 2, result: '0xsub' }));
     const hashA = `0x${'a'.repeat(64)}`, hashB = `0x${'b'.repeat(64)}`;
@@ -212,22 +213,22 @@ describe('HotHeadWatcher', () => {
   });
 
   it.each(['Finalized', 'Verified'] as const)('retains %s commitment after reconnecting to standard heads', async (commitState) => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const native = new FakeSocket(), standard = new FakeSocket();
     const sockets = [native, standard];
-    const seen = vi.fn(), replaced = vi.fn();
-    const watcher = new HotHeadWatcher({ getBlockNumber: vi.fn(async () => 99n) } as any,
+    const seen = mock(), replaced = mock();
+    const watcher = new HotHeadWatcher({ getBlockNumber: mock(async () => 99n) } as any,
       { pollMs: 75, wsUrl: 'wss://example.invalid', openSocket: () => sockets.shift() as any });
     const hash = `0x${'a'.repeat(64)}`, losingHash = `0x${'b'.repeat(64)}`;
     watcher.start({ onBlock: seen, onReplaced: replaced });
     try {
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceTimersAsync(0);
       native.emit('open'); native.emit('message', JSON.stringify({ id: 1, result: '0x8f' }));
       native.emit('message', JSON.stringify({ id: 2, result: 'native' }));
       native.emit('message', JSON.stringify({ method: 'eth_subscription', params: { subscription: 'native',
         result: { number: '0x64', hash, blockId: hash, commitState } } }));
       native.close();
-      await vi.advanceTimersByTimeAsync(1_000);
+      await advanceTimersAsync(1_000);
       standard.emit('open'); standard.emit('message', JSON.stringify({ id: 1, result: '0x8f' }));
       standard.emit('message', JSON.stringify({ id: 2, error: { code: -32602 } }));
       standard.emit('message', JSON.stringify({ id: 3, result: 'standard' }));
@@ -243,19 +244,19 @@ describe('HotHeadWatcher', () => {
   });
 
   it('pairs the socket with the active HTTP generation and discards a late primary head', async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const a = new FakeSocket(), b = new FakeSocket();
     let endpoint = { generation: 0, wsUrl: 'wss://primary.invalid' };
-    const openSocket = vi.fn((url) => (url === endpoint.wsUrl && endpoint.generation === 0 ? a : b) as any);
-    const seen = vi.fn();
-    const watcher = new HotHeadWatcher({ getBlockNumber: vi.fn(async () => 100n) } as any,
+    const openSocket = mock((url) => (url === endpoint.wsUrl && endpoint.generation === 0 ? a : b) as any);
+    const seen = mock();
+    const watcher = new HotHeadWatcher({ getBlockNumber: mock(async () => 100n) } as any,
       { pollMs: 75, endpoint: () => endpoint, openSocket });
-    watcher.start({ onBlock: seen }); await vi.advanceTimersByTimeAsync(0);
+    watcher.start({ onBlock: seen }); await advanceTimersAsync(0);
     a.emit('open'); a.emit('message', JSON.stringify({ id: 1, result: '0x8f' }));
     a.emit('message', JSON.stringify({ id: 2, result: '0xsub' }));
     endpoint = { generation: 1, wsUrl: 'wss://backup.invalid' };
     a.emit('message', JSON.stringify({ method: 'eth_subscription', params: { subscription: '0xsub', result: { number: '0xffff' } } }));
-    await vi.advanceTimersByTimeAsync(75);
+    await advanceTimersAsync(75);
     expect(openSocket.mock.calls.map((c) => c[0])).toEqual(['wss://primary.invalid', 'wss://backup.invalid']);
     expect(seen.mock.calls.map((c) => c[0])).toEqual([100n, 100n]);
     expect(seen.mock.lastCall?.[3]).toMatchObject({ generation: 1 });
@@ -263,12 +264,12 @@ describe('HotHeadWatcher', () => {
   });
 
   it('invalidates an HTTP-first quote when WS reports a different proposal at the same height', async () => {
-    vi.useFakeTimers();
-    const socket = new FakeSocket(), seen = vi.fn(), replaced = vi.fn();
-    const watcher = new HotHeadWatcher({ getBlockNumber: vi.fn(async () => 100n) } as any,
+    jest.useFakeTimers();
+    const socket = new FakeSocket(), seen = mock(), replaced = mock();
+    const watcher = new HotHeadWatcher({ getBlockNumber: mock(async () => 100n) } as any,
       { pollMs: 75, wsUrl: 'wss://example.invalid', openSocket: () => socket as any });
     watcher.start({ onBlock: seen, onReplaced: replaced });
-    await vi.advanceTimersByTimeAsync(0);
+    await advanceTimersAsync(0);
     const resolved = { ...watcher.identity(100n), hash: `0x${'a'.repeat(64)}` as `0x${string}` };
     expect(watcher.rememberResolved(100n, resolved)).toBe(true);
     socket.emit('open'); socket.emit('message', JSON.stringify({ id: 1, result: '0x8f' }));
@@ -284,19 +285,19 @@ describe('HotHeadWatcher', () => {
   });
 
   it('reconnects an acknowledged socket that stops sending while HTTP continues', async () => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const socket = new FakeSocket(), next = new FakeSocket(), sockets = [socket, next];
-    const fallback = vi.fn(), seen = vi.fn();
-    const watcher = new HotHeadWatcher({ getBlockNumber: vi.fn(async () => 100n) } as any,
+    const fallback = mock(), seen = mock();
+    const watcher = new HotHeadWatcher({ getBlockNumber: mock(async () => 100n) } as any,
       { pollMs: 75, wsUrl: 'wss://example.invalid', openSocket: () => sockets.shift() as any });
     watcher.start({ onBlock: seen, onWsFallback: fallback });
     socket.emit('open'); socket.emit('message', JSON.stringify({ id: 1, result: '0x8f' }));
     socket.emit('message', JSON.stringify({ id: 2, result: '0xsub' }));
-    await vi.advanceTimersByTimeAsync(3_100);
+    await advanceTimersAsync(3_100);
     expect(fallback).toHaveBeenCalledOnce();
     // The previous socket's silence must not cancel a new handshake while
     // HTTP watchdog polls run during its connection/chain/subscription setup.
-    await vi.advanceTimersByTimeAsync(1_600);
+    await advanceTimersAsync(1_600);
     next.emit('open'); next.emit('message', JSON.stringify({ id: 1, result: '0x8f' }));
     next.emit('message', JSON.stringify({ id: 2, result: '0xsub' }));
     next.emit('message', JSON.stringify({ method: 'eth_subscription', params: { subscription: '0xsub', result: { number: '0x65' } } }));
@@ -305,11 +306,11 @@ describe('HotHeadWatcher', () => {
   });
 
   it('moves back to a corrected ancestor instead of quoting its abandoned descendant', async () => {
-    vi.useFakeTimers();
-    const socket = new FakeSocket(), seen = vi.fn();
-    const watcher = new HotHeadWatcher({ getBlockNumber: vi.fn(async () => 99n) } as any,
+    jest.useFakeTimers();
+    const socket = new FakeSocket(), seen = mock();
+    const watcher = new HotHeadWatcher({ getBlockNumber: mock(async () => 99n) } as any,
       { pollMs: 75, wsUrl: 'wss://example.invalid', openSocket: () => socket as any });
-    watcher.start({ onBlock: seen }); await vi.advanceTimersByTimeAsync(0);
+    watcher.start({ onBlock: seen }); await advanceTimersAsync(0);
     socket.emit('open'); socket.emit('message', JSON.stringify({ id: 1, result: '0x8f' }));
     socket.emit('message', JSON.stringify({ id: 2, result: '0xsub' }));
     const head = (number: string, letter: string) => socket.emit('message', JSON.stringify({ method: 'eth_subscription',

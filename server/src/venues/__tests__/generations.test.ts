@@ -2,14 +2,14 @@
 // composer must stay invisible to the core — namespaced keys in, each
 // generation's own bundle out — and must never let a partial view escape
 // (a missing source or a partial gas set is how history silently goes wrong).
-import { describe, expect, it, vi } from 'bun:test';
+import { describe, expect, it, mock } from 'bun:test';
 import { composeGenerations, type VenueGeneration } from '../generations.js';
 
 const META = { id: 'v', name: 'V', color: { light: '#000', dark: '#fff' }, kind: 'amm' as const, role: 'venue' as const };
 const gen = (over: Partial<VenueGeneration> = {}): VenueGeneration => ({
-  discover: vi.fn(async () => {}),
+  discover: mock(async () => {}),
   logSources: () => [{ key: 'swap', address: '0x0000000000000000000000000000000000000001', events: [] }],
-  decode: vi.fn(async () => []),
+  decode: mock(async () => []),
   ...over,
 });
 

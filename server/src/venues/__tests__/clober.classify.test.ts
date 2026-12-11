@@ -5,8 +5,9 @@
 // chain now says which books are the vault's (LiquidityVault.bookPair), so the
 // subgraph only decides what is quoted at boot. Fixtures are recorded from
 // Monad; fetch and the RPC client are stubbed, so there is no network.
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, mock } from 'bun:test';
 import { ADDR } from '@shared';
+import { stubGlobal, unstubAllGlobals } from '@shared/test-utils';
 import { CLOBER_VAULT_ADOPTIONS, createCloberVaultAdapter, decodeCloberTake, type CloberBook } from '../clober.js';
 
 const GOLDSKY = 'https://api.goldsky.com/api/public/project_clsljw95chutg01w45cio46j0/subgraphs/v2-subgraph-monad/latest/gn';
@@ -61,7 +62,7 @@ type ChainBook = { pair: bigint; key: Key; pairedFrom?: bigint };
 type OpenLogs = { vaultOpen: any[]; bmOpen: any[] };
 /** Both subgraph endpoints down, exactly as on 2026-10-31. */
 function subgraphDown() {
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => (url === GOLDSKY
+  stubGlobal('fetch', mock(async (url: string) => (url === GOLDSKY
     ? new Response(JSON.stringify({ statusCode: 404, message: 'Subgraph not found.' }), { status: 404 })
     : new Response(JSON.stringify({ error: 'Too many requests' }), { status: 429 }))));
 }
@@ -117,7 +118,7 @@ async function bootWith(chain: Parameters<typeof chainWith>[0]) {
   return { adapter, decode, reads, notes, chain, scans };
 }
 
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { unstubAllGlobals(); });
 
 describe('Clober with its subgraph down at boot', () => {
   it('says discovery failed, and nothing about holding the tail', async () => {
@@ -136,7 +137,7 @@ describe('Clober with its subgraph down at boot', () => {
     const { decode, adapter } = await bootWith({ head: HEAD, books: { [MON_USDC]: { pair: BigInt(MON_USDC_MIRROR), key: MON_USDC_KEY } } });
     const fills = await decode({ take: [VAULT_TAKE] });
     const subgraphBook: CloberBook = { bookId: BigInt(MON_USDC), base: ZERO, quote: MON_USDC_KEY.quote.toLowerCase(), unitSize: 1n, baseSym: 'MON', quoteSym: 'USDC', isVault: true };
-    expect(fills).toEqual([decodeCloberTake(VAULT_TAKE, new Map([[MON_USDC, subgraphBook]]), TS)]);
+    expect(fills).toEqual([decodeCloberTake(VAULT_TAKE, new Map([[MON_USDC, subgraphBook]]), TS)!]);
     expect(fills[0]).toMatchObject({ venueId: 'clober-vault', market: 'MON/USDC', side: 'sell', id: `clb-${VAULT_TAKE.transactionHash}-6` });
     expect(fills[0].usd).toBeCloseTo(296.73068, 5);      // unit × unitSize / 1e6
     expect(fills[0].execPx).toBeCloseTo(0.023386190540000906, 12);

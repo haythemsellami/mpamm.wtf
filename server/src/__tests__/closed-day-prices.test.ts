@@ -5,7 +5,7 @@
 // 24.5% low. The decode case is BTR's own adapter on a recorded mainnet log.
 import { readFileSync } from 'node:fs';
 import { decodeEventLog } from 'viem';
-import { describe, expect, it, vi } from 'bun:test';
+import { describe, expect, it, mock } from 'bun:test';
 import type { Fill } from '@shared';
 import { ClosedDayPrices, type LivePrices } from '../closed-day-prices.js';
 import type { DayPrices } from '../history/cex.js';
@@ -23,7 +23,7 @@ const monLeg = (amount: number) => (pricer: UsdPricer) => pricer.usdForToken('WM
 
 describe('ClosedDayPrices', () => {
   it("values a leg at the asset's archived price for the day of the fill, not the live one", async () => {
-    const load = vi.fn(async (asset: string, day: string) => (asset === 'MON' && day === '2026-10-14' ? flat(0.0244) : null));
+    const load = mock(async (asset: string, day: string) => (asset === 'MON' && day === '2026-10-14' ? flat(0.0244) : null));
     const prices = new ClosedDayPrices(load);
     expect(await prices.decode(T, live, monLeg(10_000))).toBeCloseTo(244, 9); // live would say 150
     expect(load.mock.calls).toEqual([['MON', '2026-10-14']]);
@@ -42,18 +42,18 @@ describe('ClosedDayPrices', () => {
   });
 
   it('fetches nothing for a decode that prices no asset: a stable-quoted venue never touches an archive', async () => {
-    const load = vi.fn(async () => flat(1));
+    const load = mock(async () => flat(1));
     const prices = new ClosedDayPrices(load);
-    const decode = vi.fn((pricer: UsdPricer) => pricer.usdForToken('USDC', 168.286102));
+    const decode = mock((pricer: UsdPricer) => pricer.usdForToken('USDC', 168.286102));
     expect(await prices.decode(T, live, decode)).toBe(168.286102);
     expect(load).not.toHaveBeenCalled();
     expect(decode).toHaveBeenCalledTimes(1);
   });
 
   it('decodes again once the day is loaded, then once per window while it stays loaded', async () => {
-    const load = vi.fn(async () => flat(0.0244));
+    const load = mock(async () => flat(0.0244));
     const prices = new ClosedDayPrices(load);
-    const decode = vi.fn(monLeg(100));
+    const decode = mock(monLeg(100));
     await prices.decode(T, live, decode);
     expect(decode).toHaveBeenCalledTimes(2); // the first pass only found out what to load
     await prices.decode(T + 300_000, live, decode);
@@ -75,7 +75,7 @@ describe('ClosedDayPrices', () => {
 
   it('loads an asset the second pass turns to: the base leg, when the quote has no archive', async () => {
     // SPYx (Kraken) has no archive and its feed is cold, so the adapter falls back to the base leg
-    const load = vi.fn(async (asset: string) => (asset === 'ETH' ? flat(2_500) : null));
+    const load = mock(async (asset: string) => (asset === 'ETH' ? flat(2_500) : null));
     const prices = new ClosedDayPrices(load);
     const fallback = (pricer: UsdPricer) => pricer.usdForToken('SPYX', 2) || pricer.usdForToken('WETH', 0.4);
     expect(await prices.decode(T, live, fallback)).toBe(1_000);
@@ -84,19 +84,19 @@ describe('ClosedDayPrices', () => {
 
   it('keeps the live price for an asset no archive answers for, and says which', async () => {
     const prices = new ClosedDayPrices(async () => null);
-    const onLive = vi.fn();
+    const onLive = mock();
     expect(await prices.decode(T, live, monLeg(10_000), onLive)).toBe(150);
     expect(onLive.mock.calls).toEqual([['MON']]);
   });
 
   it('throws when the archive should answer and has not, and asks again on the retry', async () => {
     let published = false;
-    const load = vi.fn(async () => {
+    const load = mock(async () => {
       if (!published) throw new Error('bybit book archive MONUSDT 2026-10-14 is not published yet');
       return flat(0.0244);
     });
     const prices = new ClosedDayPrices(load);
-    const onLive = vi.fn();
+    const onLive = mock();
     await expect(prices.decode(T, live, monLeg(100), onLive)).rejects.toThrow(/not published yet/);
     expect(onLive).not.toHaveBeenCalled(); // held, never priced from today
     published = true;

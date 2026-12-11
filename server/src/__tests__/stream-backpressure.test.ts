@@ -4,7 +4,7 @@
 // half-dead TCP) accumulated every pushed frame in OUR heap — ~330MB/hour at
 // the current tick size. These lock in the policy: healthy clients are never
 // cut, hopeless ones always are.
-import { describe, expect, it, vi } from 'bun:test';
+import { describe, expect, it, mock } from 'bun:test';
 import { MAX_BACKLOG_BYTES, streamAction, trySseWrite } from '../server.js';
 
 const QUOTE_TICK_BYTES = 46_000; // measured on prod: 170 rows ≈ 46KB
@@ -41,11 +41,12 @@ describe('streamAction', () => {
 });
 
 describe('trySseWrite', () => {
-  const response = (overrides: Record<string, unknown> = {}) => ({
+  type Overrides = Partial<{ destroyed: boolean; writableLength: number; write: (chunk: string) => unknown }>;
+  const response = (overrides: Overrides = {}) => ({
     destroyed: false,
     writableLength: 0,
-    write: vi.fn(),
-    destroy: vi.fn(),
+    write: mock((_chunk: string): void => {}),
+    destroy: mock((): void => {}),
     ...overrides,
   });
 
@@ -71,7 +72,7 @@ describe('trySseWrite', () => {
   });
 
   it('contains a write that races a client disconnect', () => {
-    const res = response({ write: vi.fn(() => { throw new Error('socket closed'); }) });
+    const res = response({ write: mock(() => { throw new Error('socket closed'); }) });
     expect(trySseWrite(res, 'data: race\n\n')).toBe(false);
     expect(res.destroy).toHaveBeenCalledOnce();
   });

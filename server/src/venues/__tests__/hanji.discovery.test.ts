@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi } from 'bun:test';
+import { describe, expect, it, mock } from 'bun:test';
 import { createHanjiAdapter } from '../hanji.js';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/hanji-config.json', import.meta.url), 'utf8')) as {
@@ -10,7 +10,7 @@ const configRows = new Map(fixture.markets.map((market) => [market.address.toLow
 type Failure = 'partial' | 'empty' | 'tokens' | 'transport';
 function context() {
   let failure: Failure | undefined;
-  const multicall = vi.fn(async ({ contracts }: any) => {
+  const multicall = mock(async ({ contracts }: any) => {
     if (contracts[0]?.functionName !== 'getConfig') return contracts.map(() => ({ status: 'success', result: [[], [], [], []] }));
     if (failure === 'transport') throw new Error('transport unavailable');
     if (failure === 'empty') return [];
@@ -21,7 +21,7 @@ function context() {
       return { status: 'success', result };
     });
   });
-  return { ctx: { client: { multicall }, note: vi.fn(), pricer: { pairMid: () => 0 } } as any,
+  return { ctx: { client: { multicall }, note: mock(), pricer: { pairMid: () => 0 } } as any,
     fail: (mode?: Failure) => { failure = mode; }, multicall };
 }
 
@@ -32,7 +32,7 @@ describe('Hanji discovery commits a complete validated set', () => {
     const markets = fixture.markets.map((market) => market.market);
     const sources = adapter.logSources();
     expect(adapter.quoteMarkets!()).toEqual(markets);
-    expect(sources[0].address).toEqual(fixture.markets.map((market) => market.address));
+    expect(sources[0].address).toEqual(fixture.markets.map((market) => market.address as `0x${string}`));
     fail(failure);
     await expect(adapter.discover(ctx)).rejects.toThrow();
     expect(adapter.quoteMarkets!()).toEqual(markets);

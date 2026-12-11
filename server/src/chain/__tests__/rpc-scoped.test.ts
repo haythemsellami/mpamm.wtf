@@ -1,10 +1,24 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
 import { decodeFunctionData, encodeFunctionResult, multicall3Abi, parseAbi } from 'viem';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
+import { fileURLToPath } from 'node:url';
+import { freshImport, mockModule, restoreModules, stubEnv, unstubAllEnvs, waitFor } from '@shared/test-utils';
 
-afterEach(() => { vi.unstubAllEnvs(); vi.resetModules(); });
+const CONFIG = fileURLToPath(new URL('../../config.ts', import.meta.url));
+const RPC = fileURLToPath(new URL('../rpc.ts', import.meta.url));
+
+/** Load rpc.ts against env as it is now: freshImport re-evaluates only its entry, so
+ *  config.ts (which reads env at load) is re-evaluated and served to it through mock.module. */
+async function loadRpc() {
+  const config = await freshImport<typeof import('../../config.js')>(CONFIG);
+  await mockModule(import.meta, '../../config.js', () => config);
+  return freshImport<typeof import('../rpc.js')>(RPC);
+}
+
+afterAll(restoreModules);
+afterEach(() => unstubAllEnvs());
 
 describe('scoped quote client through the actual HTTP transport', () => {
   it('returns an isolated head while a simultaneously scheduled log request remains held', async () => {
@@ -28,15 +42,15 @@ describe('scoped quote client through the actual HTTP transport', () => {
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
     const pending: Promise<unknown>[] = [];
     try {
-      vi.stubEnv('RPC_HTTP_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-      vi.stubEnv('RPC_HTTP_BACKUP_URLS', ''); vi.stubEnv('RPC_ARCHIVE_URL', '');
-      const { publicClient, headClient, probeChain } = await import('../rpc.js');
+      stubEnv('RPC_HTTP_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+      stubEnv('RPC_HTTP_BACKUP_URLS', ''); stubEnv('RPC_ARCHIVE_URL', '');
+      const { publicClient, headClient, probeChain } = await loadRpc();
       expect((await probeChain()).ok).toBe(true);
       let logsSettled = false, head: bigint | undefined;
       pending.push(publicClient.getLogs({ fromBlock: 1n, toBlock: 1n }).then(() => { logsSettled = true; }));
       pending.push(headClient.getBlockNumber().then((value) => { head = value; }));
       await logStarted;
-      await vi.waitFor(() => expect(head).toBe(123n));
+      await waitFor(() => expect(head).toBe(123n));
       expect(logsSettled).toBe(false);
       expect(batches.some((batch) => batch.includes('eth_getLogs') && batch.includes('eth_blockNumber'))).toBe(false);
     } finally {
@@ -66,10 +80,10 @@ describe('scoped quote client through the actual HTTP transport', () => {
     });
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
     try {
-      vi.stubEnv('RPC_HTTP_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-      vi.stubEnv('RPC_HTTP_BACKUP_URLS', ''); vi.stubEnv('RPC_ARCHIVE_URL', '');
-      vi.stubEnv('QUOTE_HTTP_BATCH', batch);
-      const { scopedQuoteClient, probeChain, rpcStatus, rpcGeneration } = await import('../rpc.js');
+      stubEnv('RPC_HTTP_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+      stubEnv('RPC_HTTP_BACKUP_URLS', ''); stubEnv('RPC_ARCHIVE_URL', '');
+      stubEnv('QUOTE_HTTP_BATCH', batch);
+      const { scopedQuoteClient, probeChain, rpcStatus, rpcGeneration } = await loadRpc();
       expect((await probeChain()).ok).toBe(true);
       const controller = new AbortController();
       const client = scopedQuoteClient('venue-123', controller.signal);
@@ -77,10 +91,9 @@ describe('scoped quote client through the actual HTTP transport', () => {
       expect(calls.find((call) => call.method === 'eth_call')?.params?.[1]).toBe('0x7b');
       const generation = rpcGeneration();
       const pending = client.call({ data: '0xdead', blockNumber: 124n });
-      const failure = expect(pending).rejects.toThrow('expired frame');
       await slowStarted;
       controller.abort(new Error('expired frame'));
-      await failure;
+      await expect(pending).rejects.toThrow('expired frame');
       const count = calls.length;
       await expect(client.call({ data: '0x1234', blockNumber: 125n })).rejects.toThrow('expired frame');
       expect(calls).toHaveLength(count);
@@ -116,9 +129,9 @@ describe('scoped quote client through the actual HTTP transport', () => {
     });
     server.listen(0, '127.0.0.1'); await once(server, 'listening');
     try {
-      vi.stubEnv('RPC_HTTP_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-      vi.stubEnv('RPC_HTTP_BACKUP_URLS', ''); vi.stubEnv('RPC_ARCHIVE_URL', '');
-      const { scopedQuoteClient, scopedDepthClient, probeChain } = await import('../rpc.js');
+      stubEnv('RPC_HTTP_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+      stubEnv('RPC_HTTP_BACKUP_URLS', ''); stubEnv('RPC_ARCHIVE_URL', '');
+      const { scopedQuoteClient, scopedDepthClient, probeChain } = await loadRpc();
       expect((await probeChain()).ok).toBe(true);
       const signal = new AbortController().signal;
       const contracts = Array.from({ length: 150 }, (_, i) => ({ address: '0x0000000000000000000000000000000000000001' as const, abi, functionName: 'value' as const, args: [BigInt(i)] as const }));
@@ -154,19 +167,19 @@ describe('scoped quote client through the actual HTTP transport', () => {
     for (const server of servers) { server.listen(0, '127.0.0.1'); await once(server, 'listening'); }
     try {
       const urls = servers.map((server) => `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-      vi.stubEnv('RPC_HTTP_URL', urls[0]); vi.stubEnv('RPC_HTTP_BACKUP_URLS', ` , ${urls[1]}`); vi.stubEnv('RPC_ARCHIVE_URL', '');
-      vi.stubEnv('RPC_WS_BACKUP_URLS', 'wss://discard.example/ws, wss://backup.example/ws');
-      const { scopedQuoteClient, headClient, probeChain, rpcGeneration, hotHeadEndpoint } = await import('../rpc.js');
+      stubEnv('RPC_HTTP_URL', urls[0]); stubEnv('RPC_HTTP_BACKUP_URLS', ` , ${urls[1]}`); stubEnv('RPC_ARCHIVE_URL', '');
+      stubEnv('RPC_WS_BACKUP_URLS', 'wss://discard.example/ws, wss://backup.example/ws');
+      const { scopedQuoteClient, headClient, probeChain, rpcGeneration, hotHeadEndpoint } = await loadRpc();
       await probeChain();
       const block = { number: 123n, hash: `0x${'a'.repeat(64)}` as const, generation: rpcGeneration() };
       const client = scopedQuoteClient('old', new AbortController().signal, block);
       const pending = client.call({ data: '0xabcd', blockNumber: 123n });
-      const rejection = expect(pending).rejects.toThrow('RPC pool changed');
-      await called; failed = true;
+            await called; failed = true;
       for (let i = 0; i < 3; i++) await headClient.getBlockNumber().catch(() => {});
       expect(rpcGeneration()).toBeGreaterThan(block.generation);
       expect(hotHeadEndpoint().wsUrl).toBe('wss://backup.example/ws');
-      release(); await rejection;
+      release();
+      await expect(pending).rejects.toThrow('RPC pool changed');
       await expect(client.call({ data: '0xabcd', blockNumber: 123n })).rejects.toThrow('RPC pool changed');
     } finally {
       release();

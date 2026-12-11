@@ -3,10 +3,12 @@
 // These pin the contract on every core loop that fetches log sources — the
 // live tail, the volume backfill and the markout onboarding — so a span is
 // never fetched outside, and always fetched inside. No network.
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { freshImport, mockModule, restoreModules, stubEnv, unstubAllEnvs } from '@shared/test-utils';
 import { sourceSpan, type LogSource, type VenueAdapter } from '../venues/adapter.js';
 
 describe('sourceSpan', () => {
@@ -26,11 +28,12 @@ describe('sourceSpan', () => {
   });
 });
 
+afterAll(restoreModules);
+
 const paths: string[] = [];
 afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.resetModules();
-  vi.clearAllMocks();
+  unstubAllEnvs();
+  mock.clearAllMocks();
   for (const path of paths.splice(0)) {
     try { unlinkSync(path); } catch { /* already removed */ }
   }
@@ -44,21 +47,24 @@ const START = 1_000n;
 async function setup() {
   const path = join(tmpdir(), `source-span-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
   paths.push(path);
-  vi.stubEnv('DB_PATH', path);
-  vi.stubEnv('BACKFILL', 'off');
-  vi.stubEnv('MARKOUT_BACKFILL', 'off');
-  vi.stubEnv('GAS_METRIC', 'off');
-  vi.stubEnv('DEPTH', 'off');
-  vi.stubEnv('BACKFILL_CHUNK', '10');
-  vi.stubEnv('GETLOGS_MIN_CHUNK', '10');
-  vi.stubEnv('BACKFILL_MERGE_EVERY', '1');
-  vi.stubEnv('BACKFILL_PACE_MS', '0');
-  vi.resetModules();
+  stubEnv('DB_PATH', path);
+  stubEnv('BACKFILL', 'off');
+  stubEnv('MARKOUT_BACKFILL', 'off');
+  stubEnv('GAS_METRIC', 'off');
+  stubEnv('DEPTH', 'off');
+  stubEnv('BACKFILL_CHUNK', '10');
+  stubEnv('GETLOGS_MIN_CHUNK', '10');
+  stubEnv('BACKFILL_MERGE_EVERY', '1');
+  stubEnv('BACKFILL_PACE_MS', '0');
+  // config reads env at evaluation: a fresh instance per setup sees this setup's DB_PATH.
+  // (freshImport needs a path string: bun caches file: URL imports regardless of the query.)
+  const freshConfig = await freshImport<typeof import('../config.js')>(fileURLToPath(new URL('../config.js', import.meta.url)));
+  await mockModule(import.meta, '../config.js', () => ({ ...freshConfig }));
 
-  const getHead = vi.fn(async () => 100n);
-  const getLogsChunked = vi.fn(async () => []);
-  const archiveGetLogs = vi.fn(async () => []);
-  vi.doMock('../chain/rpc.js', () => ({
+  const getHead = mock(async () => 100n);
+  const getLogsChunked = mock(async () => []);
+  const archiveGetLogs = mock(async () => []);
+  await mockModule(import.meta, '../chain/rpc.js', () => ({
     hotHeadEndpoint: () => ({ generation: 0 }),
     resolveQuoteBlock: async (number: bigint, identity = {}) => ({ number, hash: `0x${number.toString(16).padStart(64, '0')}`, generation: 0, ...identity }),
     monad: { blockTime: 300 },
@@ -67,20 +73,20 @@ async function setup() {
     headClient: { getBlockNumber: getHead },
     archiveClient: { getLogs: archiveGetLogs, getBlock: async () => ({ timestamp: 1_790_000_000n }), getBlockNumber: async () => START },
     getLogsChunked,
-    probeChain: vi.fn(async () => ({ ok: true, block: 100 })),
-    probeArchiveChain: vi.fn(async () => ({ ok: true, block: 100 })),
-    blockAtOrAfter: vi.fn(async () => START),
-    onRpcEvent: vi.fn(),
-    onArchiveRpcEvent: vi.fn(),
+    probeChain: mock(async () => ({ ok: true, block: 100 })),
+    probeArchiveChain: mock(async () => ({ ok: true, block: 100 })),
+    blockAtOrAfter: mock(async () => START),
+    onRpcEvent: mock(),
+    onArchiveRpcEvent: mock(),
     rpcStatus: () => ({ active: 'primary', degraded: false, down: false }),
     rpcGeneration: () => 0,
     archiveRpcStatus: () => ({ active: 'archive', degraded: false, down: false }),
     archiveRpcGeneration: () => 0,
     hasDedicatedArchive: true,
   }));
-  vi.doMock('../chain/heads.js', () => ({ HotHeadWatcher: class {} }));
+  await mockModule(import.meta, '../chain/heads.js', () => ({ HotHeadWatcher: class {} }));
 
-  const decode = vi.fn(async () => []);
+  const decode = mock(async () => []);
   /** a venue whose old contract retired at block 50 (and at START+14 for the
    *  replays), and whose new one is live from START+20 */
   let sources: LogSource[] = [
@@ -94,21 +100,21 @@ async function setup() {
     logSources: () => sources,
     decode,
   } as unknown as VenueAdapter;
-  vi.doMock('../venues/registry.js', () => ({
+  await mockModule(import.meta, '../venues/registry.js', () => ({
     ADAPTERS: [adapter],
     REFERENCES: {
-      start: vi.fn(async () => {}), stop: vi.fn(),
-      assetUsd: vi.fn(() => 1), changePctFor: vi.fn(() => 0), midForPair: vi.fn(() => 1),
-      quote: vi.fn(() => []), metas: () => [],
+      start: mock(async () => {}), stop: mock(),
+      assetUsd: mock(() => 1), changePctFor: mock(() => 0), midForPair: mock(() => 1),
+      quote: mock(() => []), metas: () => [],
     },
     venueMeta: () => adapter.venues(),
     venueIds: () => new Set([VID]),
     allVenueIds: () => [VID],
     allAdapterVenueIds: () => new Set([VID]),
-    validateRegistry: vi.fn(),
+    validateRegistry: mock(),
   }));
 
-  const { LiveDataSource } = await import('../datasource/live.js');
+  const { LiveDataSource } = await freshImport<typeof import('../datasource/live.js')>(fileURLToPath(new URL('../datasource/live.js', import.meta.url)));
   const source = new LiveDataSource() as any;
   source.knownVenueIds = new Set([VID]);
   const setHead = (head: bigint) => getHead.mockResolvedValue(head + 5n);

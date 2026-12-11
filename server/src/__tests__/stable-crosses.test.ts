@@ -1,10 +1,11 @@
 // Stable/stable markets outside any one venue: the markout reference's history
 // (which legs have an archive), the fill-time price learner (a stable cross is
 // no asset print), and the registry's per-market reference venue.
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, mock } from 'bun:test';
 import { PAIRS, TOKENS, isIndicativeRef, isStableCross, pairOf, refCexOf, stableCrossRefLabel, stableLegBooks, type Fill } from '@shared';
 import { pairMidSeries, supportsHistoricalReference } from '../history/cex.js';
 import { FillTimePrices } from '../fill-time-prices.js';
+import { stubGlobal, unstubAllGlobals } from '@shared/test-utils';
 
 describe('stable crosses: historical markout reference', () => {
   it('has a keyless history where both legs have one (USDC via Binance, USDT0 is 1)', () => {
@@ -18,12 +19,12 @@ describe('stable crosses: historical markout reference', () => {
     expect(await pairMidSeries('USDC/AUSD', 0, 1000)).toBeNull();
   });
 
-  afterEach(() => { vi.unstubAllGlobals(); });
+  afterEach(() => { unstubAllGlobals(); });
 
   it('reads the USDC leg from 1s klines, like a base leg (a 1m close repeats inside its minute)', async () => {
     const urls: string[] = [];
     const t0 = 1_790_000_000_000;
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    stubGlobal('fetch', mock(async (url: string) => {
       urls.push(url);
       // one 1s kline per second over [t0-2s, t0+3s): close time = open + 999, close steps per second
       const rows = Array.from({ length: 5 }, (_, i) => { const open = t0 - 2_000 + i * 1_000; return [open, '1', '1', '1', String(1 + i * 1e-5), '0', open + 999]; });

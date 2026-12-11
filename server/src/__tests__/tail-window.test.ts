@@ -7,17 +7,21 @@
 // so a restart boot behind by ~88k blocks materialized hundreds of MB of
 // logs before the single cursor commit. These tests pin the fixes: sources
 // gather before ANY fetch, and the window is exactly TAIL_WINDOW_BLOCKS.
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { freshImport, mockModule, restoreModules, stubEnv, unstubAllEnvs } from '@shared/test-utils';
 
 const paths: string[] = [];
 
+// exports (copied before this file replaces them) and put them back after the last test.
+afterAll(restoreModules);
+
 afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.resetModules();
-  vi.clearAllMocks();
+  unstubAllEnvs();
+  mock.clearAllMocks();
   for (const path of paths.splice(0)) {
     try { unlinkSync(path); } catch { /* already removed */ }
   }
@@ -28,9 +32,9 @@ const VENUE = { id: 'test-venue', name: 'Test Venue', color: { light: '#000', da
 function healthyAdapter() {
   return {
     venues: () => [VENUE],
-    discover: vi.fn(async () => {}),
+    discover: mock(async () => {}),
     logSources: () => [{ key: 'swap', address: ['0x0000000000000000000000000000000000000001'], events: [], kind: 'fills' as const }],
-    decode: vi.fn(async () => []),
+    decode: mock(async () => []),
   };
 }
 
@@ -45,17 +49,19 @@ function throwingAdapter() {
 async function setup(adapters: ReturnType<typeof healthyAdapter>[]) {
   const path = join(tmpdir(), `tail-window-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
   paths.push(path);
-  vi.stubEnv('DB_PATH', path);
-  vi.stubEnv('BACKFILL', 'off');
-  vi.stubEnv('MARKOUT_BACKFILL', 'off');
-  vi.stubEnv('GAS_METRIC', 'off');
-  vi.stubEnv('DEPTH', 'off');
-  vi.resetModules();
+  stubEnv('DB_PATH', path);
+  stubEnv('BACKFILL', 'off');
+  stubEnv('MARKOUT_BACKFILL', 'off');
+  stubEnv('GAS_METRIC', 'off');
+  stubEnv('DEPTH', 'off');
+  // config.ts reads the env once, on first import: re-read it under this test's env
+  const config = { ...(await freshImport<typeof import('../config.js')>(fileURLToPath(new URL('../config.ts', import.meta.url)))) };
+  await mockModule(import.meta, '../config.js', () => config);
 
-  const getBlockNumber = vi.fn(async () => 100n);
-  const getHead = vi.fn(async () => 100n);
-  const getLogsChunked = vi.fn(async () => []);
-  vi.doMock('../chain/rpc.js', () => ({
+  const getBlockNumber = mock(async () => 100n);
+  const getHead = mock(async () => 100n);
+  const getLogsChunked = mock(async () => []);
+  await mockModule(import.meta, '../chain/rpc.js', () => ({
     hotHeadEndpoint: () => ({ generation: 0 }),
     resolveQuoteBlock: async (number: bigint, identity = {}) => ({ number, hash: `0x${number.toString(16).padStart(64, '0')}`, generation: 0, ...identity }),
     monad: { blockTime: 300 },
@@ -64,41 +70,41 @@ async function setup(adapters: ReturnType<typeof healthyAdapter>[]) {
     headClient: { getBlockNumber: getHead },
     archiveClient: {},
     getLogsChunked,
-    probeChain: vi.fn(async () => ({ ok: true, block: 100 })),
-    probeArchiveChain: vi.fn(async () => ({ ok: true, block: 100 })),
-    blockAtOrAfter: vi.fn(),
-    onRpcEvent: vi.fn(),
-    onArchiveRpcEvent: vi.fn(),
+    probeChain: mock(async () => ({ ok: true, block: 100 })),
+    probeArchiveChain: mock(async () => ({ ok: true, block: 100 })),
+    blockAtOrAfter: mock(),
+    onRpcEvent: mock(),
+    onArchiveRpcEvent: mock(),
     rpcStatus: () => ({ active: 'primary', degraded: false, down: false }),
     rpcGeneration: () => 0,
     archiveRpcStatus: () => ({ active: 'archive', degraded: false, down: false }),
     archiveRpcGeneration: () => 0,
     hasDedicatedArchive: true,
   }));
-  vi.doMock('../chain/heads.js', () => ({ HotHeadWatcher: class {} }));
-  vi.doMock('../venues/registry.js', () => ({
+  await mockModule(import.meta, '../chain/heads.js', () => ({ HotHeadWatcher: class {} }));
+  await mockModule(import.meta, '../venues/registry.js', () => ({
     ADAPTERS: adapters,
     REFERENCES: {
-      start: vi.fn(async () => {}),
-      stop: vi.fn(),
-      assetUsd: vi.fn(() => 1), // warm — passes the markout-anchor gate
-      changePctFor: vi.fn(() => 0),
-      midForPair: vi.fn(() => 1),
-      quote: vi.fn(() => []),
+      start: mock(async () => {}),
+      stop: mock(),
+      assetUsd: mock(() => 1), // warm — passes the markout-anchor gate
+      changePctFor: mock(() => 0),
+      midForPair: mock(() => 1),
+      quote: mock(() => []),
       metas: () => [],
     },
     venueMeta: () => [],
     venueIds: () => [],
     allVenueIds: () => adapters.map((a) => a.venues()[0].id),
     allAdapterVenueIds: () => new Set(adapters.map((a) => a.venues()[0].id)),
-    validateRegistry: vi.fn(),
+    validateRegistry: mock(),
   }));
 
-  const { LiveDataSource } = await import('../datasource/live.js');
+  const { LiveDataSource } = await freshImport<typeof import('../datasource/live.js')>(fileURLToPath(new URL('../datasource/live.ts', import.meta.url)));
   const source = new LiveDataSource() as any;
-  source.initHistory = vi.fn(async () => {});
-  source.poll = vi.fn(async () => {});
-  source.backgroundHistory = vi.fn(async () => {});
+  source.initHistory = mock(async () => {});
+  source.poll = mock(async () => {});
+  source.backgroundHistory = mock(async () => {});
   source.bootHead = 0n;
   /** point the (mocked) chain tip so tailFills sees `head` = tip - 5 */
   const setHead = (head: bigint) => getHead.mockResolvedValue(head + 5n);

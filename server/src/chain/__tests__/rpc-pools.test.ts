@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { fileURLToPath } from 'node:url';
 import { HttpRequestError } from 'viem';
 import type { NoteCode } from '@shared';
+import { freshImport, mockModule, restoreModules, stubEnv, unstubAllEnvs } from '@shared/test-utils';
 import { RpcBreaker, isAvailabilityFailure, isTransportFailure, type BreakerEndpoint } from '../failover.js';
 
 /**
@@ -16,18 +18,29 @@ import { RpcBreaker, isAvailabilityFailure, isTransportFailure, type BreakerEndp
 const ARCHIVE = 'https://archive.example/rpc/k';
 const HOT = 'https://hot.example/rpc/k';
 
-/** fresh module graph so config.ts re-reads the stubbed env. */
+// config.ts reads the env once, on first import, and bun has no module registry reset: each
+// test re-evaluates config.ts (and rpc.ts on top of it) from a cache-busted path. bun's
+// mock.module is process-wide, so the fresh config is installed as config.js only for the
+// rpc graph, and the real module is put back after this file.
+const srcFile = (rel: string) => fileURLToPath(new URL(rel, import.meta.url));
+afterAll(restoreModules);
+
+async function loadConfig() {
+  const fresh = { ...(await freshImport<typeof import('../../config.js')>(srcFile('../../config.ts'))) };
+  await mockModule(import.meta, '../../config.js', () => fresh);
+  return fresh;
+}
 async function loadRpc() {
-  vi.resetModules();
-  return import('../rpc.js');
+  await loadConfig();
+  return freshImport<typeof import('../rpc.js')>(srcFile('../rpc.ts'));
 }
 
-beforeEach(() => { vi.unstubAllEnvs(); });
-afterEach(() => { vi.unstubAllEnvs(); vi.resetModules(); });
+beforeEach(() => { unstubAllEnvs(); });
+afterEach(() => { unstubAllEnvs(); });
 
 describe('RPC pool resolution', () => {
   it('shares ONE client when no archive is configured (pre-split behavior)', async () => {
-    vi.stubEnv('RPC_HTTP_URL', HOT);
+    stubEnv('RPC_HTTP_URL', HOT);
     const rpc = await loadRpc();
     expect(rpc.hasDedicatedArchive).toBe(false);
     // identity, not equality: the deep crawls must ride the very same breaker,
@@ -38,8 +51,8 @@ describe('RPC pool resolution', () => {
   });
 
   it('builds a SEPARATE pool once RPC_ARCHIVE_URL is set', async () => {
-    vi.stubEnv('RPC_HTTP_URL', HOT);
-    vi.stubEnv('RPC_ARCHIVE_URL', ARCHIVE);
+    stubEnv('RPC_HTTP_URL', HOT);
+    stubEnv('RPC_ARCHIVE_URL', ARCHIVE);
     const rpc = await loadRpc();
     expect(rpc.hasDedicatedArchive).toBe(true);
     expect(rpc.archiveClient).not.toBe(rpc.publicClient);
@@ -50,7 +63,7 @@ describe('RPC pool resolution', () => {
   });
 
   it('probeArchiveChain is a no-op while the pools are shared', async () => {
-    vi.stubEnv('RPC_HTTP_URL', HOT);
+    stubEnv('RPC_HTTP_URL', HOT);
     const rpc = await loadRpc();
     // no network: probeChain would dial, probeArchiveChain must not.
     await expect(rpc.probeArchiveChain()).resolves.toEqual({ ok: true, block: 0 });
@@ -63,36 +76,32 @@ describe('RPC pool config', () => {
     ['RPC_BACKUP_URLS', 'RPC_WS_BACKUP_URLS', 'rpcBackups', 'rpcWsBackups'],
     ['RPC_DEPTH_BACKUP_URLS', 'RPC_DEPTH_WS_BACKUP_URLS', 'rpcDepthBackups', 'rpcDepthWsBackups'],
   ] as const)('keeps %s providers paired across empty HTTP and WS slots', async (http, ws, httpKey, wsKey) => {
-    vi.stubEnv(http, ' , https://one.example/rpc, , https://two.example/rpc, https://three.example/rpc, ');
-    vi.stubEnv(ws, 'wss://orphan.example, wss://one.example/ws, wss://discard.example, , wss://three.example/ws');
-    vi.resetModules();
-    const { config } = await import('../../config.js');
+    stubEnv(http, ' , https://one.example/rpc, , https://two.example/rpc, https://three.example/rpc, ');
+    stubEnv(ws, 'wss://orphan.example, wss://one.example/ws, wss://discard.example, , wss://three.example/ws');
+    const { config } = await loadConfig();
     expect(config[httpKey]).toEqual(['https://one.example/rpc', 'https://two.example/rpc', 'https://three.example/rpc']);
     expect(config[wsKey]).toEqual(['wss://one.example/ws', '', 'wss://three.example/ws']);
   });
 
   it('honors RPC_BACKUP_URLS as the pre-split alias for RPC_HTTP_BACKUP_URLS', async () => {
-    vi.stubEnv('RPC_HTTP_URL', HOT);
-    vi.stubEnv('RPC_BACKUP_URLS', 'https://old-backup.example/rpc');
-    vi.resetModules();
-    const { config } = await import('../../config.js');
+    stubEnv('RPC_HTTP_URL', HOT);
+    stubEnv('RPC_BACKUP_URLS', 'https://old-backup.example/rpc');
+    const { config } = await loadConfig();
     expect(config.rpcBackups).toEqual(['https://old-backup.example/rpc']);
   });
 
   it('prefers the new name when both are set', async () => {
-    vi.stubEnv('RPC_HTTP_URL', HOT);
-    vi.stubEnv('RPC_HTTP_BACKUP_URLS', 'https://new.example/rpc');
-    vi.stubEnv('RPC_BACKUP_URLS', 'https://old.example/rpc');
-    vi.resetModules();
-    const { config } = await import('../../config.js');
+    stubEnv('RPC_HTTP_URL', HOT);
+    stubEnv('RPC_HTTP_BACKUP_URLS', 'https://new.example/rpc');
+    stubEnv('RPC_BACKUP_URLS', 'https://old.example/rpc');
+    const { config } = await loadConfig();
     expect(config.rpcBackups).toEqual(['https://new.example/rpc']);
   });
 
   it('still lets an empty list opt out of backups entirely', async () => {
-    vi.stubEnv('RPC_HTTP_URL', HOT);
-    vi.stubEnv('RPC_HTTP_BACKUP_URLS', '');
-    vi.resetModules();
-    const { config } = await import('../../config.js');
+    stubEnv('RPC_HTTP_URL', HOT);
+    stubEnv('RPC_HTTP_BACKUP_URLS', '');
+    const { config } = await loadConfig();
     expect(config.rpcBackups).toEqual([]);
   });
 
@@ -101,29 +110,26 @@ describe('RPC pool config', () => {
     // historical eth_getCode, which GasTracker.creationBlock() bisects. Failing
     // over to it would leave gas bootstrap retrying forever while the pool
     // reported itself healthy, so the archive pool defaults to no backup.
-    vi.stubEnv('RPC_HTTP_URL', HOT);
-    vi.stubEnv('RPC_ARCHIVE_URL', ARCHIVE);
-    vi.resetModules();
-    const { config } = await import('../../config.js');
+    stubEnv('RPC_HTTP_URL', HOT);
+    stubEnv('RPC_ARCHIVE_URL', ARCHIVE);
+    const { config } = await loadConfig();
     expect(config.rpcArchiveBackups).toEqual([]);
     expect(config.rpcBackups).toEqual(['https://rpc.monad.xyz']); // hot pool keeps its default
   });
 
   it('REFUSES to boot on archive backups with no archive primary', async () => {
-    vi.stubEnv('RPC_HTTP_URL', HOT);
-    vi.stubEnv('RPC_ARCHIVE_BACKUP_URLS', 'https://archive-backup.example/rpc');
-    vi.resetModules();
+    stubEnv('RPC_HTTP_URL', HOT);
+    stubEnv('RPC_ARCHIVE_BACKUP_URLS', 'https://archive-backup.example/rpc');
     // a setting that silently does nothing is the failure mode this rejects:
     // the deep crawls would keep riding the hot pool while an operator believes
     // they have a fallback.
-    await expect(import('../../config.js')).rejects.toThrow(/RPC_ARCHIVE_BACKUP_URLS is set but RPC_ARCHIVE_URL/);
+    await expect(freshImport(srcFile('../../config.ts'))).rejects.toThrow(/RPC_ARCHIVE_BACKUP_URLS is set but RPC_ARCHIVE_URL/);
   });
 
   it('accepts an explicit empty archive-backup opt-out with no archive primary', async () => {
-    vi.stubEnv('RPC_HTTP_URL', HOT);
-    vi.stubEnv('RPC_ARCHIVE_BACKUP_URLS', '');
-    vi.resetModules();
-    const { config } = await import('../../config.js');
+    stubEnv('RPC_HTTP_URL', HOT);
+    stubEnv('RPC_ARCHIVE_BACKUP_URLS', '');
+    const { config } = await loadConfig();
     expect(config.rpcArchive).toBe('');
     expect(config.rpcArchiveBackups).toEqual([]);
   });

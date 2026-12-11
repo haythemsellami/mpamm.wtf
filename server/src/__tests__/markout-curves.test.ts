@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -179,7 +179,7 @@ describe('simulator', () => {
     const sim = new SimDataSource() as any;
     await sim.start();
     clean.push(() => sim.stop());
-    const make = vi.spyOn(sim, 'makeFill');
+    const make = spyOn(sim, 'makeFill');
     for (let i = 0; i < 20; i++) {
       const c = sim.companion(sim.makeFill(0, false));
       expect((make.mock.calls.at(-1)?.[2] as { side?: string } | undefined)?.side).toBe(c.side);

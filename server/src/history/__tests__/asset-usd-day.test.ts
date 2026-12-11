@@ -2,10 +2,11 @@
 // what a history replay values a crypto-quoted fill with. The three answers
 // matter as much as the prices: a series, null (no archive will ever answer:
 // keep the live price), or a throw (the archive is on its way: hold). No network.
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, mock, type Mock } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from '@shared/test-utils';
 import { assetUsdDay } from '../cex.js';
 
 const DAY = '2026-10-14';
@@ -13,15 +14,17 @@ const D = Date.parse(`${DAY}T00:00:00Z`);
 const MIN = 60_000;
 
 let dir: string;
-let fetchMock: ReturnType<typeof vi.fn>;
+let fetchMock: Mock<(u: string | URL) => Promise<Response>>;
 /** Binance klines keyed by symbol: [openTime, close] rows, served 1000 a page like the API */
 let klines: Record<string, Array<[number, number]>>;
+/** the error a call rejects with; settled first, because stable bun hangs on expect(pending promise).rejects */
+const rejectionOf = (p: Promise<unknown>): Promise<Error> => p.then(() => { throw new Error('expected a rejection'); }, (e: Error) => e);
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'asset-usd-day-'));
-  vi.stubEnv('HIST_CACHE_DIR', dir);
+  stubEnv('HIST_CACHE_DIR', dir);
   klines = {};
-  fetchMock = vi.fn(async (u: string | URL) => {
+  fetchMock = mock(async (u: string | URL) => {
     const url = new URL(String(u));
     if (url.pathname !== '/api/v3/klines') return new Response(null, { status: 404 }); // Bybit: not published
     const start = Number(url.searchParams.get('startTime')), end = Number(url.searchParams.get('endTime'));
@@ -29,9 +32,9 @@ beforeEach(() => {
       .map(([t, c]) => [t, '0', '0', '0', String(c), '0', t + MIN - 1]);
     return new Response(JSON.stringify(rows), { status: 200 });
   });
-  vi.stubGlobal('fetch', fetchMock);
+  stubGlobal('fetch', fetchMock);
 });
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { unstubAllEnvs(); unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }); });
 
 /** a day already reduced to its BBO-mid curve, as bybitBookDay caches it */
 const cacheBookDay = (symbol: string, day: string, pts: Array<[number, number]>) =>
@@ -96,7 +99,7 @@ describe('assetUsdDay', () => {
 
   it('throws for a Bybit day not published yet: the replay holds instead of pricing it from today', async () => {
     const now = D + 86_400_000 + 4 * 3_600_000; // four hours after the day closed
-    await expect(assetUsdDay('MON', DAY, now)).rejects.toThrow('bybit book archive MONUSDT 2026-10-14 is not published yet');
+    expect((await rejectionOf(assetUsdDay('MON', DAY, now))).message).toContain('bybit book archive MONUSDT 2026-10-14 is not published yet');
   });
 
   it('retries a download that failed before giving up: one dropped connection must not pause a whole scan', async () => {
@@ -108,12 +111,12 @@ describe('assetUsdDay', () => {
       return new Response(null, { status: 404 });
     });
     // the third attempt gets an answer; here it is "not published", which is thrown as itself
-    await expect(assetUsdDay('MON', DAY, now)).rejects.toThrow('is not published yet');
+    expect((await rejectionOf(assetUsdDay('MON', DAY, now))).message).toContain('is not published yet');
     expect(attempts).toBe(3);
 
     attempts = 0;
     fetchMock.mockImplementation(async () => { attempts++; throw new TypeError('fetch failed'); });
-    await expect(assetUsdDay('MON', DAY, now)).rejects.toThrow('fetch failed');
+    expect((await rejectionOf(assetUsdDay('MON', DAY, now))).message).toContain('fetch failed');
     expect(attempts).toBe(3); // bounded: the scan's own pause-and-retry takes over
   });
 

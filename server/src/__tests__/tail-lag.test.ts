@@ -7,18 +7,21 @@
 // is computed, it reaches the state frame ONLY while the tail is behind (the
 // frame budget), stuck is told apart from catching up, and a hold raises a
 // note that is retracted when the cursor moves.
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { freshImport, mockModule, restoreModules, stubEnv, unstubAllEnvs } from '@shared/test-utils';
 import { REALTIME_HOLD_MS, TAIL_HELD_MS, TAIL_LAG_SHOWN_MS, checkTailHeld, tailIsLagging, tailStatusOf } from '../datasource/live.js';
+
+afterAll(restoreModules);
 
 const paths: string[] = [];
 
 afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-  vi.resetModules();
+  unstubAllEnvs();
+  mock.restore();
   for (const path of paths.splice(0)) {
     try { unlinkSync(path); } catch { /* already removed */ }
   }
@@ -131,48 +134,51 @@ describe('LiveDataSource tail status', () => {
   async function setup() {
     const path = join(tmpdir(), `tail-lag-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
     paths.push(path);
-    vi.stubEnv('DB_PATH', path);
-    vi.stubEnv('BACKFILL', 'off');
-    vi.stubEnv('MARKOUT_BACKFILL', 'off');
-    vi.stubEnv('GAS_METRIC', 'off');
-    vi.stubEnv('DEPTH', 'off');
-    vi.resetModules();
-    const adapter = { venues: () => [VENUE], discover: vi.fn(async () => {}), logSources: () => [], decode: vi.fn(async () => []) };
-    vi.doMock('../chain/rpc.js', () => ({
+    stubEnv('DB_PATH', path);
+    stubEnv('BACKFILL', 'off');
+    stubEnv('MARKOUT_BACKFILL', 'off');
+    stubEnv('GAS_METRIC', 'off');
+    stubEnv('DEPTH', 'off');
+    // config reads env at evaluation: a fresh instance per setup sees this setup's DB_PATH.
+    // (freshImport needs a path string: bun caches file: URL imports regardless of the query.)
+    const freshConfig = await freshImport<typeof import('../config.js')>(fileURLToPath(new URL('../config.js', import.meta.url)));
+    await mockModule(import.meta, '../config.js', () => ({ ...freshConfig }));
+    const adapter = { venues: () => [VENUE], discover: mock(async () => {}), logSources: () => [], decode: mock(async () => []) };
+    await mockModule(import.meta, '../chain/rpc.js', () => ({
       hotHeadEndpoint: () => ({ generation: 0 }),
       resolveQuoteBlock: async (number: bigint) => ({ number, generation: 0 }),
       monad: { blockTime: BLOCK_MS },
       publicClient: {}, quoteClient: {}, headClient: {}, archiveClient: {},
-      getLogsChunked: vi.fn(async () => []),
-      probeChain: vi.fn(async () => ({ ok: true, block: 100 })),
-      probeArchiveChain: vi.fn(async () => ({ ok: true, block: 100 })),
-      blockAtOrAfter: vi.fn(),
-      onRpcEvent: vi.fn(),
-      onArchiveRpcEvent: vi.fn(),
+      getLogsChunked: mock(async () => []),
+      probeChain: mock(async () => ({ ok: true, block: 100 })),
+      probeArchiveChain: mock(async () => ({ ok: true, block: 100 })),
+      blockAtOrAfter: mock(),
+      onRpcEvent: mock(),
+      onArchiveRpcEvent: mock(),
       rpcStatus: () => ({ active: 'primary', degraded: false, down: false }),
       rpcGeneration: () => 0,
       archiveRpcStatus: () => ({ active: 'archive', degraded: false, down: false }),
       archiveRpcGeneration: () => 0,
       hasDedicatedArchive: true,
     }));
-    vi.doMock('../chain/heads.js', () => ({ HotHeadWatcher: class {} }));
-    vi.doMock('../venues/registry.js', () => ({
+    await mockModule(import.meta, '../chain/heads.js', () => ({ HotHeadWatcher: class {} }));
+    await mockModule(import.meta, '../venues/registry.js', () => ({
       ADAPTERS: [adapter],
       REFERENCES: {
-        start: vi.fn(async () => {}), stop: vi.fn(),
-        assetUsd: vi.fn(() => 1), changePctFor: vi.fn(() => 0), midForPair: vi.fn(() => 1),
-        quote: vi.fn(() => []), metas: () => [],
+        start: mock(async () => {}), stop: mock(),
+        assetUsd: mock(() => 1), changePctFor: mock(() => 0), midForPair: mock(() => 1),
+        quote: mock(() => []), metas: () => [],
       },
       venueMeta: () => [],
       venueIds: () => [],
       allVenueIds: () => [VENUE.id],
       allAdapterVenueIds: () => new Set([VENUE.id]),
-      validateRegistry: vi.fn(),
+      validateRegistry: mock(),
     }));
-    const { LiveDataSource } = await import('../datasource/live.js');
+    const { LiveDataSource } = await freshImport<typeof import('../datasource/live.js')>(fileURLToPath(new URL('../datasource/live.js', import.meta.url)));
     const source = new LiveDataSource() as any;
     let now = 1_800_000_000_000;
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    spyOn(Date, 'now').mockImplementation(() => now);
     const notes = (code: string) => (source.getState().notes as Array<{ code: string; level: string; msg: string }>).filter((n) => n.code === code);
     return { source, notes, advance: (ms: number) => { now += ms; } };
   }

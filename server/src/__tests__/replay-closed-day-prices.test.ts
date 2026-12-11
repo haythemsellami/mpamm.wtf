@@ -6,13 +6,17 @@
 // the chunk's own blocks (closed-day-prices.ts), the volume and the stored
 // fills agree, a stable-quoted venue fetches nothing, and a late archive
 // holds the scan with nothing written. No network.
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, describe, expect, it, jest, mock, setSystemTime } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { freshImport, mockModule, restoreModules, runAllTimersAsync } from '@shared/test-utils';
 import type { Fill } from '@shared';
 import type { AdapterContext, LogSource, VenueAdapter } from '../venues/adapter.js';
 import type { DayPrices } from '../history/cex.js';
+
+const testConfig = { ...(await import('../config.js')).config };
 
 const START = 4_000_000n;
 const VID = 'closed-day';
@@ -22,12 +26,53 @@ const NOW = Date.parse('2026-11-16T15:20:00Z');
 /** MON on the fill's day (Bybit, 2026-10-14) against the day of the replay */
 const MON_THEN = 0.0244;
 
+/** the error a call rejects with; settled first, because stable bun hangs on expect(pending promise).rejects */
+const rejectionOf = (p: Promise<unknown>): Promise<Error> => p.then(() => { throw new Error('expected a rejection'); }, (e: Error) => e);
+
+// shared mutable mock state: setup() points these at the test's own behaviour
+const archiveClient: any = { getLogs: mock(async () => []), getBlock: mock(async () => ({ timestamp: 0n })), getBlockNumber: async () => START };
+const archive = mock((_asset: string, _day: string): Promise<DayPrices | null> => Promise.resolve(null));
+const status = () => ({ active: 'archive', degraded: false, down: false });
+
+await mockModule(import.meta, '../config.js', (real) => ({ ...real, config: testConfig }));
+await mockModule(import.meta, '../chain/rpc.js', (real) => ({
+  ...real,
+  hotHeadEndpoint: () => ({ generation: 0 }),
+  resolveQuoteBlock: async (number: bigint, identity = {}) => ({ number, hash: `0x${number.toString(16).padStart(64, '0')}`, generation: 0, ...identity }),
+  publicClient: {},
+  quoteClient: {},
+  headClient: { getBlockNumber: mock(async () => 100n) },
+  archiveClient,
+  getLogsChunked: mock(async (p: unknown, _o: unknown, fetch: (p: unknown) => Promise<unknown[]>) => fetch(p)),
+  probeChain: mock(),
+  probeArchiveChain: mock(),
+  blockAtOrAfter: mock(async () => START),
+  onRpcEvent: mock(),
+  onArchiveRpcEvent: mock(),
+  rpcStatus: status,
+  rpcGeneration: () => 0,
+  archiveRpcStatus: status,
+  archiveRpcGeneration: () => 0,
+  hasDedicatedArchive: true,
+}));
+await mockModule(import.meta, '../history/cex.js', (real) => ({ ...real, assetUsdDay: archive }));
+afterAll(restoreModules);
+
+/** fire fake timers and let real macrotasks run until `p` settles (the scan awaits worker replies between timers) */
+async function settle(p: Promise<unknown>): Promise<void> {
+  let done = false;
+  const stop = () => { done = true; };
+  p.then(stop, stop);
+  for (let i = 0; i < 2_000 && !done; i++) {
+    await runAllTimersAsync();
+    await new Promise<void>((r) => setImmediate(r)); // a real macrotask: fake timers (setTimeout, Bun.sleep) would not run it
+  }
+}
+
 const paths: string[] = [];
 afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllEnvs();
-  vi.resetModules();
-  vi.clearAllMocks();
+  jest.useRealTimers();
+  mock.clearAllMocks();
   for (const path of paths.splice(0)) {
     try { unlinkSync(path); } catch { /* already removed */ }
   }
@@ -58,49 +103,20 @@ interface Chain {
 async function setup(decode: (ctx: AdapterContext, bundle: any) => Fill[], assetUsdDay: (asset: string, day: string) => Promise<DayPrices | null>, chain: Chain = {}) {
   const path = join(tmpdir(), `replay-closed-day-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
   paths.push(path);
-  vi.stubEnv('DB_PATH', path);
-  vi.stubEnv('BACKFILL_CHUNK', String(chain.chunk ?? 1));
-  vi.stubEnv('GETLOGS_CHUNK', '1');
-  vi.stubEnv('GETLOGS_MIN_CHUNK', '1');
-  vi.stubEnv('BACKFILL_MERGE_EVERY', '1');
-  vi.stubEnv('BACKFILL_PACE_MS', '0');
-  vi.resetModules();
+  Object.assign(testConfig, {
+    dbPath: path, backfillChunk: chain.chunk ?? 1, getLogsChunk: 1, getLogsMinChunk: 1, backfillMergeEvery: 1, backfillPaceMs: 0,
+  });
+  archive.mockImplementation(assetUsdDay);
+  archiveClient.getLogs = mock(async () => chain.logs?.() ?? [{ blockNumber: START }]);
+  archiveClient.getBlock = mock(async ({ blockNumber }: { blockNumber: bigint }) => ({ timestamp: chain.blockTs?.(blockNumber) ?? BigInt(FILL_TS / 1000) }));
 
-  const archiveClient: any = {
-    getLogs: vi.fn(async () => chain.logs?.() ?? [{ blockNumber: START }]),
-    getBlock: vi.fn(async ({ blockNumber }: { blockNumber: bigint }) => ({ timestamp: chain.blockTs?.(blockNumber) ?? BigInt(FILL_TS / 1000) })),
-    getBlockNumber: async () => START,
-  };
-  const status = () => ({ active: 'archive', degraded: false, down: false });
-  vi.doMock('../chain/rpc.js', () => ({
-    hotHeadEndpoint: () => ({ generation: 0 }),
-    resolveQuoteBlock: async (number: bigint, identity = {}) => ({ number, hash: `0x${number.toString(16).padStart(64, '0')}`, generation: 0, ...identity }),
-    publicClient: {},
-    quoteClient: {},
-    headClient: { getBlockNumber: vi.fn(async () => 100n) },
-    archiveClient,
-    getLogsChunked: vi.fn(async (p: unknown, _o: unknown, fetch: (p: unknown) => Promise<unknown[]>) => fetch(p)),
-    probeChain: vi.fn(),
-    probeArchiveChain: vi.fn(),
-    blockAtOrAfter: vi.fn(async () => START),
-    onRpcEvent: vi.fn(),
-    onArchiveRpcEvent: vi.fn(),
-    rpcStatus: status,
-    rpcGeneration: () => 0,
-    archiveRpcStatus: status,
-    archiveRpcGeneration: () => 0,
-    hasDedicatedArchive: true,
-  }));
-  const archive = vi.fn(assetUsdDay);
-  vi.doMock('../history/cex.js', async () => ({ ...(await vi.importActual<Record<string, unknown>>('../history/cex.js')), assetUsdDay: archive }));
-
-  const live = await import('../datasource/live.js');
+  const live = await freshImport<typeof import('../datasource/live.js')>(fileURLToPath(new URL('../datasource/live.js', import.meta.url)));
   const source = new live.LiveDataSource() as any;
-  source.runRereads = vi.fn(async () => {}); // the replay's queued re-read of today is not under test
+  source.runRereads = mock(async () => {}); // the replay's queued re-read of today is not under test
   const notes: string[] = [];
   const noteOnce = source.noteOnce.bind(source);
   source.noteOnce = (code: string, msg: string, venue?: string) => { notes.push(`${code}: ${msg}`); return noteOnce(code, msg, venue); };
-  const decodeSpy = vi.fn(async (ctx: AdapterContext, bundle: any) => decode(ctx, bundle));
+  const decodeSpy = mock(async (ctx: AdapterContext, bundle: any) => decode(ctx, bundle));
   const adapter = {
     venues: () => [{ id: VID, name: 'Closed', color: { light: '#000', dark: '#fff' }, kind: 'amm' as const, role: 'venue' as const, sinceUtc: '2026-10-01' }],
     backfillFromUtc: '2026-10-01',
@@ -118,12 +134,12 @@ const flat = (px: number): DayPrices => ({ at: () => px });
 
 describe('the volume replay prices a closed day as of its own blocks', () => {
   it("books a crypto-quoted fill at the asset's archived price that day, not the price while replaying", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
+    jest.useFakeTimers();
+    setSystemTime(NOW);
     const s = await setup((ctx) => [monQuoted(ctx, 'a', 10_000), stableQuoted(ctx, 'b', 168.286102)], async (asset) => (asset === 'MON' ? flat(MON_THEN) : null));
 
     const run = s.source.backfillAdapter(s.adapter, VID, 'Closed', '2026-10-01', s.sources, NOW, START);
-    await vi.runAllTimersAsync();
+    await settle(run);
     await run;
 
     // 10,000 WMON × $0.0244 + the USDC leg as transferred
@@ -135,12 +151,12 @@ describe('the volume replay prices a closed day as of its own blocks', () => {
   });
 
   it('asks no archive for a venue with only stable-quoted fills', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
+    jest.useFakeTimers();
+    setSystemTime(NOW);
     const s = await setup((ctx) => [stableQuoted(ctx, 'b', 168.286102)], async () => flat(1));
 
     const run = s.source.backfillAdapter(s.adapter, VID, 'Closed', '2026-10-01', s.sources, NOW, START);
-    await vi.runAllTimersAsync();
+    await settle(run);
     await run;
 
     expect(s.day()).toEqual({ usd: 168.286102, swaps: 1 });
@@ -150,8 +166,8 @@ describe('the volume replay prices a closed day as of its own blocks', () => {
   });
 
   it('holds on an archive that is not published yet: no day written, not done, and the next run prices it', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
+    jest.useFakeTimers();
+    setSystemTime(NOW);
     let published = false;
     const s = await setup((ctx) => [monQuoted(ctx, 'a', 10_000)], async () => {
       if (!published) throw new Error('bybit book archive MONUSDT 2026-10-14 is not published yet');
@@ -159,28 +175,28 @@ describe('the volume replay prices a closed day as of its own blocks', () => {
     });
 
     const held = s.source.backfillAdapter(s.adapter, VID, 'Closed', '2026-10-01', s.sources, NOW, START);
-    const rejected = expect(held).rejects.toThrow(/not published yet/);
-    await vi.runAllTimersAsync();
-    await rejected;
+    const heldError = rejectionOf(held);
+    await settle(held);
+    expect((await heldError).message).toMatch(/not published yet/);
     expect(s.day()).toBeUndefined();          // never the $150 the live price would book
     expect(s.source.store.getMeta(`backfill_done_${VID}`)).not.toBe('1');
 
     published = true;
     const run = s.source.backfillAdapter(s.adapter, VID, 'Closed', '2026-10-01', s.sources, NOW, START);
-    await vi.runAllTimersAsync();
+    await settle(run);
     await run;
     expect(s.day().usd).toBeCloseTo(244, 6);
     s.source.store.close();
   });
 
   it('keeps the live price for an asset with no archive at all, and notes it', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
+    jest.useFakeTimers();
+    setSystemTime(NOW);
     // no archive answers, and the test's live feeds are cold: the adapter's own base-leg fallback is the `|| 1`
     const s = await setup((ctx) => [stableQuoted(ctx, 'b', 50), { ...row('a'), market: 'BTC/MON', usd: ctx.pricer.usdForToken('WMON', 100) || 1, baseAmount: 1, execPx: 1 }], async () => null);
 
     const run = s.source.backfillAdapter(s.adapter, VID, 'Closed', '2026-10-01', s.sources, NOW, START);
-    await vi.runAllTimersAsync();
+    await settle(run);
     await run;
 
     expect(s.day().swaps).toBe(2);
@@ -191,8 +207,8 @@ describe('the volume replay prices a closed day as of its own blocks', () => {
 
 describe('a chunk that spans minutes is priced slice by slice', () => {
   it('values two fills four minutes apart at their own prices, from the two block times the replay reads', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
+    jest.useFakeTimers();
+    setSystemTime(NOW);
     // MON fell 2% inside the chunk: $0.0250 until 09:32, $0.0245 after
     const falling: DayPrices = { at: (t) => (t < FILL_TS + 120_000 ? 0.0250 : 0.0245) };
     const s = await setup(
@@ -207,7 +223,7 @@ describe('a chunk that spans minutes is priced slice by slice', () => {
     );
 
     const run = s.source.backfillAdapter(s.adapter, VID, 'Closed', '2026-10-01', s.sources, NOW, START + 999n);
-    await vi.runAllTimersAsync();
+    await settle(run);
     await run;
 
     // one instant for the chunk would book both at $0.0250 (500), or both at $0.0245 (490)
@@ -223,12 +239,12 @@ describe('a chunk that spans minutes is priced slice by slice', () => {
 
 describe('the onboarding fill scan values its fills the same way', () => {
   it('stores a crypto-quoted fill with the USD the volume replay booked for it', async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
+    jest.useFakeTimers();
+    setSystemTime(NOW);
     const s = await setup((ctx) => [monQuoted(ctx, 'a', 10_000)], async (asset) => (asset === 'MON' ? flat(MON_THEN) : null));
 
     const run = s.source.backfillRecentFills(s.adapter, VID, 'Closed', s.sources, NOW, START);
-    await vi.runAllTimersAsync();
+    await settle(run);
     await run;
 
     const [stored] = s.fills();

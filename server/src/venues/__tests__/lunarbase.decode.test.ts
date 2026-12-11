@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, jest, mock } from 'bun:test';
+import { advanceTimersAsync } from '@shared/test-utils';
 import { QuoteRunner } from '../../quote-runner.js';
 import type { QuoteRow } from '@shared';
 import {
@@ -10,6 +11,9 @@ import {
   type LunarbaseCachedPool,
   createLunarbaseAdapter,
 } from '../lunarbase.js';
+
+/** the error a call rejects with; settled first, because stable bun hangs on expect(pending promise).rejects */
+const rejectionOf = (p: Promise<unknown>): Promise<Error> => p.then(() => { throw new Error('expected a rejection'); }, (e: Error) => e);
 
 /**
  * Real Monad SwapExecuted fixtures covering both MON swap directions.
@@ -231,12 +235,12 @@ describe('a failed read is not a misconfiguration (issue #61)', () => {
     { failure: 'size', expired: false }, { failure: 'size', expired: true },
     { failure: 'leg', expired: false }, { failure: 'leg', expired: true },
   ])('holds every sibling after a $failure rejection (expired: $expired)', async ({ failure, expired }) => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     const releases: Array<() => void> = [];
     try {
       const adapter = createLunarbaseAdapter();
       await adapter.discover(stub(false));
-      const ctx = stub(false, ZERO_SLOT); ctx.note = vi.fn();
+      const ctx = stub(false, ZERO_SLOT); ctx.note = mock();
       ctx.pricer.tokenForUsd = (_token: string, size: number) => {
         if (failure === 'size' && size === 1000) throw new Error('sizing unavailable');
         return size;
@@ -252,39 +256,39 @@ describe('a failed read is not a misconfiguration (issue #61)', () => {
       let task!: Promise<QuoteRow[]>, settled = false;
       const result = runner.run('lunarbase', 10, (quoteSignal) => (task = adapter.quote!({ ...ctx, quoteSignal }, [100, 1000], 501n)), []);
       const outcome = result.then((value) => { settled = true; return value; }, (error) => { settled = true; return error; });
-      await vi.advanceTimersByTimeAsync(1);
+      await advanceTimersAsync(1);
       expect(releases).toHaveLength(failure === 'size' ? 2 : 3);
       expect(settled).toBe(false);
       expect(ctx.note).not.toHaveBeenCalled();
-      const next = vi.fn(async () => []);
+      const next = mock(async () => []);
       expect(await runner.run('lunarbase', 10, next, [])).toEqual([]);
       expect(next).not.toHaveBeenCalled();
-      if (expired) { await vi.advanceTimersByTimeAsync(9); expect(await outcome).toEqual([]); }
-      releases[0](); await vi.advanceTimersByTimeAsync(0);
+      if (expired) { await advanceTimersAsync(9); expect(await outcome).toEqual([]); }
+      releases[0](); await advanceTimersAsync(0);
       expect(await runner.run('lunarbase', 10, next, [])).toEqual([]);
       expect(next).not.toHaveBeenCalled();
       expect(ctx.note).not.toHaveBeenCalled();
       for (const release of releases) release();
-      await expect(task).rejects.toMatchObject(expired ? { name: 'AbortError' } : failure === 'size' ? { message: 'sizing unavailable' } : { name: 'TypeError' });
+      expect(await rejectionOf(task)).toMatchObject(expired ? { name: 'AbortError' } : failure === 'size' ? { message: 'sizing unavailable' } : { name: 'TypeError' });
       await outcome;
-      await vi.advanceTimersByTimeAsync(0);
+      await advanceTimersAsync(0);
       expect(adapter.logSources().find((source) => source.key === 'swap')?.address).toEqual([cfg.pool]);
       expect(ctx.note).not.toHaveBeenCalled();
       await runner.run('lunarbase', 10, next, []);
       expect(next).toHaveBeenCalledOnce();
     } finally {
       for (const release of releases) release();
-      vi.useRealTimers();
+      jest.useRealTimers();
     }
   });
 
   it.each(['valid', 'invalid', 'failed'] as const)('discards canceled %s gate results without changing shared state or releasing unsettled legs', async (gate) => {
-    vi.useFakeTimers();
+    jest.useFakeTimers();
     try {
       const adapter = createLunarbaseAdapter();
       await adapter.discover(stub(false));
       const ctx = stub(false, gate === 'invalid' ? ZERO_SLOT : '0x' + '0'.repeat(24) + '2'.repeat(40));
-      ctx.note = vi.fn();
+      ctx.note = mock();
       ctx.pricer.tokenForUsd = (_token: string, size: number) => size;
       if (gate === 'failed') ctx.client.multicall = async () => { throw new Error('unavailable'); };
       let release!: () => void;
@@ -293,20 +297,20 @@ describe('a failed read is not a misconfiguration (issue #61)', () => {
       const runner = new QuoteRunner();
       let task!: Promise<QuoteRow[]>;
       const result = runner.run('lunarbase', 10, (quoteSignal) => (task = adapter.quote!({ ...ctx, quoteSignal }, [100], 501n)), []);
-      await vi.advanceTimersByTimeAsync(10);
+      await advanceTimersAsync(10);
       expect(await result).toEqual([]);
-      const next = vi.fn(async () => []);
+      const next = mock(async () => []);
       expect(await runner.run('lunarbase', 10, next, [])).toEqual([]);
       expect(next).not.toHaveBeenCalled();
       expect(ctx.note).not.toHaveBeenCalled();
       release();
-      await expect(task).rejects.toMatchObject({ name: 'AbortError' });
+      expect(await rejectionOf(task)).toMatchObject({ name: 'AbortError' });
       expect(ctx.note).not.toHaveBeenCalled();
       expect(adapter.logSources().find((source) => source.key === 'swap')?.address).toEqual([cfg.pool]);
-      const healthy = stub(false); healthy.note = vi.fn();
+      const healthy = stub(false); healthy.note = mock();
       await adapter.discover(healthy);
       expect(healthy.note.mock.calls.map(([code]: [string]) => code)).toEqual(['venue.discovery']);
-    } finally { vi.useRealTimers(); }
+    } finally { jest.useRealTimers(); }
   });
 
   it('keeps an unreadable pool in the tail set instead of quarantining it', async () => {
@@ -328,7 +332,7 @@ describe('a failed read is not a misconfiguration (issue #61)', () => {
     const current = stub(false, '0x' + '0'.repeat(24) + '2'.repeat(40));
     current.client.getBlockNumber = async () => 502n;
     await adapter.discover(current);
-    const older = stub(false); older.note = vi.fn();
+    const older = stub(false); older.note = mock();
     await adapter.discover(older);
     expect(older.note.mock.calls.map(([code]: [string]) => code)).toEqual(['venue.discovery']);
   });
@@ -337,7 +341,7 @@ describe('a failed read is not a misconfiguration (issue #61)', () => {
     const adapter = createLunarbaseAdapter();
     const quoteContext = (block: bigint, slot = IMPL_SLOT) => {
       const ctx = stub(false, slot);
-      ctx.note = vi.fn();
+      ctx.note = mock();
       ctx.client.getBlockNumber = async () => block;
       ctx.client.multicall = async ({ contracts }: any) => contracts.map((c: any) => ({ status: 'success',
         result: c.functionName === 'state' ? [1_000_000n, 100, 100, block] : ok[c.functionName] }));
@@ -378,7 +382,7 @@ describe('a failed read is not a misconfiguration (issue #61)', () => {
     const latest = stub(false); latest.client.getBlockNumber = async () => 502n;
     await adapter.discover(latest);
     const older = stub(gate === 'failed', gate === 'invalid' ? ZERO_SLOT : undefined);
-    older.note = vi.fn();
+    older.note = mock();
     await adapter.discover(older);
     expect(older.note.mock.calls.map(([code]: [string]) => code)).toEqual(['venue.discovery']);
     expect(adapter.logSources().find((source) => source.key === 'swap')?.address).toEqual([cfg.pool]);
@@ -417,7 +421,7 @@ describe('a failed read is not a misconfiguration (issue #61)', () => {
     await adapter.discover(stub(false, ZERO_SLOT));
     expect(adapter.quoteMarkets?.()).toEqual([cfg.market]);
     expect(adapter.logSources()).toEqual([]);
-    const ctx = stub(false); ctx.client.multicall = vi.fn();
+    const ctx = stub(false); ctx.client.multicall = mock();
     expect(await adapter.quote!(ctx, [100], 501n, new Set([cfg.market]))).toEqual([]);
     expect(ctx.client.multicall).not.toHaveBeenCalled();
     await adapter.discover(stub(false));

@@ -9,24 +9,28 @@
 //    applied once per database.
 // Runs the REAL pass() against stubbed clients — no network; the one archive
 // lookup (blockAtOrAfter) is mocked.
-import { describe, expect, it, vi } from 'bun:test';
+import { afterAll, describe, expect, it, mock } from 'bun:test';
 import { TransactionReceiptNotFoundError } from 'viem';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GasTracker, gasSourcesSignature } from '../gas.js';
 import { VolumeStore } from '../db.js';
 import type { GasRevision, GasSource, VenueAdapter } from '../venues/adapter.js';
+import { mockModule, restoreModules } from '@shared/test-utils';
 
 // first block of each UTC day the tests rewind to (sinceUtc = 2025-01-01)
 const SEEDED_BLOCK = 1_000n;
 const FEB15 = 5_000n;
 const MAR10 = 6_000n;
-vi.mock('../chain/rpc.js', () => ({
-  blockAtOrAfter: vi.fn(async (ts: number) => (
+// Mock the archive lookup for this file only; the real module is restored afterwards.
+await mockModule(import.meta, '../chain/rpc.js', (real) => ({
+  ...real,
+  blockAtOrAfter: mock(async (ts: number) => (
     { '2025-02-15': 5_000n, '2025-03-10': 6_000n } as Record<string, bigint>
   )[new Date(ts * 1000).toISOString().slice(0, 10)] ?? 1_000n),
 }));
+afterAll(restoreModules);
+const { GasTracker, gasSourcesSignature } = await import('../gas.js');
 
 const DAY0 = 1_750_000_000; // 2025-06-15 — every log buckets into one UTC day
 const DAY0_UTC = '2025-06-15';
