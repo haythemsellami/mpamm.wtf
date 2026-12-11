@@ -36,4 +36,6 @@ COPY --from=build /app/web/dist ./web/dist
 # rejects it, and `-v` works without it.
 EXPOSE 8787
 # Railway (and most PaaS) inject $PORT; map it to API_PORT (8787 locally).
-CMD ["sh", "-c", "API_PORT=${PORT:-8787} bun run --filter server start"]
+# exec: bun replaces sh so SIGTERM reaches shutdown() (a `bun run --filter` wrapper does not forward it).
+# --smol: Bun ignores NODE_OPTIONS heap caps. --env-file tolerates a missing .env.
+CMD ["sh", "-c", "cd server && API_PORT=${PORT:-8787} exec bun --smol --env-file=../.env src/index.ts"]
