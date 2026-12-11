@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } fr
 import type { Tab } from './store';
 
 // capture the real api before mocking it, so later test files get it back (bun's mock.module is process-wide)
-const realApi = await import('./lib/api');
+const realApi = { ...(await import('./lib/api')) };
 mock.module('./lib/api', () => {
   const pending = () => new Promise<never>(() => {});
   return {
