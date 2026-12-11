@@ -130,9 +130,8 @@ describe('live startup archive gate', () => {
     const { source } = await setup({ withQuotes: true });
     const { startServer } = await import('../server.js');
     const server = startServer(source);
-    await once(server, 'listening');
     try {
-      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const origin = `http://127.0.0.1:${server.port}`;
       for (const path of ['/api/markets', '/api/quotes']) {
         const response = await fetch(origin + path, { signal: AbortSignal.timeout(1_500) });
         expect(response.status).toBe(200);
@@ -148,7 +147,7 @@ describe('live startup archive gate', () => {
       source.historyReady = true;
       for (const path of ['/api/bootstrap?volume=1', '/api/fills']) expect((await fetch(origin + path)).status).toBe(200);
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await server.stop(true);
       source.store.close();
     }
   });

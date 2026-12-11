@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'bun:test';
+import type { StreamSocket } from '../stream-socket.js';
 import { EventEmitter, once } from 'node:events';
 import { gunzipSync } from 'node:zlib';
 import { WebSocket } from 'ws';
@@ -36,9 +37,8 @@ const waitFor = async (predicate: () => boolean) => { for (let i = 0; i < 100 &&
 async function boot(source = new Source()) {
   const { startServer } = await import('../server.js');
   const server = startServer(source);
-  await once(server, 'listening');
-  cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  return { source, port: (server.address() as AddressInfo).port };
+  cleanup.push(() => server.stop(true));
+  return { source, port: server.port };
 }
 async function connect(port: number, topics: StreamTopic[], protocols: string | string[] = STREAM_V2_GZIP) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/stream`, protocols, { perMessageDeflate: false });
@@ -59,7 +59,7 @@ function localPeer(gateway: SubscriptionGateway) {
   const ws = Object.assign(new EventEmitter(), { readyState: WebSocket.OPEN as number, protocol: STREAM_V2_GZIP, bufferedAmount: 0,
     send: vi.fn((payload: string | Buffer) => frames.push(JSON.parse((typeof payload === 'string' ? payload : gunzipSync(payload)).toString()))),
     close: vi.fn(), terminate: vi.fn(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close'); }) });
-  gateway.accept(ws as unknown as WebSocket);
+  gateway.accept(ws as unknown as StreamSocket);
   return { ws, frames, subscribe: (topics: StreamTopic[]) => ws.emit('message', JSON.stringify({ type: 'subscribe', topics })) };
 }
 
@@ -210,7 +210,7 @@ describe('subscription transport', () => {
     const gateway = new SubscriptionGateway(source);
     const ws = Object.assign(new EventEmitter(), { readyState: WebSocket.OPEN as number, protocol: STREAM_V2_GZIP, bufferedAmount: 0,
       send: vi.fn(), close: vi.fn(), terminate: vi.fn(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close'); }) });
-    gateway.accept(ws as unknown as WebSocket);
+    gateway.accept(ws as unknown as StreamSocket);
     cleanup.push(() => gateway.close());
     ws.emit('message', JSON.stringify({ type: 'subscribe', topics: [{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }] }));
     for (let block = 2; block < 2_000 && ws.readyState === WebSocket.OPEN; block++) {

@@ -23,7 +23,7 @@ async function main(): Promise<void> {
     const forceExit = setTimeout(() => process.exit(0), 5000);
     try { await source.stop(); }
     catch (error) { console.error(`[mpamm] shutdown flush failed: ${(error as Error).message}`); }
-    finally { server.close(() => { clearTimeout(forceExit); process.exit(0); }); }
+    finally { await server.stop(true); clearTimeout(forceExit); process.exit(0); }
   };
   process.on('SIGINT', () => { void shutdown(); });
   process.on('SIGTERM', () => { void shutdown(); });

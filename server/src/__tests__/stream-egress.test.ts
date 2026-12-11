@@ -98,9 +98,8 @@ async function boot(extra: Record<string, unknown> = {}) {
   const { startServer } = await import('../server.js');
   const source = stubSource(extra);
   const server = startServer(source);
-  await once(server, 'listening');
-  running.push(() => server.close());
-  return { source, port: (server.address() as AddressInfo).port };
+  running.push(() => { void server.stop(true); });
+  return { source, port: server.port };
 }
 
 /** Collect frames until `want` state frames have arrived (hello counts as one). */

@@ -1,7 +1,6 @@
 import { once } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { cpus, platform, arch } from 'node:os';
-import type { AddressInfo } from 'node:net';
 import { WebSocket } from 'ws';
 import { gunzipSync } from 'node:zlib';
 import { BaseSource } from '../src/datasource/index.js';
@@ -27,8 +26,8 @@ class Source extends BaseSource {
 
 async function sample(viewers: number, mode: 'legacy-raw' | 'legacy-deflate' | 'v2-shared-gzip') {
   const source = new Source();
-  const server = startServer(source); await once(server, 'listening');
-  const port = (server.address() as AddressInfo).port;
+  const server = startServer(source);
+  const port = server.port;
   const clients: WebSocket[] = [];
   const received: number[] = [], latency: number[] = [];
   let bootstrapPayloadBytes = 0, bootstrapJsonBytes = 0;
@@ -69,7 +68,7 @@ async function sample(viewers: number, mode: 'legacy-raw' | 'legacy-deflate' | '
     ...(mode === 'v2-shared-gzip' ? { bootstrapPayloadBytesPerViewer: bootstrapPayloadBytes / viewers, bootstrapJsonBytesPerViewer: bootstrapJsonBytes / viewers, bootstrapCompressionJobs: initialHealth.stream.encodes } : {}),
     sharedCompressionJobs: health.stream.encodes - initialHealth.stream.encodes };
   for (const ws of clients) ws.terminate();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await server.stop(true);
   if (report.receivedMin !== frames) throw new Error(`lost frames in ${mode}`);
   return report;
 }
