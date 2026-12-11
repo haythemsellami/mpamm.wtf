@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
+    "dev": "bun dev.ts",
+    "build": "bun build.ts",
+    "preview": "bun preview.ts",
     "typecheck": "bun check",
     "test": "bun test src",
     "test:e2e": "playwright test"
@@ -21,9 +21,7 @@
     "@playwright/test": "^1.64.0",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
-    "@vitejs/plugin-react": "^6.1.2",
-    "happy-dom": "^21.0.4",
-    "vite": "^8.3.4"
+    "happy-dom": "^21.0.4"
   },
   "license": "AGPL-3.0-only"
 }
