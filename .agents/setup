@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prepares an Amp orb (Debian 12 or 13) for this repository: Node from .nvmrc, the
-# npm workspaces, and Playwright's Chromium for the dashboard's browser suite. Amp
+# Prepares an Amp orb (Debian 12 or 13) for this repository: Bun, the
+# workspaces, and Playwright's Chromium for the dashboard's browser suite. Amp
 # reruns it on top of older snapshots, so every step keeps what is already installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,52 +12,32 @@ step() {
 	echo "<== $1: $((SECONDS - started))s"
 }
 
-# The official build, unpacked over /usr/local the way the Node Docker images do,
-# so it wins over the image's Node without depending on shell profiles.
-install_node() {
-	local want arch dir file
-	want=$(tr -dc '0-9' <.nvmrc)
-	if [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)" = "$want" ]; then
-		node --version
+install_bun() {
+	local want
+	want=$(sed -n 's/.*"packageManager": "bun@\([0-9.]*\)".*/\1/p' package.json)
+	if [ "$(bun --version 2>/dev/null | cut -d- -f1)" = "$want" ]; then
+		bun --version
 		return
 	fi
-	case "$(uname -m)" in
-	x86_64) arch=x64 ;;
-	aarch64) arch=arm64 ;;
-	*) echo "No Node build for $(uname -m)" >&2 && return 1 ;;
-	esac
-	dir=$(mktemp -d)
-	curl -fsSL --compressed -o "$dir/SHASUMS256.txt" "https://nodejs.org/dist/latest-v$want.x/SHASUMS256.txt"
-	file=$(awk -v f="linux-$arch.tar.xz" '$2 ~ f "$" { print $2 }' "$dir/SHASUMS256.txt")
-	curl -fsSL --compressed -o "$dir/$file" "https://nodejs.org/dist/latest-v$want.x/$file"
-	(cd "$dir" && grep " $file\$" SHASUMS256.txt | sha256sum -c --quiet)
-	# Files left from the image's bundled npm break the new one.
-	sudo rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/include/node
-	sudo tar -xJf "$dir/$file" -C /usr/local --strip-components=1 --no-same-owner \
-		--exclude=CHANGELOG.md --exclude=LICENSE --exclude=README.md
-	rm -rf "$dir"
-	hash -r
-	if [ "$(bash -lc 'node -p "process.versions.node.split(\".\")[0]"')" != "$want" ]; then
-		echo "Node $want is in /usr/local/bin, but a login shell finds $(bash -lc 'command -v node') first" >&2
-		return 1
-	fi
-	node --version
+	curl -fsSL https://bun.sh/install | bash -s "bun-v$want"
+	export PATH="$HOME/.bun/bin:$PATH"
+	bun --version
 }
 
-install_npm_dependencies() {
-	npm ci --prefer-offline --no-audit --no-fund
+install_dependencies() {
+	bun install --frozen-lockfile
 }
 
 # The browser suite (web/playwright.config.ts) needs Playwright's own Chromium; the
 # Chrome for Testing that agent-browser uses is a different build.
 install_playwright_chromium() {
-	npx --no-install playwright install chromium
+	bunx playwright install chromium
 	# The dry run lists the system libraries Chromium lacks and fails if there are any.
-	if ! npx --no-install playwright install-deps --dry-run chromium >/dev/null; then
-		npx --no-install playwright install-deps chromium
+	if ! bunx playwright install-deps --dry-run chromium >/dev/null; then
+		bunx playwright install-deps chromium
 	fi
 }
 
-step "Node $(tr -dc '0-9' <.nvmrc)" install_node
-step "npm workspaces" install_npm_dependencies
+step "Bun" install_bun
+step "Workspaces" install_dependencies
 step "Playwright Chromium" install_playwright_chromium
