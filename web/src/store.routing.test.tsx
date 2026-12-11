@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 
 import { StrictMode } from 'react';
 import { act } from 'react';

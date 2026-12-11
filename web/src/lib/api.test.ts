@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 
 import { afterEach, describe, expect, it } from 'bun:test';
 import type { DepthSnapshot } from '@shared';
