@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi, afterEach } from 'vitest';
+import { describe, expect, it, vi, afterEach } from 'bun:test';
 import { crc32 } from 'node:zlib';
 import { KrakenFeed } from '../kraken.js';
 

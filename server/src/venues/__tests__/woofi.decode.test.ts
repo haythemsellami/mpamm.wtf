@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { parseEventLogs } from 'viem';
 import { TOKENS } from '@shared';
 import { WOOPP, createWoofiAdapter, decodeWoofiSwap, readObservedOracles, woofiMarketFor, woofiMarkets } from '../woofi.js';

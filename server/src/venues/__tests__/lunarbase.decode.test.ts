@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { QuoteRunner } from '../../quote-runner.js';
 import type { QuoteRow } from '@shared';
 import {

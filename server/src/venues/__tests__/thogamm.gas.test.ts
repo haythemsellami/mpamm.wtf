@@ -4,7 +4,7 @@
 // from then on: the gas chart dropped ThogAMM after 10-22. These pin both
 // generations of the push event, two real post-upgrade pushes, and the
 // one-time rebuild.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { decodeEventLog, toEventSelector } from 'viem';
 import { createThogammAdapter, THOGAMM_ADDRESS } from '../thogamm.js';

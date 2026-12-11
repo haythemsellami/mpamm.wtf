@@ -2,7 +2,7 @@
 // Each case pauses one private scan at an injected 429, proves its persisted
 // cursor/done marker did not move, then restores the endpoint and proves the
 // exact same range completes. No network.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { HttpRequestError } from 'viem';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';

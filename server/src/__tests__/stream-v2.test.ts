@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'bun:test';
 import { EventEmitter, once } from 'node:events';
 import { gunzipSync } from 'node:zlib';
 import { WebSocket } from 'ws';
@@ -146,7 +146,7 @@ describe('subscription transport', () => {
     { offered: [STREAM_V2_JSON, STREAM_V2_GZIP], selected: STREAM_V2_GZIP },
   ])('negotiates $selected from $offered and delivers versioned frames', async ({ offered, selected }) => {
     const { source, port } = await boot();
-    const client = await connect(port, [{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }], offered);
+    const client = await connect(port, [{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }], [...offered]);
     expect(client.ws.protocol).toBe(selected);
     expect(client.frames[0]).toMatchObject({ v: 2, message: { ch: 'quotes', data: { rows: [row] } } });
     source.push({ ch: 'quotes', data: { ...source.getQuotes(), block: 2 } });

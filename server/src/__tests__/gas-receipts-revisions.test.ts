@@ -9,7 +9,7 @@
 //    applied once per database.
 // Runs the REAL pass() against stubbed clients — no network; the one archive
 // lookup (blockAtOrAfter) is mocked.
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'bun:test';
 import { TransactionReceiptNotFoundError } from 'viem';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';

@@ -4,7 +4,7 @@
 // half-dead TCP) accumulated every pushed frame in OUR heap — ~330MB/hour at
 // the current tick size. These lock in the policy: healthy clients are never
 // cut, hopeless ones always are.
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'bun:test';
 import { WebSocket } from 'ws';
 import { MAX_BACKLOG_BYTES, streamAction, trySseWrite } from '../server.js';
 

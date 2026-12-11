@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { isTourDismissed, persistTourDismissed, TOUR_DISMISS_KEY } from './tour-preference';
 
 function memoryStorage() {

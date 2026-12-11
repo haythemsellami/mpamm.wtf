@@ -2,7 +2,7 @@
 // when the 1 GB disk filled: an every-5s mid curve (~half the file) plus a
 // single boot-time retention DELETE that needed WAL room the disk no longer
 // had. These lock down the pieces that keep the file bounded.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';

@@ -2,7 +2,7 @@
 // The bug this covers: the "CEX price archive not published yet" note was sticky
 // for the process lifetime, so a maintainer saw "markouts resume later" for hours
 // after the month's archive had landed and the deferred fills were marked.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { checkArchivePending } from '../datasource/live.js';
 
 const HANJI = { vid: 'hanji', name: 'Hanji', market: 'MON/USDC', day: '2026-07-31' };

@@ -6,7 +6,7 @@
 // healthy the whole time. These tests pin the fix: a window that is not at the
 // tip is read from the archive pool, and anything the archive cannot do falls
 // through to the hot read the tail always made.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

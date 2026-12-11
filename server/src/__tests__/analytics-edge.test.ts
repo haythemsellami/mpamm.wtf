@@ -1,11 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'bun:test';
 import { serveAnalytics } from '../../../infra/analytics-cache-worker.js';
 
 describe('immutable analytics edge cache', () => {
   it('serves repeated readers without origin egress and keeps corrected revisions separate', async () => {
     const saved = new Map<string, Response>();
     const pending: Promise<unknown>[] = [];
-    const cache = { match: async (request: Request) => saved.get(request.url)?.clone(), put: async (request: Request, response: Response) => { saved.set(request.url, response); } };
+    const cache = { match: async (request: Request) => saved.get(request.url)?.clone() as Response | undefined, put: async (request: Request, response: Response) => { saved.set(request.url, response); } };
     const context = { waitUntil: (work: Promise<unknown>) => { pending.push(work); } };
     const origin = vi.fn(async () => new Response('{"value":1}', { headers: { 'Cache-Control': 'public, max-age=31536000, immutable' } }));
     const first = new Request(`https://mpamm.wtf/api/analytics/${'a'.repeat(64)}.json`);

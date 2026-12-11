@@ -8,7 +8,7 @@
 //   cross  0.00479999 WBTC in, 0.00479561 cbBTC out             => 0.999087
 import { readFileSync } from 'node:fs';
 import { decodeEventLog } from 'viem';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { NATIVE_MON, TOKENS } from '@shared';
 import { BTR_POOL, BTR_RETIRED_POOL, btrMarkets, createBtrAdapter, decodeBtrSwap, swapOpenLayout } from '../btr.js';
 import { KNOWN_MEV, KNOWN_ROUTERS } from '../../attribution.js';

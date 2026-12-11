@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { CURVE_OFFSETS_S, type MarkoutCurveCell, type MarkoutCurvesResponse } from '@shared';
 import { curveView, niceTicks } from './curves';
 

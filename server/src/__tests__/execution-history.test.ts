@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { QUOTE_CHART_WINDOW_MS, QUOTE_STATS_WINDOW_MS, type QuoteRow, type QuoteSnapshot } from '@shared';
 import { ExecutionHistory, SPREAD_RETENTION_MS } from '../execution-history.js';
 

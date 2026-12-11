@@ -2,7 +2,7 @@
 // The bug this covers: the "pairs are hidden" warning was sticky for the
 // process lifetime, so prod kept showing it for hours after the feed recovered
 // and MON quotes were visibly live again.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { checkReferenceStarvation } from '../datasource/live.js';
 
 const MON = { key: 'MON', symbol: 'MON', cex: 'bybit', cexSymbol: 'MONUSDT' };

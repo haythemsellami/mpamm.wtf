@@ -7,7 +7,7 @@
 // is computed, it reaches the state frame ONLY while the tail is behind (the
 // frame budget), stuck is told apart from catching up, and a hold raises a
 // note that is retracted when the cursor moves.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

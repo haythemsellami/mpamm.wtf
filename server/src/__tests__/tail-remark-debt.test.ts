@@ -9,7 +9,7 @@
 // revision and an additive re-read already rewind the cursors for the fills
 // they insert; the tail did not. These tests pin that it now does, and that
 // the debt is committed with the fills that owe it.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

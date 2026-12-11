@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { HotHeadWatcher } from '../heads.js';
 
 class FakeSocket extends EventEmitter {
@@ -203,7 +203,8 @@ describe('HotHeadWatcher', () => {
     head(hashA, 'Proposed');
     const original = watcher.identity(100n);
     head(hashA, 'Voted'); head(hashB, 'Proposed'); head(hashB, 'Finalized'); head(hashA, 'Proposed');
-    expect(replaced).toHaveBeenCalledExactlyOnceWith(100n);
+    expect(replaced).toHaveBeenCalledTimes(1);
+    expect(replaced).toHaveBeenCalledWith(100n);
     expect(seen.mock.calls.map((c) => c[0])).toEqual([99n, 100n, 100n]);
     expect(watcher.isCurrent(100n, original)).toBe(false);
     expect(watcher.identity(100n)).toMatchObject({ hash: hashB, revision: 1, commitState: 'Finalized' });
@@ -274,7 +275,8 @@ describe('HotHeadWatcher', () => {
     socket.emit('message', JSON.stringify({ id: 2, result: '0xsub' }));
     socket.emit('message', JSON.stringify({ method: 'eth_subscription', params: { subscription: '0xsub',
       result: { number: '0x64', hash: `0x${'b'.repeat(64)}`, commitState: 'Proposed' } } }));
-    expect(replaced).toHaveBeenCalledExactlyOnceWith(100n);
+    expect(replaced).toHaveBeenCalledTimes(1);
+    expect(replaced).toHaveBeenCalledWith(100n);
     expect(seen.mock.calls.map((call) => call[0])).toEqual([100n, 100n]);
     expect(watcher.rememberResolved(100n, resolved)).toBe(false);
     expect(watcher.identity(100n).hash).toBe(`0x${'b'.repeat(64)}`);

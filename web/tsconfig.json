@@ -6,6 +6,7 @@
     "useDefineForClassFields": true,
     "moduleResolution": "Bundler",
     "noEmit": true,
+    "types": ["bun"],
     "allowImportingTsExtensions": true,
     "baseUrl": ".",
     "paths": {
@@ -13,5 +14,5 @@
       "@shared/*": ["../shared/src/*"]
     }
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "vite.config.ts", "../types/*.d.ts"]
 }

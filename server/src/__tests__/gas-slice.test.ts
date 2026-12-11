@@ -2,7 +2,7 @@
 // after `sliceChunks` iterations with its partial work + cursor committed, and
 // the next pass must resume exactly where it stopped. Runs the REAL pass()
 // against a stubbed client — no network.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { HttpRequestError } from 'viem';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';

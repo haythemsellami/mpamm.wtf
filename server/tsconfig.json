@@ -5,7 +5,7 @@
       "ES2023"
     ],
     "types": [
-      "node"
+      "bun"
     ],
     "moduleResolution": "Bundler",
     "noEmit": true,
@@ -20,8 +20,8 @@
     }
   },
   "include": [
+    "../types/*.d.ts",
     "src/**/*.ts",
-    "scripts/**/*.ts",
-    "vitest.config.ts"
+    "scripts/**/*.ts"
   ]
 }

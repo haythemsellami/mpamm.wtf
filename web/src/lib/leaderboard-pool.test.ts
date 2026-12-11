@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import type { VenueMeta } from '@shared';
 import { poolLeaderboardLabel } from './leaderboard-pool';
 

@@ -2,7 +2,7 @@
 // change classification (addition = partial rebuild, removal = full), and the
 // store's partial wipe. These are the pieces that decide how much accrued
 // burn history a venue keeps when its adapter's gasSources() list changes.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

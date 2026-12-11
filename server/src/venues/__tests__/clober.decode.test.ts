@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect } from 'bun:test';
 import { decodeCloberTake, cloberTickToPrice, cloberLegFilledFull, assembleCloberMarkets, type CloberBook } from '../clober.js';
 import { TOKENS } from '@shared';
 

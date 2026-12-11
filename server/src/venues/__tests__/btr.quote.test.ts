@@ -16,7 +16,7 @@
 //                   buy 15,500 USDC -> 914138.187019147875 WMON  ask 0.0169558609629
 import { readFileSync } from 'node:fs';
 import { decodeFunctionResult } from 'viem';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { TOKENS } from '@shared';
 import { BTR_POOL, createBtrAdapter } from '../btr.js';
 

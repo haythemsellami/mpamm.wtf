@@ -10,7 +10,7 @@
 //   128938707 #39   USDT0 3203.367128 in -> USDC out: no ETH market, so no fill
 import { readFileSync } from 'node:fs';
 import { decodeEventLog } from 'viem';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { TOKENS } from '@shared';
 import { shortHex } from '../../util.js';
 import { BtrLegPermanent, BtrLegResolver, legTokenSlot } from '../btr-legs.js';

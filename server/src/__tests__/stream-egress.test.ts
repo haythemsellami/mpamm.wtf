@@ -13,9 +13,8 @@
 // Both are invisible in normal use (the dashboard renders identically either
 // way), so only a test keeps them from regressing.
 import { EventEmitter, once } from 'node:events';
-import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
-import { WebSocket } from 'ws';
+import { connect, createServer, type AddressInfo, type Socket } from 'node:net';
+import { afterEach, describe, expect, it } from 'bun:test';
 import type { MarketState, StateNote, StreamMessage, VenueMeta } from '@shared';
 import type { DataSource } from '../datasource/index.js';
 
@@ -69,6 +68,32 @@ function stubSource(extra: Record<string, unknown> = {}): DataSource & EventEmit
 const running: Array<() => void> = [];
 afterEach(() => { for (const stop of running.splice(0)) stop(); });
 
+/**
+ * A byte-counting TCP relay in front of the server. A WebSocket client only
+ * ever sees decompressed payloads, so the compressed size on the wire — what
+ * the host bills — is measured below the WebSocket layer, which keeps this
+ * file independent of whichever WebSocket implementation either side uses.
+ */
+async function wireTap(target: number) {
+  const state = { down: 0, head: '' };
+  const sockets = new Set<Socket>();
+  const proxy = createServer((client) => {
+    const upstream = connect(target, '127.0.0.1');
+    sockets.add(client).add(upstream);
+    client.pipe(upstream);
+    upstream.on('data', (chunk: Buffer) => {
+      if (!state.head.includes('\r\n\r\n')) state.head += chunk.toString('latin1');
+      state.down += chunk.length;
+      client.write(chunk);
+    });
+    for (const s of [client, upstream]) s.on('error', () => s.destroy()).on('close', () => { client.destroy(); upstream.destroy(); });
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  running.push(() => { for (const s of sockets) s.destroy(); proxy.close(); });
+  return { port: (proxy.address() as AddressInfo).port, state };
+}
+
 async function boot(extra: Record<string, unknown> = {}) {
   const { startServer } = await import('../server.js');
   const source = stubSource(extra);
@@ -80,14 +105,14 @@ async function boot(extra: Record<string, unknown> = {}) {
 
 /** Collect frames until `want` state frames have arrived (hello counts as one). */
 async function collect(port: number, want: number, drive: () => void) {
-  const client = new WebSocket(`ws://127.0.0.1:${port}/stream`, { perMessageDeflate: true });
+  const tap = await wireTap(port);
+  const client = new WebSocket(`ws://127.0.0.1:${tap.port}/stream`);
   const frames: Array<{ msg: StreamMessage; bytes: number }> = [];
-  let extensions = '';
-  client.on('upgrade', (res) => { extensions = res.headers['sec-websocket-extensions'] ?? ''; });
   const done = new Promise<void>((resolve) => {
-    client.on('message', (data: Buffer) => {
-      const msg = JSON.parse(data.toString()) as StreamMessage;
-      frames.push({ msg, bytes: data.length });
+    client.addEventListener('message', (ev) => {
+      const text = String(ev.data);
+      const msg = JSON.parse(text) as StreamMessage;
+      frames.push({ msg, bytes: Buffer.byteLength(text) });
       if (frames.filter((f) => f.msg.ch === 'state').length >= want) resolve();
     });
   });
@@ -95,6 +120,7 @@ async function collect(port: number, want: number, drive: () => void) {
   drive();
   await done;
   client.close();
+  const extensions = /^sec-websocket-extensions:\s*(.*)$/im.exec(tap.state.head)?.[1]?.trim() ?? '';
   return { frames, extensions };
 }
 
@@ -268,21 +294,21 @@ describe('WS compression', () => {
     const quotes = { block: 12_345, monUsd: 0.0262, ts: 1, rows };
     const raw = Buffer.byteLength(JSON.stringify({ ch: 'quotes', data: quotes }));
 
-    const client = new WebSocket(`ws://127.0.0.1:${port}/stream`, { perMessageDeflate: true });
+    const tap = await wireTap(port);
+    const client = new WebSocket(`ws://127.0.0.1:${tap.port}/stream`);
     await once(client, 'open');
-    let wire = 0;
-    // ws hands us decompressed payloads, so count the compressed bytes at the
-    // socket instead — that is what the host actually bills.
-    client.on('message', () => {});
-    const socket = (client as unknown as { _socket: { bytesRead: number } })._socket;
-    const before = socket.bytesRead;
+    // the hello frames are in flight already; count only what the quote adds.
+    await new Promise((r) => setTimeout(r, 50));
+    const before = tap.state.down;
     const seen = new Promise<void>((resolve) => {
-      client.on('message', (d: Buffer) => {
-        if (JSON.parse(d.toString()).ch === 'quotes') { wire = socket.bytesRead - before; resolve(); }
+      client.addEventListener('message', (ev) => {
+        const msg = JSON.parse(String(ev.data)) as StreamMessage;
+        if (msg.ch === 'quotes' && (msg.data as { rows: unknown[] }).rows.length) resolve();
       });
     });
     source.emit('message', { ch: 'quotes', data: quotes });
     await seen;
+    const wire = tap.state.down - before;
     client.close();
 
     expect(raw).toBeGreaterThan(PERMESSAGE_DEFLATE.threshold);

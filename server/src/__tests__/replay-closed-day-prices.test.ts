@@ -6,7 +6,7 @@
 // the chunk's own blocks (closed-day-prices.ts), the volume and the stored
 // fills agree, a stable-quoted venue fetches nothing, and a late archive
 // holds the scan with nothing written. No network.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

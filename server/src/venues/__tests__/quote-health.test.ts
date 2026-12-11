@@ -1,7 +1,7 @@
 // Adapter-side quote-outage reporting (venues/quote-health.ts): dig the shared
 // revert reason out of an allowFailure multicall so a venue that leaves the
 // grid says WHY, instead of reading as an adapter we broke.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { createQuoteOutageLatch, createQuoteOutageReporter, QuoteHealthBatch, quoteOutageReason } from '../quote-health.js';
 
 /**

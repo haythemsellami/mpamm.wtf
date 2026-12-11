@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'bun:test';
 import { TopBar } from './TopBar';
 const { dashboard } = vi.hoisted(() => ({ dashboard: { tab: 'exec', quotes: { block: 101, monUsd: 1, ts: 0 },
   state: { block: 99, monUsd: 1, source: 'sim' }, conn: 'live', theme: 'dark', toggleTheme: () => {}, set: () => {} } }));

@@ -7,7 +7,7 @@
 // today to a pending 'markets' revision, and holds while an older day's
 // re-read is still pending. If the day closes first, the additive re-read
 // reads it from the archive and still only adds, never a reset. No network.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

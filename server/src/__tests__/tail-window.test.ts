@@ -7,7 +7,7 @@
 // so a restart boot behind by ~88k blocks materialized hundreds of MB of
 // logs before the single cursor commit. These tests pin the fixes: sources
 // gather before ANY fetch, and the window is exactly TAIL_WINDOW_BLOCKS.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

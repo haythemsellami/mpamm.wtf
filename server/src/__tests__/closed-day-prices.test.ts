@@ -5,7 +5,7 @@
 // 24.5% low. The decode case is BTR's own adapter on a recorded mainnet log.
 import { readFileSync } from 'node:fs';
 import { decodeEventLog } from 'viem';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'bun:test';
 import type { Fill } from '@shared';
 import { ClosedDayPrices, type LivePrices } from '../closed-day-prices.js';
 import type { DayPrices } from '../history/cex.js';

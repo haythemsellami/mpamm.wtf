@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import type { DepthSnapshot } from '@shared';
 import { HIDDEN_GRACE_MS, connectDepth, connectStream, fetchLeaderboard } from './api';
 

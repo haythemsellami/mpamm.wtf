@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { StreamHub } from './stream-hub';
 import type { StreamEnvelope, StreamTopic } from '@shared';
 

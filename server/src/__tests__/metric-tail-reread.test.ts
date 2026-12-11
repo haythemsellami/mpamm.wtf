@@ -5,7 +5,7 @@
 // Runs the REAL Metric adapter through the REAL tailFills() against a mocked
 // chain, so it pins the core/adapter contract the fix relies on: a decode
 // throw holds the cursor, and the retry re-snapshots logSources().
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

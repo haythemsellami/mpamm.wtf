@@ -5,7 +5,7 @@
 // fixes the sign convention (positive = the pool gained the token).
 import { readFileSync } from 'node:fs';
 import { decodeEventLog } from 'viem';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { TOKENS } from '@shared';
 import { createMetricAdapter } from '../metric.js';
 import { metricV0PoolAbi } from '../metric-v0.js';

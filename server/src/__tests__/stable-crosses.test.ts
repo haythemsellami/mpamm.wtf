@@ -1,7 +1,7 @@
 // Stable/stable markets outside any one venue: the markout reference's history
 // (which legs have an archive), the fill-time price learner (a stable cross is
 // no asset print), and the registry's per-market reference venue.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { PAIRS, TOKENS, isIndicativeRef, isStableCross, pairOf, refCexOf, stableCrossRefLabel, stableLegBooks, type Fill } from '@shared';
 import { pairMidSeries, supportsHistoricalReference } from '../history/cex.js';
 import { FillTimePrices } from '../fill-time-prices.js';

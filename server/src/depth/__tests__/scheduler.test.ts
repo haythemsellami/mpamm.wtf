@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { DepthScheduler } from '../scheduler.js';
 afterEach(() => vi.useRealTimers());
 const head = (number: bigint) => ({ number, observedAt: Date.now() });

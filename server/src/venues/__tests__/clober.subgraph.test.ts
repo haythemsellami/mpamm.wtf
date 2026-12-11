@@ -4,7 +4,7 @@
 // clober.classify.test.ts). These pin the fallback Clober's own SDK uses: the
 // configured endpoint first, then Ormi Labs, each serving one whole
 // discovery. No network: fetch is stubbed.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import {
   CLOBER_SUBGRAPH_FALLBACK_URL, cloberSubgraphUrls, createCloberVaultAdapter, discoverCloberViaSubgraph, withCloberSubgraph,
 } from '../clober.js';

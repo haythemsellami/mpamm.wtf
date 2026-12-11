@@ -3,7 +3,7 @@
 // These pin the contract on every core loop that fetches log sources — the
 // live tail, the volume backfill and the markout onboarding — so a span is
 // never fetched outside, and always fetched inside. No network.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

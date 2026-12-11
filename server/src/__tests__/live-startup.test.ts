@@ -1,6 +1,6 @@
 // Live readiness is independent of archive verification, but every worker that
 // can persist deep-chain data remains gated until chain-id validation is armed.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

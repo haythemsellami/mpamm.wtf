@@ -9,7 +9,7 @@
 // curves. A 'fills' revision SETs just the window's days from the fills
 // instead. What must hold: it applies only when the fills are complete for
 // the window, and then it lands exactly on them.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

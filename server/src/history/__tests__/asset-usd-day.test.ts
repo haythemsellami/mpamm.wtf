@@ -2,7 +2,7 @@
 // what a history replay values a crypto-quoted fill with. The three answers
 // matter as much as the prices: a series, null (no archive will ever answer:
 // keep the live price), or a throw (the archive is on its way: hold). No network.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

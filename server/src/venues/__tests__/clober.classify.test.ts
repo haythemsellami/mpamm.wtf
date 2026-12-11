@@ -5,7 +5,7 @@
 // chain now says which books are the vault's (LiquidityVault.bookPair), so the
 // subgraph only decides what is quoted at boot. Fixtures are recorded from
 // Monad; fetch and the RPC client are stubbed, so there is no network.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { ADDR } from '@shared';
 import { CLOBER_VAULT_ADOPTIONS, createCloberVaultAdapter, decodeCloberTake, type CloberBook } from '../clober.js';
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import type { DepthSnapshot, QuoteSnapshot, VenueMeta } from '@shared';
 import { connectLiveDepth } from '../lib/api';
 import { SizeAvailabilityHint } from './SizeAvailabilityHint';

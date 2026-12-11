@@ -5,7 +5,7 @@
 // fourteen, gen8 eight). These lock down the two ways the list goes wrong: a
 // generation dropped, or a look-alike added — plus the FastLane relay route
 // and the concurrent XAUt0/USDC quoter, whose misses are just as silent.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { createHanjiAdapter } from '../hanji.js';
 import { readFileSync } from 'node:fs';
 import { classifyGasSourceChange, gasSourcesSignature, relayedTxHashes } from '../../gas.js';

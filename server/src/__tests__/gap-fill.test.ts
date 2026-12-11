@@ -2,7 +2,7 @@
 // The bug this covers: the boot "resuming: gap-filling N block(s)" note was
 // sticky for the process lifetime, so it kept implying the tail was behind long
 // after the cursor had caught up to the boot head and gone current.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { checkGapFill, shouldGapFill } from '../datasource/live.js';
 
 afterEach(() => vi.resetModules());

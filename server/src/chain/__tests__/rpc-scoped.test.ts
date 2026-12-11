@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { decodeFunctionData, encodeFunctionResult, multicall3Abi, parseAbi } from 'viem';
 import { createServer } from 'node:http';
 import { once } from 'node:events';

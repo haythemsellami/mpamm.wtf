@@ -7,7 +7,7 @@
 // pass() over the series production held: the rebuild must start on the day
 // the keeper gained code and keep every day before it. No network; the one
 // archive lookup (blockAtOrAfter) is mocked.
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'bun:test';
 import { readFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

@@ -6,7 +6,7 @@
 // finished — past the window the reset was reached for. Whether that bites
 // depends on how long ago onboarding ran, which is exactly the kind of
 // non-determinism a reset must not have.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { adoptLegacyResetMarker, classifyMissingResetVenue, fillsScanFromDay, markResetApplied, parseBackfillReset, refuseResolvedStart, resetAlreadyApplied, planVenueReset, purgeVenueDays, purgeVenueFills, refuseResetStart, resetStartFromBlock, resetVenueHistory } from '../datasource/live.js';
 import type { DailyVolume, Fill } from '@shared';
 import { rewindCursor, type ResetDeletes } from '../db.js';

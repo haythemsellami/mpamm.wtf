@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { pinQuoteRequest } from '../quote-block.js';
 const block = { number: 123n, hash: `0x${'a'.repeat(64)}` as const, generation: 0 };
 

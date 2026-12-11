@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { gzipSync } from 'node:zlib';
 import type { LeaderboardResponse } from '@shared';
 import { AnalyticsPublications } from '../analytics-publications.js';

@@ -2,7 +2,7 @@
 // that fails right after its first message (an unscoped rejection) must
 // back off, not reconnect every half second:
 // the backoff used to reset on ANY parsed message, so it never grew.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { crc32 } from 'node:zlib';
 

@@ -6,7 +6,7 @@
 // v1 sources, $572k served against ~$3M on the days around it. Revisions move
 // the reset into the adapter (the deploy is the trigger); the re-read covers
 // today. These lock down the pure rules both rest on.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

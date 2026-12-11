@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'bun:test';
 const mids = vi.hoisted(() => new Map<string, number>());
 const walked = vi.hoisted(() => [] as string[]);   // every symbol a mock feed walked
 const walkedSizes = vi.hoisted(() => [] as number[]);

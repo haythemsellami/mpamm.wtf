@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { topicKey, type StreamEnvelope, type StreamTopic } from '@shared';
 
 class Socket {

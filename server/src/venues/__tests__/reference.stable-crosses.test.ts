@@ -2,7 +2,7 @@
 // USDC from Binance USDCUSDT, USDT0 is Tether's USDT (1), AUSD from Kraken's
 // AUSD/USD over USDT/USD (no Binance book). A leg whose book is down makes the
 // cross unmarked (0), never parity-pegged. No CEX walk rows are produced.
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'bun:test';
 const mids = vi.hoisted(() => new Map<string, number>());
 vi.mock('../../kraken.js', () => ({ KrakenFeed: class { mid(s: string) { return mids.get(s) ?? 0; } settledMid(s: string) { return mids.get(s) ?? 0; } walk() { return { price: 0, filledBase: 0, filledFull: false }; } changePct() { return 0; } } }));
 vi.mock('../../binance.js', () => ({ BinanceFeed: class { mid(s: string) { return mids.get(s) ?? 0; } walk() { return { price: 0, filledBase: 0, filledFull: false }; } changePct() { return 0; } } }));

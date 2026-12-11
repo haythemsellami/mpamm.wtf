@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { ASSETS, type RealtimeHealth } from '@shared';
 import {
   captureReferenceFrame, checkRealtimeDegraded, expectedReferenceVenues, medianFrameMs, NO_QUOTE_FRAME, paceSymptoms,

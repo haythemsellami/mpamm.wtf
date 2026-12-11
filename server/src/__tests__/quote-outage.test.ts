@@ -5,7 +5,7 @@
 // This layer covers every venue, including ones not written yet — so what it
 // must get right is: no false alarm on the normal empty cycles, no silence on
 // a real outage, and no duplicate of a note an adapter already raised.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { QUOTE_DARK_CYCLES, checkQuoteOutage, frameMissingVenues } from '../datasource/live.js';
 
 const VENUES = [{ id: 'metric', name: 'Metric' }, { id: 'hanji', name: 'Hanji' }];

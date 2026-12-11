@@ -1,7 +1,7 @@
 // ThogAMM's quote view REVERTS when the maker is off, and the quote multicall
 // runs with allowFailure — so the venue's disappearance from the grid carries
 // no signal by itself. These lock down that the adapter names the cause.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { TOKENS, ASSETS, pairOf } from '@shared';
 import { createThogammAdapter, DRAINED_REPROBE_BLOCKS } from '../thogamm.js';

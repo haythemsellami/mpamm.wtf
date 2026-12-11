@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { decodeEventLog, toEventSelector } from 'viem';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'bun:test';
 import { createCrystalAdapter, crystalAbi } from '../crystal.js';
 
 /**
