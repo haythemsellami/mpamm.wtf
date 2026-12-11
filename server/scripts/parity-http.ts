@@ -16,6 +16,7 @@ const oldDir = join(tmp, 'old');
 mkdirSync(oldDir);
 const archive = spawnSync('sh', ['-c', `git -C ${root} archive ${oldRef} server shared tsconfig.base.json package.json | tar -x -C ${oldDir}`]);
 if (archive.status !== 0) throw new Error(`git archive failed: ${archive.stderr}`);
+// npm/tsx/express below are intentional: the OLD (pre-Bun) tree being compared needs them.
 // the old tree needs express/tsx, which this tree no longer installs: OLD_NODE_MODULES = an `npm ci` of oldRef
 const oldModules = process.env.OLD_NODE_MODULES ?? join(root, 'node_modules');
 symlinkSync(oldModules, join(oldDir, 'node_modules'));
@@ -55,7 +56,7 @@ async function start(label: 'old' | 'new', port: number, env: Record<string, str
   throw new Error(`${label} did not start`);
 }
 
-type Case = { name: string; method?: string; path: string; headers?: Record<string, string>; sse?: boolean };
+type Case = { name: string; method?: string; path: string; headers?: Record<string, string>; sse?: boolean; body?: string };
 const M = encodeURIComponent('MON/USDC');
 const AE = (v: string) => ({ 'Accept-Encoding': v });
 const api: Case[] = [];
@@ -68,11 +69,11 @@ const routes = ['/api/health', '/api/bootstrap', '/api/bootstrap?volume=1', '/ap
   '/api/analytics/' + 'a'.repeat(64) + '.json', '/api/analytics/short.json', '/api/depth/stream?market=nope'];
 for (const p of routes) api.push({ name: `GET ${p}`, path: p, headers: AE('br, gzip') });
 for (const p of ['/api/markets', '/api/fills', '/api/health', '/api/depth?market=' + M]) {
-  for (const ae of ['gzip', 'br', 'deflate', 'identity', 'gzip;q=0, br;q=0.5', 'gzip, br', '*', 'gzip;q=0']) api.push({ name: `GET ${p} AE=${ae}`, path: p, headers: AE(ae) });
+  for (const ae of ['gzip', 'br', 'deflate', 'identity', 'gzip;q=0, br;q=0.5', 'gzip, br', '*', 'gzip;q=0', 'br;q=0, gzip', 'gzip;q=0.5, br;q=0.5', 'gzip;q=abc', 'br;q=0, *', 'GZIP', 'gzip;Q=0.2, deflate;q=0.9']) api.push({ name: `GET ${p} AE=${ae}`, path: p, headers: AE(ae) });
   api.push({ name: `GET ${p} (no AE)`, path: p, headers: { 'Accept-Encoding': '' } });
   api.push({ name: `HEAD ${p}`, method: 'HEAD', path: p, headers: AE('br, gzip') });
 }
-api.push({ name: 'POST /api/health', method: 'POST', path: '/api/health' }, { name: 'DELETE /api/fills', method: 'DELETE', path: '/api/fills' }, { name: 'GET /nope', path: '/nope' }, { name: 'GET /stream (no upgrade)', path: '/stream' },
+api.push({ name: 'POST /api/health', method: 'POST', path: '/api/health' }, { name: 'POST /api/health 2MB body', method: 'POST', path: '/api/health', body: 'x'.repeat(2_000_000), headers: { 'Content-Type': 'application/json' } }, { name: 'DELETE /api/fills', method: 'DELETE', path: '/api/fills' }, { name: 'GET /nope', path: '/nope' }, { name: 'GET /stream (no upgrade)', path: '/stream' },
   { name: 'GET /api/nope', path: '/api/nope' }, { name: 'GET /a<b>&"', path: '/a%3Cb%3E%26%22' });
 api.push({ name: 'OPTIONS preflight', method: 'OPTIONS', path: '/api/fills', headers: { Origin: 'https://x.example', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'content-type,x-foo' } });
 api.push({ name: 'OPTIONS no req headers', method: 'OPTIONS', path: '/api/nope', headers: { Origin: 'https://x.example' } });
@@ -93,7 +94,7 @@ stat.push({ name: 'HEAD /', method: 'HEAD', path: '/', headers: AE('br, gzip') }
 
 const norm = new Set(['date', 'connection', 'keep-alive', 'transfer-encoding']);
 async function hit(port: number, c: Case, extra: Record<string, string> = {}) {
-  const res = await fetch(`http://127.0.0.1:${port}${c.path}`, { method: c.method ?? 'GET', headers: { ...c.headers, ...extra }, redirect: 'manual' });
+  const res = await fetch(`http://127.0.0.1:${port}${c.path}`, { method: c.method ?? 'GET', body: c.body, headers: { ...c.headers, ...extra }, redirect: 'manual' });
   const headers: Record<string, string> = {};
   res.headers.forEach((v, k) => { if (!norm.has(k)) headers[k] = v; });
   let body: string;

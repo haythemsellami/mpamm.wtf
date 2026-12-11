@@ -20,9 +20,10 @@ export function negotiate(accept: string | null, offered: readonly Encoding[] = 
   if (!accept) return undefined;
   const q = new Map<string, number>();
   for (const part of accept.split(',')) {
-    const [name, ...params] = part.trim().toLowerCase().split(';');
+    const [rawName, ...params] = part.trim().split(';');
+    const name = rawName.toLowerCase();
     if (!name) continue;
-    const p = params.map((s) => s.trim()).find((s) => s.startsWith('q='));
+    const p = params.map((s) => s.trim()).find((s) => s.startsWith('q=')); // case-sensitive like `negotiator`: `Q=` is ignored
     const v = p ? Number(p.slice(2)) : 1;
     q.set(name, Number.isFinite(v) ? v : 0);
   }
