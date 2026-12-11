@@ -10,7 +10,9 @@
 //! - `reference.starved` (warn) while an asset has no mid; cleared, and
 //!   `reference.recovered` (info) raised, when it returns. A closed market
 //!   (Kraken's hours) expects no mid, so it neither starts nor ends one; a
-//!   wrapped xStock without a rate is `reference.parity`'s, not this.
+//!   wrapped xStock without a rate is `reference.parity`'s, not this. Each
+//!   book a stable cross's leg is read from (Binance USDCUSDT, Kraken
+//!   AUSD/USD and USDT/USD) is watched the same way, naming its crosses.
 //! - `reference.parity` (warn) while a wrapped-xStock pair has no fresh
 //!   `convertToAssets` rate (its underlying book can't be converted into share
 //!   units); cleared with a `reference.recovered` when the rate is back.
@@ -19,7 +21,7 @@
 
 use std::collections::HashMap;
 
-use mpamm_registry::Registry;
+use mpamm_registry::{Cex, Registry};
 use mpamm_types::NoteLevel;
 
 use crate::notes::NoteBuffer;
@@ -36,6 +38,8 @@ pub trait View {
     /// A token's share rate: 1 for anything but a wrapper; 0 without a fresh
     /// positive rate.
     fn rate(&self, token: &str) -> f64;
+    /// One exchange book's live mid (a stable cross's leg); 0 when dark.
+    fn book_mid(&self, cex: Cex, symbol: &str) -> f64;
 }
 
 impl<E: mpamm_pricing::reference::Exchanges, R: mpamm_pricing::reference::Rates> View
@@ -50,11 +54,49 @@ impl<E: mpamm_pricing::reference::Exchanges, R: mpamm_pricing::reference::Rates>
     fn rate(&self, token: &str) -> f64 {
         self.rates.rate(token)
     }
+    fn book_mid(&self, cex: Cex, symbol: &str) -> f64 {
+        self.ex.mid(cex, symbol)
+    }
+}
+
+/// One book a stable cross's leg is read from (today's `STABLE_LEG_BOOKS`):
+/// a stable cross is unmarked while any of them is down, so each is watched
+/// like an asset's book, its note naming the crosses it unmarks.
+struct LegBook {
+    key: String,
+    cex: Cex,
+    symbol: String,
+    crosses: String,
+}
+
+/// Every leg book once, in registry order of the crosses that read it.
+fn leg_books(registry: &Registry) -> Vec<LegBook> {
+    let mut out: Vec<(LegBook, Vec<&str>)> = Vec::new();
+    for pair in registry.pairs.iter().filter(|p| p.stable_cross) {
+        for leg in [&pair.base, &pair.quote] {
+            for (cex, symbol) in registry.stable_leg_books(leg).unwrap_or_default() {
+                let key = format!("{}:{symbol}", cex.id());
+                let i = match out.iter().position(|(b, _)| b.key == key) {
+                    Some(i) => i,
+                    None => {
+                        let book = LegBook { key, cex, symbol: symbol.to_string(), crosses: String::new() };
+                        out.push((book, Vec::new()));
+                        out.len() - 1
+                    }
+                };
+                if !out[i].1.contains(&pair.symbol.as_str()) {
+                    out[i].1.push(&pair.symbol);
+                }
+            }
+        }
+    }
+    out.into_iter().map(|(b, crosses)| LegBook { crosses: crosses.join(", "), ..b }).collect()
 }
 
 pub struct ReferenceNotes {
     registry: &'static Registry,
-    /// Asset key → when its mid went dark.
+    leg_books: Vec<LegBook>,
+    /// Asset key or leg book key → when its mid went dark.
     starved_since: HashMap<String, u64>,
     /// Market → the `reference.parity` line on the record.
     parity: HashMap<String, String>,
@@ -62,34 +104,53 @@ pub struct ReferenceNotes {
 
 impl ReferenceNotes {
     pub fn new(registry: &'static Registry) -> Self {
-        Self { registry, starved_since: HashMap::new(), parity: HashMap::new() }
+        Self { registry, leg_books: leg_books(registry), starved_since: HashMap::new(), parity: HashMap::new() }
+    }
+
+    /// One watched mid: `reference.starved` while it is 0, cleared with a
+    /// `reference.recovered` when it returns.
+    #[allow(clippy::too_many_arguments)]
+    fn starvation(
+        &mut self,
+        notes: &NoteBuffer,
+        now_ms: u64,
+        key: &str,
+        cex: Cex,
+        cex_symbol: &str,
+        pairs: &str,
+        mid: f64,
+    ) {
+        let (ts, cex) = (now_ms as f64, cex.id());
+        let warning =
+            format!("{cex} feed has no {cex_symbol} mid — {pairs} pairs are hidden (reference/markouts unavailable)");
+        if mid <= 0.0 {
+            self.starved_since.entry(key.to_string()).or_insert(now_ms);
+            raise(notes, ts, NoteLevel::Warn, "reference.starved", &warning);
+            return;
+        }
+        let Some(since) = self.starved_since.remove(key) else { return };
+        notes.drop("reference.starved", &warning);
+        let mins = ((now_ms.saturating_sub(since)) as f64 / 60_000.0).round().max(1.0);
+        let back = format!(
+            "{cex} feed recovered: {cex_symbol} mid is back — {pairs} pairs visible again (hidden for ~{mins}m)"
+        );
+        raise(notes, ts, NoteLevel::Info, "reference.recovered", &back);
     }
 
     pub fn check(&mut self, view: &impl View, notes: &NoteBuffer, now_ms: u64) {
         let ts = now_ms as f64;
-        for a in self.registry.assets.values() {
+        let registry = self.registry;
+        for a in registry.assets.values() {
             if view.market_closed(&a.key) || view.rate(&a.token) <= 0.0 {
                 continue;
             }
-            let cex = a.cex.id();
-            let warning = format!(
-                "{cex} feed has no {} mid — {} pairs are hidden (reference/markouts unavailable)",
-                a.cex_symbol, a.symbol
-            );
-            if view.asset_usd(&a.key) <= 0.0 {
-                self.starved_since.entry(a.key.clone()).or_insert(now_ms);
-                raise(notes, ts, NoteLevel::Warn, "reference.starved", &warning);
-                continue;
-            }
-            let Some(since) = self.starved_since.remove(&a.key) else { continue };
-            notes.drop("reference.starved", &warning);
-            let mins = ((now_ms.saturating_sub(since)) as f64 / 60_000.0).round().max(1.0);
-            let back = format!(
-                "{cex} feed recovered: {} mid is back — {} pairs visible again (hidden for ~{mins}m)",
-                a.cex_symbol, a.symbol
-            );
-            raise(notes, ts, NoteLevel::Info, "reference.recovered", &back);
+            self.starvation(notes, now_ms, &a.key, a.cex, &a.cex_symbol, &a.symbol, view.asset_usd(&a.key));
         }
+        let books = std::mem::take(&mut self.leg_books);
+        for b in &books {
+            self.starvation(notes, now_ms, &b.key, b.cex, &b.symbol, &b.crosses, view.book_mid(b.cex, &b.symbol));
+        }
+        self.leg_books = books;
         for pair in &self.registry.pairs {
             let wrappers = self.wrappers_of(pair);
             if wrappers.is_empty() {
@@ -163,6 +224,7 @@ mod tests {
         usd: HashMap<String, f64>,
         closed: HashSet<String>,
         rates: HashMap<String, f64>,
+        books: HashMap<String, f64>,
     }
 
     impl View for Fake {
@@ -174,6 +236,9 @@ mod tests {
         }
         fn rate(&self, token: &str) -> f64 {
             self.rates.get(token).copied().unwrap_or(1.0)
+        }
+        fn book_mid(&self, cex: Cex, symbol: &str) -> f64 {
+            self.books.get(&format!("{}:{symbol}", cex.id())).copied().unwrap_or(1.0)
         }
     }
 
@@ -269,5 +334,44 @@ mod tests {
         let got = codes(&notes);
         assert!(got.iter().all(|(c, _)| c == "reference.recovered"), "{got:?}");
         assert!(got.iter().any(|(_, m)| m.starts_with(&format!("{} has its ", pair.symbol))), "{got:?}");
+    }
+
+    #[test]
+    fn a_dark_leg_book_names_the_stable_crosses_it_unmarks() {
+        let r = Registry::get();
+        let books: Vec<(String, String)> = leg_books(r).into_iter().map(|b| (b.key, b.crosses)).collect();
+        assert_eq!(
+            books,
+            [
+                ("binance:USDCUSDT".to_string(), "USDC/USDT0, USDC/AUSD".to_string()),
+                ("kraken:AUSD/USD".to_string(), "USDC/AUSD, USDT0/AUSD".to_string()),
+                ("kraken:USDT/USD".to_string(), "USDC/AUSD, USDT0/AUSD".to_string()),
+            ],
+            "today's STABLE_LEG_BOOKS, in its order"
+        );
+        let notes = NoteBuffer::new();
+        let mut check = ReferenceNotes::new(r);
+        let mut v = Fake::default();
+        v.books.insert("kraken:AUSD/USD".into(), 0.0);
+        check.check(&v, &notes, 0);
+        check.check(&v, &notes, 1_000);
+        assert_eq!(
+            codes(&notes),
+            [(
+                "reference.starved".to_string(),
+                "kraken feed has no AUSD/USD mid — USDC/AUSD, USDT0/AUSD pairs are hidden (reference/markouts \
+                 unavailable)"
+                    .to_string()
+            )]
+        );
+        v.books.clear();
+        check.check(&v, &notes, 3 * 60_000);
+        let got = codes(&notes);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, "reference.recovered");
+        assert_eq!(
+            got[0].1,
+            "kraken feed recovered: AUSD/USD mid is back — USDC/AUSD, USDT0/AUSD pairs visible again (hidden for ~3m)"
+        );
     }
 }
