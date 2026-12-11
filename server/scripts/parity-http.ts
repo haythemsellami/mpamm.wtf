@@ -69,7 +69,7 @@ const routes = ['/api/health', '/api/bootstrap', '/api/bootstrap?volume=1', '/ap
   '/api/analytics/' + 'a'.repeat(64) + '.json', '/api/analytics/short.json', '/api/depth/stream?market=nope'];
 for (const p of routes) api.push({ name: `GET ${p}`, path: p, headers: AE('br, gzip') });
 for (const p of ['/api/markets', '/api/fills', '/api/health', '/api/depth?market=' + M]) {
-  for (const ae of ['gzip', 'br', 'deflate', 'identity', 'gzip;q=0, br;q=0.5', 'gzip, br', '*', 'gzip;q=0', 'br;q=0, gzip', 'gzip;q=0.5, br;q=0.5', 'gzip;q=abc', 'br;q=0, *', 'GZIP', 'gzip;Q=0.2, deflate;q=0.9']) api.push({ name: `GET ${p} AE=${ae}`, path: p, headers: AE(ae) });
+  for (const ae of ['gzip', 'br', 'deflate', 'identity', 'gzip;q=0, br;q=0.5', 'gzip, br', '*', 'gzip;q=0', 'br;q=0, gzip', 'gzip;q=0.5, br;q=0.5', 'gzip;q=abc', 'gzip;q=0.5x, br;q=0.4', 'br;q=.5;, gzip;q=.4', 'gzip;q=0x, br', 'gzip ; q = 0.3, br;q=0.2', 'br;q=0, *', 'GZIP', 'gzip;Q=0.2, deflate;q=0.9']) api.push({ name: `GET ${p} AE=${ae}`, path: p, headers: AE(ae) });
   api.push({ name: `GET ${p} (no AE)`, path: p, headers: { 'Accept-Encoding': '' } });
   api.push({ name: `HEAD ${p}`, method: 'HEAD', path: p, headers: AE('br, gzip') });
 }
