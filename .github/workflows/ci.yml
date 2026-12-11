@@ -6,7 +6,7 @@ name: CI
 # paths-ignore applies to PUSH only: docs/markdown edits can't affect
 # typecheck, tests, the build, or the image, so on push to main (which
 # triggers Railway regardless) we skip the no-op verify to save runner minutes.
-# .railway/ is NOT ignored: railway.ts is TypeScript that `npm run typecheck`
+# .railway/ is NOT ignored: railway.ts is TypeScript that `bun run typecheck`
 # checks, and it is production's source of truth.
 # pull_request ALWAYS runs — a docs-only PR still needs to produce a check run
 # so it can satisfy a required-status-check rule on main (skipping the workflow
@@ -32,36 +32,38 @@ permissions:
 
 jobs:
   verify:
-    name: typecheck · build · docker
+    name: check · test · build · docker
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v7
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 24
-          cache: npm
+          bun-version-file: package.json
 
       - name: Install deps
-        run: npm ci
+        run: bun install --frozen-lockfile
 
-      - name: Typecheck (server + web)
-        run: npm run typecheck
+      - name: Typecheck (server + web + railway IaC)
+        run: bun run typecheck
+
+      - name: Lint
+        run: bun run lint
 
       - name: Tests (server — fixture-based, no network)
-        run: npm -w server run test
+        run: bun run --filter server test
 
       - name: Tests (web)
-        run: npm -w web run test
+        run: bun run --filter web test
 
       - name: Build frontend
-        run: npm -w web run build
+        run: bun run --filter web build
 
       - name: Install browser for dashboard regressions
-        run: npx playwright install --with-deps chromium
+        run: bunx playwright install --with-deps chromium
 
       - name: Dashboard browser regressions (simulated data)
-        run: npm -w web run test:e2e
+        run: bun run --filter web test:e2e
 
       - name: Upload browser failures
         if: failure()

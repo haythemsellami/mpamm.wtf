@@ -17,17 +17,17 @@ A real-time dashboard for **propAMMs on Monad mainnet** — venues where a marke
 ## Quick start
 
 ```bash
-npm install
-npm run dev          # backend (live) on :8787 + Vite on :5173 → open http://localhost:5173
+bun install
+bun run dev          # backend (live) on :8787 + web dev server on :5173 → open http://localhost:5173
 ```
 
 By default the backend runs **live** — real Monad RPC (Multicall3 quotes + `getLogs` fills) + the CEX reference feeds. It fails fast if the chain is unreachable rather than serving fabricated data. To run fully offline against the deterministic **simulator** (no external dependencies):
 
 ```bash
-DATA_SOURCE=sim npm run dev
+DATA_SOURCE=sim bun run dev
 ```
 
-`npm run typecheck` typechecks all workspaces · `npm -w server run test` runs the tests · `npm run build` builds the frontend.
+`bun run typecheck` typechecks all workspaces · `bun run --filter server test` runs the tests · `bun run build` builds the frontend.
 
 ## Add your venue
 
@@ -35,7 +35,7 @@ The whole system is venue-agnostic: **one adapter file + one registry line** lis
 
 ```bash
 # develop your adapter in isolation against the real chain
-VENUES=myvenue BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off npm run dev
+VENUES=myvenue BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off bun run dev
 ```
 
 ## Docs

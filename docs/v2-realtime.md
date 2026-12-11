@@ -115,21 +115,21 @@ The live end-to-end sample used one Metric BTC/USDC $1k subscriber with gzip and
 Run benchmarks individually, without concurrent load generators. They write JSON to the specified path. The delivery fixture is public quote data; runtime uses a disposable database. Live commands use read-only RPC calls and a disposable local store.
 
 ```sh
-npm ci
-npm run typecheck
-npm -w server run test
-npm -w web run test
-npm run build
+bun install
+bun run typecheck
+bun run --filter server test
+bun run --filter web test
+bun run build
 npx playwright install chromium
-npm -w web run test:e2e
-npm -w server run benchmark:delivery -- /tmp/delivery.json
-npm -w server run benchmark:runtime -- /tmp/runtime.json
-BENCHMARK_FILLS=1000000 npm -w server run benchmark:runtime -- /tmp/runtime-million.json
-npm -w server run benchmark:markouts -- /tmp/markouts.json
-npm -w server run benchmark:heads -- /tmp/heads.json
+bun run --filter web test:e2e
+bun run --filter server benchmark:delivery -- /tmp/delivery.json
+bun run --filter server benchmark:runtime -- /tmp/runtime.json
+BENCHMARK_FILLS=1000000 bun run --filter server benchmark:runtime -- /tmp/runtime-million.json
+bun run --filter server benchmark:markouts -- /tmp/markouts.json
+bun run --filter server benchmark:heads -- /tmp/heads.json
 ```
 
-For the live stream test, run a local backend with `DATA_SOURCE=live VENUES=metric BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off DB_PATH=/tmp/mpamm-live-check.db API_PORT=8894 npm -w server run start`, then `npm -w server run benchmark:live -- ws://127.0.0.1:8894/stream /tmp/live-stream.json`. Configure the RPC/CEX environment normally; the report contains no provider URLs or credentials. Keep the configured node close to the deployment region.
+For the live stream test, run a local backend with `DATA_SOURCE=live VENUES=metric BACKFILL=off MARKOUT_BACKFILL=off GAS_METRIC=off DB_PATH=/tmp/mpamm-live-check.db API_PORT=8894 bun run --filter server start`, then `bun run --filter server benchmark:live -- ws://127.0.0.1:8894/stream /tmp/live-stream.json`. Configure the RPC/CEX environment normally; the report contains no provider URLs or credentials. Keep the configured node close to the deployment region.
 
 ## Protocol and rollout
 
