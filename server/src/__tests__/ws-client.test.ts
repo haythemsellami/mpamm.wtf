@@ -2,7 +2,7 @@
 // close / error contract the exchange feeds and the chain-heads watcher rely on.
 import { once } from 'node:events';
 import net from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { openFeed, WS_OPEN } from '../ws-client.js';
 
 const stops: Array<() => void> = [];

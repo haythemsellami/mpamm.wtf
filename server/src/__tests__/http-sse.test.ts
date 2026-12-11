@@ -2,7 +2,7 @@
 // leaves, and cut a peer that stopped draining (the heap-growth failure
 // trySseWrite exists for) rather than queue frames for it forever.
 import { EventEmitter } from 'node:events';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { MARKETS } from '@shared';
 import type { DataSource } from '../datasource/index.js';
 
