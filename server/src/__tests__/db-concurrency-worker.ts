@@ -10,7 +10,10 @@ let ops = 0;
 const end = Date.now() + ms;
 for (let i = 0; Date.now() < end; i++) {
   try {
-    if (role === 'writer') store.insertFillsIfAbsent(Array.from({ length: 20 }, (_, j) => fill(10_000 + i * 20 + j)) as never);
+    if (role === 'writer') {
+      store.insertFillsIfAbsent(Array.from({ length: 20 }, (_, j) => fill(10_000 + i * 20 + j)) as never);
+      if (i % 5 === 0) store.checkpointWal(); // PRAGMA wal_checkpoint(TRUNCATE) while readers are open: the real BUSY case
+    }
     else store.lbFillsChunk(0, 0, '', 5000);
     ops++;
   } catch (e) { errors.push(String((e as Error).message)); }

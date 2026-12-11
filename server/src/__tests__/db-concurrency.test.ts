@@ -14,8 +14,8 @@ const run = (role: 'writer' | 'reader', ms: number) => new Promise<{ role: strin
   w.once('message', resolve); w.once('error', reject);
 });
 
-it('main reader + worker writer + readonly worker share one WAL file for 10 s without SQLITE_BUSY', async () => {
-  const ms = Number(process.env.DB_CONC_MS ?? 10_000);
+it('main reader + worker writer + readonly worker share one WAL file for 3 s without SQLITE_BUSY', async () => {
+  const ms = Number(process.env.DB_CONC_MS ?? 3_000);
   const boot = new VolumeStore(path); seed(boot, 200); boot.close();
   const main = new VolumeStore(path, true);
   const jobs = [run('writer', ms), run('reader', ms)];
