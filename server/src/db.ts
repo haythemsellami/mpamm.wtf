@@ -168,6 +168,9 @@ export class VolumeStore {
   constructor(path = 'data/mpamm.db', readOnly = false) {
     if (readOnly) {
       this.db = new Database(path, { readonly: true });
+      // readers wait briefly for a checkpoint/WAL-reset lock instead of surfacing SQLITE_BUSY. The writer
+      // connection keeps node:sqlite's default (0) on purpose: it is the sole writer, so nothing contends for it.
+      this.db.exec('PRAGMA busy_timeout = 100');
       this.writesSealed = true;
       return;
     }
