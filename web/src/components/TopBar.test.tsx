@@ -22,10 +22,10 @@ it('advances with quotes while the slower state snapshot remains unchanged, and 
   await act(async () => root.render(<TopBar />));
   expect(container.querySelector('[data-quote-block]')?.textContent).toBe('102');
   await act(async () => vi.advanceTimersByTimeAsync(1_500));
-  expect(container.textContent).toContain('STALE');
+  expect(container.querySelector('[data-status]')?.getAttribute('data-status')).toBe('stale');
   dashboard.quotes = { ...dashboard.quotes, block: 103, ts: Date.now() };
   await act(async () => root.render(<TopBar />));
-  expect(container.textContent).not.toContain('STALE');
+  expect(container.querySelector('[data-status]')?.getAttribute('data-status')).not.toBe('stale');
 });
 it('uses the state block on pages that do not subscribe to quotes', async () => {
   dashboard.tab = 'volume'; await act(async () => root.render(<TopBar />));

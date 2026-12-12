@@ -4,6 +4,7 @@ import { C, SANS, LOGO_PURPLE } from '../theme';
 import { useDashboard, type Tab } from '../store';
 import { useViewport } from '../lib/viewport';
 import { clockSec, fmtInt, fmtLag } from '../lib/format';
+import { StatusChip, chipStatus } from './StatusChip';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'exec', label: 'EXECUTION' },
@@ -25,33 +26,21 @@ export function TopBar() {
   const monPx = displayed ? displayed.monUsd.toFixed(5) : '—';
   const block = displayed && displayed.block > 0 ? fmtInt(displayed.block) : '—';
   const stale = useSnapshotStale(d.tab === 'exec' ? d.quotes?.ts : undefined);
-  const liveColor = d.conn === 'live' ? C.green : d.conn === 'reconnecting' ? C.amber : C.faint;
-
-  // RPC failover health (live source only — sim has no RPC, chip hidden).
-  // CVD-safe: the LABEL changes with the state, never color alone.
   const rpc = d.state?.rpc;
-  const rpcLabel = rpc ? (rpc.down ? 'DOWN' : rpc.degraded ? rpc.active.toUpperCase() : 'OK') : '';
-  const rpcColor = rpc ? (rpc.down ? C.red : rpc.degraded ? C.amber : C.green) : C.faint;
-  const rpcTitle = rpc
-    ? rpc.down
-      ? 'No RPC endpoint is serving — chain data frozen until one recovers'
-      : rpc.degraded
-        ? `Primary RPC unhealthy — serving from ${rpc.active}${rpc.degradedSinceTs ? ` since ${new Date(rpc.degradedSinceTs).toISOString().slice(11, 16)} UTC` : ''}`
-        : 'RPC healthy — serving from the primary endpoint'
-    : '';
 
   // Fill-tail lag. The field is present ONLY while the tail is behind the
   // head (MarketState.tail), so its presence is the signal. Quotes and fills
   // are separate loops: the socket and the RPC can both be healthy while fills
   // stopped days ago (2026-11-12), and then "live" alone is a false statement
-  // about everything below the quote matrix. CVD-safe like the RPC chip: the
+  // about everything below the quote matrix. CVD-safe like the status chip: the
   // WORDS say held vs behind, never colour alone.
   const tail = d.state?.tail;
   const lag = tail ? fmtLag(tail.lagMs) : '';
   // The bar is full without the chip, so the chip is paid for: below WIDE_W it
-  // takes the room of the MON ticker and the clock, and below TABLET_W of the
-  // socket word too (its own dot then stands for "connected").
+  // takes the room of the MON ticker and the clock, and below TABLET_W of a
+  // healthy status chip too (the tail chip's title says quotes are live).
   const compact = mobile || tablet;
+  const chip = chipStatus({ conn: d.conn, stale, rpc, tail });
   const roomy = !tail || wide;
   const tailLabel = !tail ? '' : tail.held ? `FILLS HELD ${lag}` : compact ? `FILLS −${lag}` : `FILLS ${lag} BEHIND`;
   const tailColor = tail?.held ? C.red : C.amber;
@@ -95,13 +84,7 @@ export function TopBar() {
             borderRadius: 4, padding: mobile ? '3px 6px' : '3px 8px', cursor: 'pointer', letterSpacing: '.06em', userSelect: 'none',
             whiteSpace: 'nowrap',
           }}>◐{mobile ? '' : ` ${d.theme === 'dark' ? 'BRIGHT' : 'DARK'}`}</button>
-        {!(compact && tail && d.conn === 'live') && (
-          <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: liveColor, whiteSpace: 'nowrap' }}>
-            <span style={{ width: 6, height: 6, borderRadius: '50%', background: liveColor, animation: 'blink 1.6s infinite' }} />
-            {/* with the tail behind, only the quotes are live — say so */}
-            {d.conn === 'live' ? (tail ? 'quotes live' : 'live') : d.conn === 'reconnecting' ? 'reconnecting' : 'connecting'}
-          </span>
-        )}
+        {!(compact && tail && chip.state === 'quotes') && <StatusChip {...chip} />}
         {tail && (
           <span role="status" data-tail={tail.held ? 'held' : 'behind'} title={tailTitle} aria-label={tailTitle}
             style={{ display: 'flex', alignItems: 'center', gap: 5, color: tailColor, whiteSpace: 'nowrap' }}>
@@ -109,19 +92,9 @@ export function TopBar() {
             {tailLabel}
           </span>
         )}
-        {/* a healthy RPC is the least news on the bar: mobile never shows it, and
-            below TABLET_W it gives way to the tail chip the same way */}
-        {rpc && (!(mobile || (tablet && tail)) || rpc.degraded || rpc.down) && (
-          <span role="status" title={rpcTitle} aria-label={rpcTitle}
-            style={{ display: 'flex', alignItems: 'center', gap: 5, color: rpcColor, whiteSpace: 'nowrap' }}>
-            {/* static dot — the blinking one above is socket liveness, this is chain-source health */}
-            <span style={{ width: 6, height: 6, borderRadius: '50%', background: rpcColor }} />
-            RPC {rpcLabel}
-          </span>
-        )}
         {!compact && roomy && <span>MON <span style={{ color: C.text }}>${monPx}</span></span>}
         {/* on mobile the label words go — the block number and clock read as themselves */}
-        <span title={d.tab === 'exec' ? 'Block of the displayed quotes' : 'Latest observed block'} style={{ whiteSpace: 'nowrap' }}>{!mobile && 'BLOCK '}<span data-quote-block={d.tab === 'exec' ? displayed?.block : undefined} style={{ color: stale ? C.amber : C.text }}>{block}</span>{stale && <span style={{ color: C.amber }}> · STALE</span>}</span>
+        <span title={d.tab === 'exec' ? 'Block of the displayed quotes' : 'Latest observed block'} style={{ whiteSpace: 'nowrap' }}>{!mobile && 'BLOCK '}<span data-quote-block={d.tab === 'exec' ? displayed?.block : undefined} style={{ color: stale ? C.amber : C.text }}>{block}</span></span>
         {(mobile ? !tail : !tablet && roomy) && <span style={{ whiteSpace: 'nowrap' }}>{!mobile && 'UTC '}<span style={{ color: C.text }}>{clock}</span></span>}
       </div>
     </div>
