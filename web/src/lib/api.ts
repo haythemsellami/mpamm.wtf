@@ -62,40 +62,6 @@ export function whileVisible(suspend: () => void, resume: () => void): () => voi
   };
 }
 
-/** BID_ASK_DEPTH: one demand-driven stream per visible market. EventSource
- *  reconnects by itself and the server immediately replays its last completed
- *  curve, so a transient worker/RPC failure leaves the last good curve visible.
- *  That same replay is what makes suspending a hidden tab safe — resuming
- *  repaints the current curve rather than a stale one. */
-export function connectDepth(
-  market: string,
-  onSnapshot: (snapshot: DepthSnapshot) => void,
-): () => void {
-  let closed = false;
-  let suspended = false;
-  let stream: EventSource | undefined;
-
-  const open = () => {
-    if (closed || suspended) return;
-    stream = new EventSource(`/api/depth/stream?market=${encodeURIComponent(market)}`);
-    stream.onmessage = (event) => {
-      if (closed) return;
-      try {
-        const snapshot = JSON.parse(event.data) as DepthSnapshot;
-        if (snapshot.market === market) onSnapshot(snapshot);
-      } catch { /* ignore a malformed event; the next complete curve replaces it */ }
-    };
-  };
-  open();
-
-  const stopGate = whileVisible(
-    () => { suspended = true; stream?.close(); stream = undefined; },
-    () => { if (!suspended) return; suspended = false; open(); },
-  );
-
-  return () => { closed = true; stopGate(); stream?.close(); };
-}
-
 /** Recent fills window (persisted) — feeds the live SWAP_TAPE. The leaderboard
  *  and outlier stats come pre-aggregated from /api/leaderboard instead (raw
  *  fills silently truncated the wide windows at any sane fetch cap). */
@@ -132,50 +98,6 @@ export async function fetchMarkoutCurves(days: number): Promise<MarkoutCurvesRes
   const r = await fetch(`/api/markout-curves?days=${days}`);
   if (!r.ok) throw new Error(`/api/markout-curves ${r.status}`);
   return r.json();
-}
-
-/** Reconnecting WS to the service stream, suspended while the tab is hidden
- *  (see whileVisible). Returns a disposer. */
-export function connectStream(
-  onMsg: (m: StreamMessage) => void,
-  onState: (s: 'live' | 'reconnecting') => void,
-): () => void {
-  let ws: WebSocket | undefined;
-  let closed = false;
-  let suspended = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/stream`;
-
-  const open = () => {
-    if (closed || suspended) return;
-    ws = new WebSocket(url);
-    ws.onopen = () => onState('live');
-    ws.onmessage = (e) => { try { onMsg(JSON.parse(e.data) as StreamMessage); } catch { /* ignore */ } };
-    ws.onerror = () => ws?.close();
-    ws.onclose = () => {
-      // A suspend closed this on purpose — do NOT schedule a reconnect, or the
-      // hidden tab would immediately reopen the stream it just gave up.
-      if (closed || suspended) return;
-      onState('reconnecting');
-      timer = setTimeout(open, 1000);
-    };
-  };
-  open();
-
-  const stopGate = whileVisible(
-    () => {
-      suspended = true;
-      if (timer) { clearTimeout(timer); timer = undefined; }
-      // Report the stream as down BEFORE closing: the store keys its post-drop
-      // resync off this, so coming back re-fetches the snapshot and replays the
-      // fills we missed — the same healing path a real disconnect takes.
-      onState('reconnecting');
-      ws?.close();
-    },
-    () => { if (!suspended) return; suspended = false; open(); },
-  );
-
-  return () => { closed = true; stopGate(); if (timer) clearTimeout(timer); ws?.close(); };
 }
 
 /** Page-scoped stream, shared across components and visible browser tabs. */

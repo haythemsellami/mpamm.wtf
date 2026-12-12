@@ -130,7 +130,7 @@ export function ExecutionTab() {
   // BID_ASK_DEPTH — the active venues, resolved to the id/label/colour the
   // toggle row uses. The chart derives its lines AND its legend from exactly
   // this set, so a toggle adds or removes a venue's two legs and its chip
-  // together. The curve itself is server-side (/api/depth/stream): it needs a
+  // together. The curve itself is server-side (depth topic): it needs a
   // quote at ~25 log-spaced notionals per venue, not the four SIZE pills.
   const depthVenues = useMemo<DepthVenue[]>(
     () => active.map((v) => ({ id: v.id, label: displayName(v), color: venueColor(v, d.theme) })),
