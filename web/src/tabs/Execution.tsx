@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { SIZES_USD, TOKENS, baseTokenOf, cexForBase, isIndicativeRef, isStableCross, pairOf, stableCrossRefLabel, stableLegBooks, wrapBasisFor, type DepthSnapshot, type VenueMeta, type QuoteRow } from '@shared';
 import { useDashboard } from '../store';
 import { connectLiveDepth } from '../lib/api';
@@ -17,7 +17,7 @@ const DEFAULT_MARKETS = ['MON/USDC', 'BTC/USDC', 'ETH/USDC'];
 /** Depth updates repaint only this small subtree. Keeping them out of the
  *  dashboard context avoids re-rendering the quote grid, tape and navigation
  *  for every completed 25-point curve. */
-function LiveDepthCurve({ market, venues, refName }: { market: string; venues: DepthVenue[]; refName: string }) {
+const LiveDepthCurve = memo(function LiveDepthCurve({ market, venues, refName }: { market: string; venues: DepthVenue[]; refName: string }) {
   const [snapshot, setSnapshot] = useState<DepthSnapshot | null>(null);
   useEffect(() => {
     setSnapshot(null);
@@ -29,7 +29,7 @@ function LiveDepthCurve({ market, venues, refName }: { market: string; venues: D
     }));
   }, [market]);
   return <DepthCurveChart snapshot={snapshot} venues={venues} refName={refName} />;
-}
+});
 
 export function ExecutionTab() {
   const d = useDashboard();
@@ -132,10 +132,16 @@ export function ExecutionTab() {
   // this set, so a toggle adds or removes a venue's two legs and its chip
   // together. The curve itself is server-side (/api/depth/stream): it needs a
   // quote at ~25 log-spaced notionals per venue, not the four SIZE pills.
+  // the curve reads id, label and the active-theme colour: length-prefixed so the join is
+  // injective for any strings, and cheaper than building + parsing an object graph each frame.
+  const depthKey = active.map((v) => {
+    const label = displayName(v), color = venueColor(v, d.theme);
+    return `${v.id.length}:${v.id}${label.length}:${label}${color.length}:${color}`;
+  }).join('|');
   const depthVenues = useMemo<DepthVenue[]>(
     () => active.map((v) => ({ id: v.id, label: displayName(v), color: venueColor(v, d.theme) })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [d.quotes, d.venueToggles, d.venues, pair, d.frame, d.theme],
+    [depthKey],
   );
 
   // Shared five-minute aggregates arrive independently of quote rendering.
