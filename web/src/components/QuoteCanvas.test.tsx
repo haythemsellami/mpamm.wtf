@@ -7,7 +7,7 @@ import type { QuotePoint } from '../lib/quote-series';
 import { STALE_AFTER_MS } from '../lib/freshness';
 import { QuoteCanvas } from './QuoteCanvas';
 import { chartFills } from '../lib/chart-fills';
-import { resetChartPrefs, setChartPrefs } from '../lib/chart-prefs';
+import { resetChartPrefs, setChartPrefs, setHoverTs } from '../lib/chart-prefs';
 import { fmtUsd } from '../lib/format';
 
 const { dashboard, runCalls } = vi.hoisted(() => ({ dashboard: {} as Record<string, unknown>, runCalls: { n: 0 } }));
@@ -737,7 +737,7 @@ describe('QuoteCanvas best quotes', () => {
 
 describe('QuoteCanvas pop-out', () => {
   beforeEach(() => { Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true }); });
-  afterEach(() => { delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled; });
+  afterEach(() => { resetChartPrefs(); chartFills.clear(); delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled; });
   it('shows no pop-out button in the pop-out window (fill), where full screen is still offered', () => {
     const labels = () => [...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
     act(() => root.render(<QuoteCanvas fill />));
@@ -782,6 +782,31 @@ describe('QuoteCanvas pop-out', () => {
     Object.assign(dashboard, { referenceFor: () => cex, venueToggles: { a: true, cex: true }, series: { a: { points }, cex: { points } } });
     act(() => root.render(<QuoteCanvas fill />));
     expect(container.textContent).toContain('Ref CEX');
+  });
+
+  it('adds VOL and SWAPS to the pop-out legend while those views are on', () => {
+    const usd = 123.45;
+    chartFills.add([
+      { id: 'f1', ts: 99_000, usd, market: 'MON/USDC', venueId: 'a', side: 'buy', execPx: 1 } as never,
+      { id: 'f2', ts: 99_100, usd: 999, market: 'ETH/USDC', venueId: 'a', side: 'buy', execPx: 1 } as never,
+    ]);
+    setChartPrefs({ volume: true, markers: true });
+    act(() => root.render(<QuoteCanvas fill />));
+    const row = () => {
+      const name = [...container.querySelectorAll('span')].find((e) => e.textContent === 'Venue A')!;
+      return [...name.parentElement!.parentElement!.querySelectorAll('span')].map((e) => e.textContent);
+    };
+    // MON/USDC fill in the visible window (step 500ms, not hovered); the ETH/USDC fill must not leak in
+    expect(row().slice(-2)).toEqual([fmtUsd(usd), '1']);
+    expect(row()).not.toContain(fmtUsd(999));
+    act(() => setHoverTs(90_000)); // a bucket with no fill
+    expect(row().slice(-2)).toEqual(['$0.00', '0']);
+    act(() => setHoverTs(null));
+    expect(row().slice(-2)).toEqual([fmtUsd(usd), '1']);
+    setChartPrefs({ volume: false, markers: false });
+    act(() => root.render(<QuoteCanvas fill />));
+    const cells = [...container.querySelectorAll('span')].map((e) => e.textContent);
+    expect(cells).not.toContain('VOL'); expect(cells).not.toContain('SWAPS');
   });
 
   it('opens the pop-out in a named window that later clicks can reuse (no noopener)', () => {

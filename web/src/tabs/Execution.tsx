@@ -12,10 +12,10 @@ import { VenuePicker } from '../components/VenuePicker';
 import { SizeAvailabilityHint } from '../components/SizeAvailabilityHint';
 import { DepthCurveChart, type DepthVenue } from '../components/DepthCurve';
 import { useChartPrefs, useHoverTs } from '../lib/chart-prefs';
-import { useFillTotals } from '../lib/chart-fills';
 import { EPOCH_MS } from '../lib/quote-viewport';
 import { bpsAt, type QuotePoint } from '../lib/quote-series';
-import { fmtLagMs, fmtUsd, sgn, sizeLabel } from '../lib/format';
+import { fmtLagMs, sgn, sizeLabel } from '../lib/format';
+import { FillCells } from '../components/FillCells';
 
 const NO_QUOTE = { bid: null, ask: null, spread: null };
 /** SPREAD / BID / ASK cells of a legend row: the quote at the chart's crosshair time (none before the venue's first sample or on a gap),
@@ -32,11 +32,6 @@ function HoverQuote({ r, points, spreadColor }: { r: { spread: number; bid: numb
   );
 }
 
-/** VOL / SWAPS cells of a legend row: the hovered step bucket, else the visible window (subscribed here, like HoverQuote). */
-function FillCells({ id, market, stepMs, vol, swaps }: { id: string; market: string; stepMs: number; vol: boolean; swaps: boolean }) {
-  const t = useFillTotals(market, stepMs).get(id);
-  return <>{vol ? <div style={{ textAlign: 'right', color: C.dim }}>{fmtUsd(t?.usd ?? 0)}</div> : null}{swaps ? <div style={{ textAlign: 'right', color: C.dim }}>{t?.n ?? 0}</div> : null}</>;
-}
 const DEFAULT_MARKETS = ['MON/USDC', 'BTC/USDC', 'ETH/USDC'];
 /** The QUOTE legend's grid: VENUE · SPREAD · BID · ASK · vs CEX · LAG. On a
  *  phone the legend spans the screen and LAG would come out of the venue
@@ -145,7 +140,7 @@ export function ExecutionTab() {
   // legend — active venues at selected pair/size, sorted by spread
   const legend = useMemo(() => {
     const entry = (v: VenueMeta, r: QuoteRow | undefined, late = 0) => ({
-      id: v.id, name: displayName(v), color: venueColor(v, d.theme), baseline: v.role === 'baseline',
+      id: v.id, name: displayName(v), color: venueColor(v, d.theme), baseline: v.role === 'baseline', role: v.role,
       spread: r?.spreadBps ?? 0, bid: r?.bidBps ?? 0, ask: r?.askBps ?? 0,
       // realized buy-MON cost vs the reference-as-taker, + = on-chain worse
       vsCex: r?.cexAskBps, has: !!r,
@@ -335,7 +330,7 @@ export function ExecutionTab() {
                 <div data-lag style={{ textAlign: 'right', color: C.dim }}>
                   {r.id === ref?.id ? '' : fmtLagMs(lagStats.find((s) => s.venueId === r.id)?.lagMs)}
                 </div>
-                {chartPrefs.markers || chartPrefs.volume ? <FillCells id={r.id} market={pair} stepMs={chartPrefs.volume ? chartPrefs.stepMs : EPOCH_MS} vol={chartPrefs.volume} swaps={chartPrefs.markers} /> : null}
+                {chartPrefs.markers || chartPrefs.volume ? <FillCells id={r.id} market={pair} stepMs={chartPrefs.volume ? chartPrefs.stepMs : EPOCH_MS} vol={chartPrefs.volume} swaps={chartPrefs.markers} role={r.role} style={{ textAlign: 'right', color: C.dim }} /> : null}
 
               </div>
             ))}

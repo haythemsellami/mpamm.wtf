@@ -9,6 +9,7 @@ import { panTime, panValue, scaleValue, timeWindow, wheelFactor, zoomTime, type 
 import { STALE_AFTER_MS } from '../lib/freshness';
 import { setChartPrefs, setHoverTs, snapTs, useChartPrefs, useHoverTs } from '../lib/chart-prefs';
 import { VOLUME_STEPS, bucketVolume, chartFills, setFillWindow, useChartFills } from '../lib/chart-fills';
+import { FillCells } from './FillCells';
 import { fmtUsd } from '../lib/format';
 import { clamp01 } from '../lib/math';
 import { chartViewUrl } from '../lib/chart-view-route';
@@ -766,15 +767,16 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
           </div>
           <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>{right.map(icon)}</div>
         </div>
-        {tall ? <ChartLegend venues={active} series={d.series} theme={d.theme} clock={clock} /> : null}
+        {tall ? <ChartLegend venues={active} series={d.series} theme={d.theme} clock={clock} market={d.pair} /> : null}
       </div>
     </div>
   );
 }
 
-/** The colour key of the full-screen and pop-out chart: each venue's bps against the mid at the hovered time, else the latest. */
-function ChartLegend({ venues, series, theme, clock }: { venues: readonly VenueMeta[]; series: Record<string, QuoteSeries>; theme: 'light' | 'dark'; clock: QuoteClock }) {
-  const ts = useHoverTs(); // subscribed here: a mouse move re-renders only this table
+/** The colour key of the full-screen and pop-out chart: each venue's bps against the mid (and executed volume / swaps, as in the
+ *  Execution legend) at the hovered time, else the latest. */
+function ChartLegend({ venues, series, theme, clock, market }: { venues: readonly VenueMeta[]; series: Record<string, QuoteSeries>; theme: 'light' | 'dark'; clock: QuoteClock; market: string }) {
+  const prefs = useChartPrefs(), ts = useHoverTs(); // subscribed here: a mouse move re-renders only this table; fill totals subscribe only while a fills view is on (FillCells below)
   const newest = Math.max(0, ...venues.map((v) => series[v.id]?.points.at(-1)?.ts ?? 0));
   const [, setAged] = useState(0);
   useEffect(() => { // a stopped stream renders no frame: re-render once the newest point ages out
@@ -785,15 +787,16 @@ function ChartLegend({ venues, series, theme, clock }: { venues: readonly VenueM
   // frame timeline, as the chart's edge
   const rows = venues.map((v) => ({ v, b: bpsAt(series[v.id]?.points, ts ?? clock.endAt(Date.now())) })).sort((a, b) => (a.b?.spread ?? Infinity) - (b.b?.spread ?? Infinity));
   const n = (x: number | null | undefined) => (x == null ? '—' : x.toFixed(1));
-  const head = ['VENUE', 'SPREAD', 'BID', 'ASK'];
+  const head = ['VENUE', 'SPREAD', 'BID', 'ASK', ...(prefs.volume ? ['VOL'] : []), ...(prefs.markers ? ['SWAPS'] : [])];
   return (
     <div style={{ position: 'absolute', left: 14, top: 34, display: 'grid', gridTemplateColumns: `repeat(${head.length}, auto)`, gap: '1px 10px', padding: '4px 8px', fontSize: 10, lineHeight: 1.5,
-      background: 'color-mix(in srgb, var(--bg) 78%, transparent)', border: '1px solid var(--pill-border)', borderRadius: 4, pointerEvents: 'none' }}>
+      background: 'color-mix(in srgb, var(--bg) 78%, transparent)', border: '1px solid var(--pill-border)', borderRadius: 4, pointerEvents: 'none', fontVariantNumeric: 'tabular-nums' }}>
       {head.map((h, i) => <span key={h} style={{ color: 'var(--faint)', textAlign: i ? 'right' : undefined }}>{h}</span>)}
       {rows.map(({ v, b }) => (
         <Fragment key={v.id}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><i style={{ width: 8, height: 8, borderRadius: 2, background: venueColor(v, theme) }} />{v.name}</span>
           {[b?.spread, b?.bid, b?.ask].map((x, i) => <span key={i} style={{ textAlign: 'right' }}>{n(x)}</span>)}
+          {prefs.volume || prefs.markers ? <FillCells id={v.id} market={market} stepMs={prefs.stepMs} vol={prefs.volume} swaps={prefs.markers} role={v.role} as="span" style={{ textAlign: 'right' }} /> : null}
         </Fragment>
       ))}
     </div>
