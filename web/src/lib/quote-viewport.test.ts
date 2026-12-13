@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CLOCK_MAX_LAG_MS, CLOCK_SMOOTHING, QuoteClock, SPAN_EASE_MS, EPOCH_MS, dashCell, dashesOf, easeSpan } from './quote-viewport';
+import { CLOCK_MAX_LAG_MS, CLOCK_SMOOTHING, QuoteClock, SPAN_EASE_MS, SPAN_SETTLE_MS, EPOCH_MS, SpanTracker, dashCell, dashesOf, easeSpan } from './quote-viewport';
 
 describe('QuoteClock', () => {
   it('has no offset before the first frame, so the window sits on wall time', () => {
@@ -131,5 +131,46 @@ describe('dashes', () => {
     expect(dashesOf(1130, 1450, 100, [], false)).toEqual([1200, 1300, 1400, 1450]);
     expect(dashesOf(1130, 1450, 100, [])).toEqual([1130, 1200, 1200, 1300, 1400, 1450]);
     expect(dashesOf(1e12, 1e12 + 1e3, -4500, [])).toEqual([]); // a negative cell never loops
+  });
+});
+
+describe('SpanTracker', () => {
+  const far = { mn: 10, mx: 20 }, near = { mn: 100, mx: 110 };
+
+  it('snaps the first span of a key to its target, with no animation', () => {
+    const t = new SpanTracker();
+    expect(t.step('A', far, 1_000)).toEqual(far);
+  });
+
+  it('keeps snapping while the key settles (seed, then history)', () => {
+    const t = new SpanTracker();
+    t.step('A', far, 1_000);
+    expect(t.step('A', { mn: 12, mx: 18 }, 1_050)).toEqual({ mn: 12, mx: 18 }); // shrink, still settling
+  });
+
+  it('snaps a new key and its settle-window shrink', () => {
+    const t = new SpanTracker();
+    t.step('A', far, 1_000);
+    expect(t.step('B', near, 5_000)).toEqual(near);
+    expect(t.step('B', { mn: 102, mx: 108 }, 5_050)).toEqual({ mn: 102, mx: 108 });
+  });
+
+  it('tweens a live shrink once settled, and still grows at once', () => {
+    const t = new SpanTracker();
+    t.step('A', far, 1_000);
+    t.step('A', far, 1_000 + SPAN_SETTLE_MS + 100);
+    const shrunk = t.step('A', { mn: 12, mx: 18 }, 1_000 + SPAN_SETTLE_MS + 150);
+    expect(shrunk.mn).toBeGreaterThan(10); expect(shrunk.mn).toBeLessThan(12);
+    expect(shrunk.mx).toBeLessThan(20); expect(shrunk.mx).toBeGreaterThan(18);
+    expect(t.step('A', { mn: 5, mx: 25 }, 1_000 + SPAN_SETTLE_MS + 200)).toEqual({ mn: 5, mx: 25 });
+  });
+
+  it('snaps up to the settle boundary and eases from it', () => {
+    const t = new SpanTracker();
+    t.step('A', far, 1_000);
+    const s = { mn: 12, mx: 18 };
+    expect(t.step('A', far, 1_000 + SPAN_SETTLE_MS - 1)).toEqual(far); // last snapping ms
+    const e = t.step('A', s, 1_000 + SPAN_SETTLE_MS); // first easing ms: shrink eases
+    expect(e.mn).toBeGreaterThan(10); expect(e.mn).toBeLessThan(12);
   });
 });

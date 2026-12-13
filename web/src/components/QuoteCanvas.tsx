@@ -4,7 +4,7 @@ import { QUOTE_CHART_WINDOW_MS, type QuoteRow, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
 import { hexA, venueColor, CH } from '../theme';
 import { continuousQuoteRuns, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
-import { QuoteClock, dashCell, dashesOf, easeSpan, type Span } from '../lib/quote-viewport';
+import { QuoteClock, SpanTracker, dashCell, dashesOf, type Span } from '../lib/quote-viewport';
 import { STALE_AFTER_MS } from '../lib/freshness';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
@@ -110,7 +110,7 @@ function buildScene(
  * Motion (pamm.wtf technique, step geometry kept): the time window is anchored
  * to wall time through a `QuoteClock` offset, so the traces glide left between
  * data frames instead of stepping once per frame; the value axis eases inward
- * and grows outward at once (`easeSpan`). Runs, range, pinning and draw order
+ * and grows outward at once (`SpanTracker`). Runs, range, pinning and draw order
  * are rebuilt per data frame (`buildScene`); the animation loop only re-projects
  * x, at most every FRAME_MS. It pauses while the canvas is off-screen and is
  * off under `prefers-reduced-motion`, where the chart repaints on data frames.
@@ -126,7 +126,7 @@ export function QuoteCanvas() {
   const clock = useMemo(() => new QuoteClock(), []);
   const sceneRef = useRef<Scene | null>(null);
   const buildRef = useRef<() => void>(() => {});
-  const spanRef = useRef<{ key: string; span: Span; at: number } | null>(null);
+  const spans = useMemo(() => new SpanTracker(), []);
   // `dirty`: a paint is owed for new data; `plotW`: the last paint's plot width;
   // `builtAt`: wall time of the last scene build
   const motion = useRef({ animating: false, visible: true, dirty: false, plotW: 0, builtAt: 0 });
@@ -163,11 +163,8 @@ export function QuoteCanvas() {
     const offScale = (px: number, mid: number | null) => limit !== null && (quoteDistanceBps(px, mid) ?? 0) > limit;
 
     // value axis eases toward this window's range; growth snaps, shrink eases.
-    // Reset on pair/size change so the axis never glides between two markets.
-    const prev = spanRef.current?.key === scene.key ? spanRef.current : null;
-    const eased = easeSpan(prev?.span ?? null, scene.range, prev ? now - prev.at : 0);
-    spanRef.current = { key: scene.key, span: eased, at: now };
-    const { mn, mx } = eased;
+    // A market's first span and any span in its SPAN_SETTLE_MS window snap; after that shrink eases (long gaps snap via easeSpan).
+    const { mn, mx } = spans.step(scene.key, scene.range, now);
 
     ctx.font = '9px "JetBrains Mono", monospace';
     // Tick precision comes from the STEP BETWEEN GRIDLINES, never the absolute
