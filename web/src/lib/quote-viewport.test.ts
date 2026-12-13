@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CLOCK_MAX_LAG_MS, CLOCK_SMOOTHING, QuoteClock, SPAN_EASE_MS, easeSpan } from './quote-viewport';
+import { CLOCK_MAX_LAG_MS, CLOCK_SMOOTHING, QuoteClock, SPAN_EASE_MS, EPOCH_MS, dashCell, dashesOf, easeSpan } from './quote-viewport';
 
 describe('QuoteClock', () => {
   it('has no offset before the first frame, so the window sits on wall time', () => {
@@ -112,5 +112,24 @@ describe('easeSpan', () => {
     const next = easeSpan({ mn: 0, mx: 10 }, { mn: 4, mx: 6 }, 60_000);
     expect(next.mn).toBeCloseTo(4, 3);
     expect(next.mx).toBeCloseTo(6, 3);
+  });
+});
+
+describe('dashes', () => {
+  it('keep a cell of whole epochs (4-8 px) or an exact fraction of one', () => {
+    expect(dashCell(0.1)).toBe(EPOCH_MS / 7); // 50 px per epoch -> 7.1 px cells
+    expect(dashCell(0.001)).toBe(EPOCH_MS * 8); // 0.5 px per epoch -> 4 px cells
+    for (const px of [0.0005, 0.003, 0.0166, 0.25]) { const c = dashCell(px) * px; expect(c).toBeGreaterThanOrEqual(4); expect(c).toBeLessThanOrEqual(8.01); }
+  });
+  it('sit on absolute time: the same dashes however the segment is cut', () => {
+    const cut = (t0: number, t1: number) => [...dashesOf(t0, t1, 100, [])];
+    expect(cut(50, 450)).toEqual([50, 100, 200, 300, 400, 450]);
+    expect(cut(250, 450)).toEqual([250, 300, 400, 450]); // a later start keeps the same dashes
+    expect(cut(120, 180)).toEqual([120, 180]); // a run wholly inside a gap cell still shows
+    expect(cut(130, 350)).toEqual([130, 200, 200, 300]); // starts in a gap cell: its remainder joins the next dash
+    // a run clipped at the window edge (not `lead`) keeps to the grid: no remainder fill when the edge is in a gap cell
+    expect(dashesOf(1130, 1450, 100, [], false)).toEqual([1200, 1300, 1400, 1450]);
+    expect(dashesOf(1130, 1450, 100, [])).toEqual([1130, 1200, 1200, 1300, 1400, 1450]);
+    expect(dashesOf(1e12, 1e12 + 1e3, -4500, [])).toEqual([]); // a negative cell never loops
   });
 });

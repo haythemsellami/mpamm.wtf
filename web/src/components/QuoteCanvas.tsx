@@ -4,7 +4,7 @@ import { QUOTE_CHART_WINDOW_MS, type QuoteRow, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
 import { hexA, venueColor, CH } from '../theme';
 import { continuousQuoteRuns, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
-import { QuoteClock, easeSpan, type Span } from '../lib/quote-viewport';
+import { QuoteClock, dashCell, dashesOf, easeSpan, type Span } from '../lib/quote-viewport';
 import { STALE_AFTER_MS } from '../lib/freshness';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
@@ -13,7 +13,7 @@ const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
  *  where a shift stays under MIN_SHIFT_PX longer, paints less often still. */
 const FRAME_MS = 50;
 const MIN_SHIFT_PX = 0.5;
-const SOLID: number[] = [], DASHED = [3, 3];
+const DASHES: number[] = [];
 
 /** `live`: the run ends at the venue's newest sample, so its level holds (`holdEnd`). */
 interface Run { points: QuotePoint[]; live: boolean }
@@ -185,6 +185,7 @@ export function QuoteCanvas() {
     const padL = Math.max(58, Math.ceil(Math.max(...labels.map((l) => ctx.measureText(l).width))) + 12);
 
     const plotW = w - padL - padR;
+    if (plotW <= 0) return; // nothing fits, and a negative width inverts X
     motion.current.plotW = plotW;
     // unclamped: pre-window anchors start left of the plot and the clip cuts them at the edge
     const X = (ts: number) => padL + (ts - startTs) / QUOTE_WINDOW_MS * plotW;
@@ -221,10 +222,25 @@ export function QuoteCanvas() {
       const last = run.points[run.points.length - 1].ts;
       return run.live ? holdEnd(last, endTs) : last;
     };
+    const cell = dashCell(plotW / QUOTE_WINDOW_MS);
     const strokeRun = (run: Run, side: 'bid' | 'ask') => {
       const p = run.points, end = endOf(run);
       ctx.beginPath();
-      if (p.length > 1 || end > p[0].ts) {
+      if (side === 'bid' && (p.length > 1 || end > p[0].ts)) {
+        // dashes on an absolute-time grid, each at the level held where it starts: a dash pattern set with setLineDash
+        // restarts at the path's left end, so it crawled as the window scrolled
+        const dash = dashesOf(Math.max(p[0].ts, startTs), Math.min(end, endTs), cell, DASHES, p[0].ts >= startTs);
+        for (let k = 0, i = 0; k < dash.length; k += 2) {
+          while (i + 1 < p.length && p[i + 1].ts <= dash[k]) i++;
+          let y = pointY(p[i], side);
+          ctx.moveTo(X(dash[k]), y);
+          while (i + 1 < p.length && p[i + 1].ts < dash[k + 1]) { // steps inside the dash stay at their own x
+            const x = X(p[++i].ts);
+            ctx.lineTo(x, y); ctx.lineTo(x, y = pointY(p[i], side));
+          }
+          ctx.lineTo(X(dash[k + 1]), y);
+        }
+      } else if (p.length > 1 || end > p[0].ts) {
         ctx.moveTo(X(p[0].ts), pointY(p[0], side));
         for (let i = 1; i < p.length; i++) {
           const x = X(p[i].ts);
@@ -272,12 +288,9 @@ export function QuoteCanvas() {
       const bench = venue.role === 'baseline'; // heavier strokes frame the band (design)
       ctx.strokeStyle = venueColor(venue, d.theme);
       ctx.lineWidth = bench ? 1.9 : 1.5;
-      ctx.setLineDash(SOLID);
       for (const run of ask) strokeRun(run, 'ask');
       ctx.lineWidth = bench ? 1.4 : 1.1;
-      ctx.setLineDash(DASHED);
       for (const run of bid) strokeRun(run, 'bid');
-      ctx.setLineDash(SOLID);
     }
     ctx.restore();
 

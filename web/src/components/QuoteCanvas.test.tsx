@@ -220,6 +220,63 @@ describe('QuoteCanvas motion', () => {
     expect(Math.max(...axisLabels())).toBeGreaterThan(400);
   });
 
+  it('steps a dashed bid at the sample time, inside its dash', () => {
+    // 95 200 sits in the dash cell [95 000, 95 500) at this width (500 ms cells)
+    const bid: QuotePoint[] = [{ ...points[0], ask: null }, { block: 2, ts: 95_200, bid: 99.5, ask: null, mid: 100 }, { ...points[1], block: 3, ask: null }];
+    dashboard.series = { a: { points: bid } };
+    act(() => root.render(<QuoteCanvas />));
+    calls = [];
+    frame();
+    const from = calls.findIndex(([k]) => k === 'clip');
+    const line = calls.slice(from).filter(([k]) => k === 'lineTo').map(([, a]) => a as number[]);
+    expect(line.some((a, i) => i > 0 && a[0] === line[i - 1][0] && a[1] !== line[i - 1][1])).toBe(true); // a riser
+  });
+
+  it('pins bid dashes to absolute time as the window scrolls', () => {
+    // one contiguous run anchored before the window; 500 ms cells, so dashes sit on even multiples of 500 ms
+    const bid = (block: number, ts: number): QuotePoint => ({ block, ts, bid: 99, ask: null, mid: 100 });
+    dashboard.series = { a: { points: [bid(1, 30_000), bid(2, 99_800)] } };
+    const cellPx = (500 * PLOT_W) / W;
+    // scroll by a gap cell and a dash cell, so the window edge lands in each in turn
+    for (const now of [100_000, 100_500, 101_000, 101_500]) {
+      vi.setSystemTime(now);
+      act(() => root.render(<QuoteCanvas />));
+      calls = [];
+      frame();
+      const path = calls.slice(calls.findIndex(([k]) => k === 'clip')).filter(([k]) => k === 'moveTo' || k === 'lineTo');
+      const dashes: Array<[number, number]> = [];
+      for (const [k, a] of path) {
+        const x = (a as number[])[0];
+        if (k === 'moveTo') dashes.push([x, x]); else dashes[dashes.length - 1][1] = x;
+      }
+      expect(dashes.length).toBeGreaterThan(50);
+      for (let i = 1; i < dashes.length; i++) {
+        expect(dashes[i][0] - dashes[i - 1][1]).toBeCloseTo(cellPx, 6); // (the first and last dashes are cut by the window) a full gap cell between dashes: no edge fill
+        if (i > 1 && i < dashes.length - 1) expect(dashes[i][1] - dashes[i][0]).toBeCloseTo(cellPx, 6);
+      }
+    }
+  });
+
+  it('shows a bid run inside a gap cell', () => {
+    // 500 ms cells: the run [95 600, 95 900] sits in the gap cell [95 500, 96 000)
+    const bid = (block: number, ts: number): QuotePoint => ({ block, ts, bid: 99, ask: null, mid: 100 });
+    dashboard.series = { a: { points: [bid(4, 95_600), bid(5, 95_900), bid(7, 99_800)] } };
+    act(() => root.render(<QuoteCanvas />));
+    calls = [];
+    frame();
+    const from = calls.findIndex(([k]) => k === 'clip');
+    const moves = calls.slice(from).filter(([k]) => k === 'moveTo');
+    expect(moves.length).toBeGreaterThan(0);
+    expect((moves[0][1] as number[])[0]).toBeCloseTo(PAD_L + (95_600 - (99_800 - W)) * PLOT_W / W, 0);
+  });
+
+  it('paints no series when the canvas is narrower than its gutters', () => {
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 60 });
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    expect(calls.some(([k]) => k === 'clip')).toBe(false);
+  });
+
   it('cancels the frame loop on unmount and paints nothing afterwards', () => {
     act(() => root.render(<QuoteCanvas />));
     const pending = [...queue.keys()];
