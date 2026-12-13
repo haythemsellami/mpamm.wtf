@@ -1,14 +1,15 @@
 import { recordCanvasDraw } from '../lib/frame-timing';
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { QUOTE_CHART_WINDOW_MS, type QuoteRow, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
 import { hexA, venueColor, CH, type Theme } from '../theme';
-import { bestBidAsk, continuousQuoteRuns, type BestPoint, holdEnd, offScaleLimitBps, pointAt, quoteDistanceBps, quoteFrameTime, windowOf, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
+import { bestBidAsk, bpsAt, continuousQuoteRuns, type BestPoint, holdEnd, offScaleLimitBps, pointAt, quoteDistanceBps, quoteFrameTime, windowOf, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
 import { QuoteClock, SpanTracker, dashCell, dashesOf, type Span } from '../lib/quote-viewport';
 import { clampTime, panTime, panValue, scaleValue, wheelFactor, zoomTime, type HeldView } from '../lib/quote-view';
 import { STALE_AFTER_MS } from '../lib/freshness';
-import { setChartPrefs, setHoverTs, snapTs, useChartPrefs } from '../lib/chart-prefs';
+import { setChartPrefs, setHoverTs, snapTs, useChartPrefs, useHoverTs } from '../lib/chart-prefs';
 import { clamp01 } from '../lib/math';
+import { chartViewUrl } from '../lib/chart-view-route';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
 /** repaint caps on a 60 Hz display: 30 fps while the reader hovers, drags or zooms (and a second after), 20 fps idle. The
@@ -265,9 +266,12 @@ function line(ctx: CanvasRenderingContext2D, g: Geo, runs: readonly Run[], side:
  * following the market and repaints only when owed; double-click or the follow
  * button resumes.
  *
+ * `fill`: the pop-out window (`chart-view-route`), where the chart takes the whole viewport; there and in full screen a
+ * title and a colour-key legend overlay the plot.
+ *
  * The canvas ref self-heals via the `data-quote` marker if it's missing or detached.
  */
-export function QuoteCanvas() {
+export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
   const d = useDashboard();
   const prefs = useChartPrefs();
   const ref = useRef<HTMLCanvasElement | null>(null);
@@ -284,6 +288,8 @@ export function QuoteCanvas() {
   const held = useRef<HeldView | null>(null);
   const [isHeld, setIsHeld] = useState(false);
   const wrap = useRef<HTMLDivElement | null>(null);
+  const box = useRef<HTMLDivElement | null>(null);
+  const [full, setFull] = useState(false);
   const cross = useRef<{ y: number; ts: number } | null>(null); // the pointer's row, and the time under it
   const geo = useRef<Geo>({ w: 0, h: 0, padL: 10, padR: 58, padT: 12, padB: 22, bot: 0, plotW: 1, plotH: 1, y: { mn: 0, mx: 1 }, liveEnd: 0, startTs: 0, win: 1, endTs: 0, limit: null, oldest: 0 });
   const timeView = (now: number) => {
@@ -486,12 +492,11 @@ export function QuoteCanvas() {
   };
   const invalidate = () => { motion.current.pending = true; schedule(); };
   const owe = () => { motion.current.owed = true; schedule(); };
+  const cexRef = d.referenceFor(d.pair);
+  const active: VenueMeta[] = [...d.displayVenues, ...d.baselines, ...(cexRef ? [cexRef] : [])].filter((v) => d.venueToggles[v.id]); // the chart's venues, drawn and keyed
   // rebuilt every render so they close over the latest theme / quotes
   buildRef.current = () => {
     const now = Date.now();
-    const cexRef = d.referenceFor(d.pair);
-    const chips: VenueMeta[] = [...d.displayVenues, ...d.baselines, ...(cexRef ? [cexRef] : [])];
-    const active = chips.filter((v) => d.venueToggles[v.id]);
     let oldest = Infinity;
     for (const v of active) { const first = d.series[v.id]?.points[0]; if (first && first.ts < oldest) oldest = first.ts; }
     geo.current.oldest = oldest;
@@ -648,12 +653,22 @@ export function QuoteCanvas() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const toggleFull = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else void box.current?.requestFullscreen()?.catch(() => {}); };
+  useEffect(() => {
+    const onChange = () => { setFull(document.fullscreenElement === box.current); repaint(); };
+    document.addEventListener('fullscreenchange', onChange);
+    window.addEventListener('resize', repaint);
+    return () => { document.removeEventListener('fullscreenchange', onChange); window.removeEventListener('resize', repaint); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const toggleFollow = () => (held.current ? resume() : hold(take()));
 
   const pill = (on: boolean): CSSProperties => ({
     padding: '3px 8px', borderRadius: 4, cursor: 'pointer', fontSize: 10, letterSpacing: '.05em',
     border: '1px solid var(--pill-border)', background: on ? 'var(--overlay)' : 'color-mix(in srgb, var(--bg) 82%, transparent)', color: on ? 'var(--text)' : 'var(--faint)',
   });
+  const tall = full || fill;
   type Btn = [label: string, path: string, onClick: () => void, on?: boolean, color?: string];
   const icon = ([label, path, onClick, on, color]: Btn) => (
     <button key={label} type="button" aria-label={label} title={label} aria-pressed={on} onClick={onClick} style={{ ...pill(!!on), display: 'flex', padding: '4px 5px', ...(color && { color }) }}>
@@ -665,13 +680,52 @@ export function QuoteCanvas() {
     ['Zoom out', 'M3 8h10', () => zoomBy(1 / 1.5)], ['Zoom in', 'M3 8h10M8 3v10', () => zoomBy(1.5)],
     ['Best bid and ask', 'M2 5h12M2 11h12', () => setChartPrefs({ nbbo: !prefs.nbbo }), prefs.nbbo],
   ];
+  const right: Btn[] = [
+    ...(fill ? [] : [['Pop out', 'M9 2h5v5M14 2L7.5 8.5M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5', () => window.open(chartViewUrl(d.pair, d.size, Object.keys(d.venueToggles).filter((id) => d.venueToggles[id])), `mpamm-chart-${d.pair}`, 'popup,width=960,height=600')] as Btn]),
+    ...(document.fullscreenEnabled ? [[full ? 'Exit fullscreen' : 'Fullscreen', full ? 'M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4' : 'M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4', toggleFull, full] as Btn] : []),
+  ];
   return (
-    <div ref={wrap} style={{ position: 'relative', touchAction: 'pan-y', userSelect: 'none', cursor: 'grab' }}>
-      <canvas ref={ref} data-quote="1" style={{ display: 'block', width: '100%', height: 360 }} />
-      <div style={{ position: 'absolute', left: 14, top: 4, right: 70, display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}
-        title="Drag to pan · wheel or pinch to zoom time · drag the price axis to rescale · double-click to follow live">
-        {left.map(icon)}
+    <div ref={box} style={full ? { background: 'var(--bg)' } : undefined}>
+      <div ref={wrap} style={{ position: 'relative', touchAction: 'pan-y', userSelect: 'none', cursor: 'grab' }}>
+        <canvas ref={ref} data-quote="1" style={{ display: 'block', width: '100%', height: tall ? '100dvh' : 360 }} />
+        <div style={{ position: 'absolute', left: 14, top: 4, right: 70, display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', minWidth: 0 }}
+            title="Drag to pan · wheel or pinch to zoom time · drag the price axis to rescale · double-click to follow live">
+            {tall ? <span style={{ fontSize: 11, color: 'var(--text)', fontWeight: 600, marginRight: 4 }}>{d.pair} · ${d.size.toLocaleString()}</span> : null}
+            {left.map(icon)}
+          </div>
+          <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>{right.map(icon)}</div>
+        </div>
+        {tall ? <ChartLegend venues={active} series={d.series} theme={d.theme} clock={clock} /> : null}
       </div>
+    </div>
+  );
+}
+
+/** The colour key of the full-screen and pop-out chart: each venue's bps against the mid at the hovered time, else the latest. */
+function ChartLegend({ venues, series, theme, clock }: { venues: readonly VenueMeta[]; series: Record<string, QuoteSeries>; theme: 'light' | 'dark'; clock: QuoteClock }) {
+  const ts = useHoverTs(); // subscribed here: a mouse move re-renders only this table
+  const newest = Math.max(0, ...venues.map((v) => series[v.id]?.points.at(-1)?.ts ?? 0));
+  const [, setAged] = useState(0);
+  useEffect(() => { // a stopped stream renders no frame: re-render once the newest point ages out
+    if (!newest) return;
+    const timer = setTimeout(() => setAged((k) => k + 1), Math.max(0, newest + STALE_AFTER_MS - clock.endAt(Date.now())) + 1);
+    return () => clearTimeout(timer);
+  }, [newest, clock]);
+  // frame timeline, as the chart's edge
+  const rows = venues.map((v) => ({ v, b: bpsAt(series[v.id]?.points, ts ?? clock.endAt(Date.now())) })).sort((a, b) => (a.b?.spread ?? Infinity) - (b.b?.spread ?? Infinity));
+  const n = (x: number | null | undefined) => (x == null ? '—' : x.toFixed(1));
+  const head = ['VENUE', 'SPREAD', 'BID', 'ASK'];
+  return (
+    <div style={{ position: 'absolute', left: 14, top: 34, display: 'grid', gridTemplateColumns: `repeat(${head.length}, auto)`, gap: '1px 10px', padding: '4px 8px', fontSize: 10, lineHeight: 1.5,
+      background: 'color-mix(in srgb, var(--bg) 78%, transparent)', border: '1px solid var(--pill-border)', borderRadius: 4, pointerEvents: 'none' }}>
+      {head.map((h, i) => <span key={h} style={{ color: 'var(--faint)', textAlign: i ? 'right' : undefined }}>{h}</span>)}
+      {rows.map(({ v, b }) => (
+        <Fragment key={v.id}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><i style={{ width: 8, height: 8, borderRadius: 2, background: venueColor(v, theme) }} />{v.name}</span>
+          {[b?.spread, b?.bid, b?.ask].map((x, i) => <span key={i} style={{ textAlign: 'right' }}>{n(x)}</span>)}
+        </Fragment>
+      ))}
     </div>
   );
 }
