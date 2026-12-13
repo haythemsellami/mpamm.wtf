@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Fill } from '@shared';
-import { FILLS_KEEP_MS, FillBuffer, chartFills, fillWindow, useChartFills, useFillTotals } from './chart-fills';
+import { FILLS_KEEP_MS, FillBuffer, bucketVolume, chartFills, fillWindow, setFillWindow, useChartFills, useFillTotals } from './chart-fills';
 import * as api from './api';
 import { setHoverTs } from './chart-prefs';
 
@@ -42,7 +42,7 @@ describe('FillBuffer', () => {
 describe('useFillTotals', () => {
   it('totals the visible window per venue, the hovered bucket while hovering, and follows new fills', () => {
     let seen = '';
-    const Probe = () => { const t = useFillTotals('MON/USDC', 1_000); seen = [...t].map(([id, v]) => `${id}:${v}`).join(' '); return null; };
+    const Probe = () => { const t = useFillTotals('MON/USDC', 1_000); seen = [...t].map(([id, v]) => `${id}:${v.n}`).join(' '); return null; };
     Object.assign(fillWindow, { from: 10_000, to: 20_000 });
     chartFills.add([fill('a1', 10_500), fill('a2', 12_200), fill('b1', 12_400, { venueId: 'b' }), fill('out', 25_000)]);
     const el = document.createElement('div'), root = createRoot(el);
@@ -54,6 +54,86 @@ describe('useFillTotals', () => {
     expect(seen).toBe('a:2 b:1');
     act(() => { setHoverTs(null); root.unmount(); });
     chartFills.clear();
+  });
+
+  it('includes a fill at exactly the visible-window end', () => {
+    let seen = '';
+    const Probe = () => { const t = useFillTotals('MON/USDC', 1_000); seen = [...t].map(([id, v]) => `${id}:${v.n}:${v.usd}`).join(' '); return null; };
+    Object.assign(fillWindow, { from: 10_000, to: 20_000 });
+    chartFills.add([fill('edge', 20_000)]);
+    const el = document.createElement('div'), root = createRoot(el);
+    act(() => root.render(<Probe />));
+    expect(seen).toBe('a:1:100');
+    act(() => { setHoverTs(null); root.unmount(); });
+    chartFills.clear();
+  });
+});
+
+const f = (ts: number, usd: number, venueId = 'a') => ({ ts, usd, venueId });
+
+describe('bucketVolume', () => {
+  it('returns dense zero buckets for an empty feed', () => {
+    const b = bucketVolume([], 10_000, 13_500, 1_000);
+    expect(b.map((x) => x.t)).toEqual([10_000, 11_000, 12_000, 13_000]);
+    expect(b.every((x) => x.total === 0)).toBe(true);
+  });
+
+  it('puts a boundary fill in the bucket it opens, and the last ms in the one it closes', () => {
+    const b = bucketVolume([f(11_000, 5), f(11_999, 7), f(12_000, 11)], 10_000, 13_000, 1_000);
+    expect(b.find((x) => x.t === 11_000)!.total).toBe(12);
+    expect(b.find((x) => x.t === 12_000)!.total).toBe(11);
+  });
+
+  it('splits a bucket by venue and ignores fills outside the span', () => {
+    const b = bucketVolume([f(10_100, 3, 'a'), f(10_200, 4, 'b'), f(9_999, 100), f(20_000, 100)], 10_000, 12_000, 1_000);
+    expect(b[0].by).toEqual({ a: 3, b: 4 });
+    expect(b.reduce((s, x) => s + x.total, 0)).toBe(7);
+  });
+
+  it('a step change regroups the same fills without losing volume', () => {
+    const fills = [f(10_100, 1), f(11_900, 2), f(14_500, 4), f(19_999, 8)];
+    const one = bucketVolume(fills, 10_000, 19_999, 1_000);
+    const five = bucketVolume(fills, 10_000, 19_999, 5_000);
+    expect(five.map((x) => x.total)).toEqual([7, 8]);
+    expect(five.reduce((s, x) => s + x.total, 0)).toBe(one.reduce((s, x) => s + x.total, 0));
+  });
+
+  it('aligns buckets to the epoch, not to the span start', () => {
+    expect(bucketVolume([], 10_400, 12_100, 1_000).map((x) => x.t)).toEqual([10_000, 11_000, 12_000]);
+  });
+});
+
+describe('setFillWindow', () => {
+  it('wakes the legends when the window moves, never the chart (the data subscribers), and skips a sub-bucket slide', () => {
+    let seen = 0;
+    const Probe = () => { seen = useFillTotals('MON/USDC', 1_000).size; return null; };
+    chartFills.clear();
+    chartFills.add([fill('a1', 10_500)]);
+    const el = document.createElement('div'), root = createRoot(el);
+    let data = 0;
+    const off = chartFills.subscribe(() => { data++; });
+    act(() => { setFillWindow(20_000, 30_000); root.render(<Probe />); });
+    expect(seen).toBe(0);
+    act(() => setFillWindow(10_000, 20_000));
+    expect(seen).toBe(1); // the legend followed the window
+    const v = chartFills.version;
+    act(() => { setFillWindow(10_100, 20_100); setFillWindow(10_300, 20_400); }); // same half-second edges
+    act(() => setFillWindow(5_000, 15_000));
+    expect(data).toBe(0);
+    expect(chartFills.version).toBe(v);
+    off(); act(() => root.unmount()); chartFills.clear();
+  });
+
+  it('stores the exact edges, so a fill just before the end is counted in the legend', () => {
+    let seen = 0;
+    const Probe = () => { seen = useFillTotals('MON/USDC', 1_000).size; return null; };
+    chartFills.clear();
+    chartFills.add([fill('late', 99_700)]);
+    const el = document.createElement('div'), root = createRoot(el);
+    act(() => { setFillWindow(90_123, 99_800); root.render(<Probe />); });
+    expect(fillWindow).toEqual({ from: 90_123, to: 99_800 });
+    expect(seen).toBe(1);
+    act(() => root.unmount()); chartFills.clear();
   });
 });
 

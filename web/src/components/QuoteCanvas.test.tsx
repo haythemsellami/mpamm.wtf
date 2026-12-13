@@ -8,6 +8,7 @@ import { STALE_AFTER_MS } from '../lib/freshness';
 import { QuoteCanvas } from './QuoteCanvas';
 import { chartFills } from '../lib/chart-fills';
 import { resetChartPrefs, setChartPrefs } from '../lib/chart-prefs';
+import { fmtUsd } from '../lib/format';
 
 const { dashboard, runCalls } = vi.hoisted(() => ({ dashboard: {} as Record<string, unknown>, runCalls: { n: 0 } }));
 vi.mock('../store', () => ({ useDashboard: () => dashboard }));
@@ -394,12 +395,24 @@ describe('QuoteCanvas controls', () => {
   /** the toolbar's left group, in order */
   const leftLabels = () => [...byLabel('Zoom out')!.parentElement!.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
 
+  it('toggles the volume bars from the toolbar, and the step buttons follow it', () => {
+    act(() => root.render(<QuoteCanvas />));
+    const volume = () => container.querySelector<HTMLButtonElement>('button[aria-label="Volume bars"]')!;
+    expect(volume().getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector('button[aria-label^="Volume step"]')).toBeNull();
+    act(() => volume().click());
+    expect(volume().getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('button[aria-label^="Volume step"]')).not.toBeNull();
+    act(() => volume().click());
+    expect(container.querySelector('button[aria-label^="Volume step"]')).toBeNull();
+  });
+
   it('has no pause control, and adds Reset view last once a ctrl-wheel zoom changes the view', () => {
     act(() => root.render(<QuoteCanvas />));
-    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask', 'Swaps (executed swap dots)']);
+    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask', 'Swaps (executed swap dots)', 'Volume bars']);
     wheel({ ctrlKey: true, deltaY: -200, clientX: 500, clientY: 100 });
     // appended, so it never moves a button under the pointer
-    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask', 'Swaps (executed swap dots)', 'Reset view']);
+    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask', 'Swaps (executed swap dots)', 'Volume bars', 'Reset view']);
     expect(byLabel('Reset view')!.hasAttribute('aria-pressed')).toBe(false); // an action, not a toggle
   });
 
@@ -816,5 +829,64 @@ describe('QuoteCanvas swap markers', () => {
       return dots[0][1][1] as number;
     };
     expect(dotY(101.6)).toBe(dotY(100.1)); // anchored to the quote line (101.5), not to the fill price
+  });
+});
+
+describe('QuoteCanvas volume bars', () => {
+  afterEach(() => { resetChartPrefs(); chartFills.clear(); });
+  const bars = () => calls.filter(([k, a]) => k === 'fillRect' && (a[1] as number) >= 360 - 22 - 64 && (a[3] as number) > 1); // inside the band (h − padB − VOL_H), not its baseline
+
+  it('draws one bar per busy bucket on the shared time axis, none for quiet ones', () => {
+    dashboard.venuesById = { a: venue };
+    setChartPrefs({ volume: true });
+    const f = (id: string, ts: number, usd: number) => ({ id, ts, usd, market: 'MON/USDC', venueId: 'a', side: 'buy', execPx: 101, txHash: '0x1' }) as never;
+    chartFills.add([f('1', 99_100, 100), f('2', 99_300, 300), f('3', 98_000, 50)]); // buckets 99 000 (400) and 98 000 (50)
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    expect(bars()).toHaveLength(2);
+    const [tall] = bars().filter(([, a]) => (a[3] as number) > 40);
+    expect(tall).toBeDefined(); // the 400 bucket fills ~the whole band
+  });
+
+  it('counts only visible fills: a fill after the view end draws no bar, one inside does', () => {
+    dashboard.venuesById = { a: venue };
+    setChartPrefs({ volume: true, stepMs: 60_000 });
+    chartFills.add([
+      { id: '1', ts: 119_000, usd: 100, market: 'MON/USDC', venueId: 'a', side: 'buy', execPx: 101, txHash: '0x1' } as never, // after the view end (~99 800): ignored
+      { id: '2', ts: 99_000, usd: 100, market: 'MON/USDC', venueId: 'a', side: 'buy', execPx: 101, txHash: '0x1' } as never, // inside the view, in the 60 000 bucket
+    ]);
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    expect(bars()).toHaveLength(1);
+    expect(bars()[0][1][2] as number).toBeGreaterThan(600); // the minute bucket spans to the clipped right edge
+    // the after-end fill shares this bucket, so only the peak label discriminates: $100 (inside only), not $200 (both)
+    expect(calls.some(([k, a]) => k === 'fillText' && a[0] === fmtUsd(100))).toBe(true);
+    expect(calls.some(([k, a]) => k === 'fillText' && a[0] === fmtUsd(200))).toBe(false);
+  });
+
+  it('keeps the crosshair over the volume band (best bid/ask tags on): vertical only, no clear on the next paint', () => {
+    setChartPrefs({ volume: true });
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    const el = container.querySelector('canvas')!.parentElement!;
+    act(() => { el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 500, clientY: 300, pointerType: 'mouse' })); }); // band: 266..338
+    calls = []; frame(); calls = []; frame();
+    expect(calls.some(([k, a]) => k === 'setLineDash' && (a[0] as number[]).length > 0)).toBe(true);
+    expect(calls.some(([k, a]) => k === 'lineTo' && a[1] === 300 && a[0] !== 500)).toBe(false); // no horizontal line at the hover across the price plot (grid ys stay above the band)
+    expect(calls.some(([k, a]) => k === 'fillText' && /^-[\d.]+s$/.test(a[0] as string) && (a[2] as number) > 338)).toBe(true); // chip on the time axis, under the band
+  });
+
+  it('labels no peak for a window without fills', () => {
+    setChartPrefs({ volume: true });
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    expect(bars()).toHaveLength(0);
+    expect(calls.filter(([k, a]) => k === 'fillText' && /^\$/.test(a[0] as string)).map(([, a]) => a[0])).toEqual(['$0']);
+  });
+
+  it('draws nothing when the volume bars are off (the default)', () => {
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    expect(bars()).toHaveLength(0);
   });
 });

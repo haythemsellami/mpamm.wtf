@@ -3,7 +3,7 @@ import type { Fill } from '@shared';
 import { connectDashboardStream, fetchFills, fetchFillsBefore } from './api';
 import { useHoverTs } from './chart-prefs';
 
-/** The executed swaps behind the chart (dots, legend counts): one shared feed, REST history for the retained window plus the live
+/** The executed swaps behind the chart (dots, volume bars, legend columns): one shared feed, REST history for the retained window plus the live
  *  `fill` topic, requested only while a fills view is on. */
 export const FILLS_KEEP_MS = 180_000;
 
@@ -55,12 +55,43 @@ export class FillBuffer {
 export const chartFills = new FillBuffer();
 /** the chart's visible window, set on each scene build: the legends total over it when nothing is hovered */
 export const fillWindow = { from: 0, to: 0 };
+const windowSubs = new Set<() => void>();
+let windowVersion = 0;
+/** The visible window moved without a fill (zoom, pan, slide): only the legends' non-hover totals follow it, so it wakes their
+ *  subscribers, never the chart's (which set it). The stored edges stay exact (the legend totals what the bars show); only the wake snaps to a half second, so a live slide wakes them twice a second, not per frame. */
+let lastFrom = 0, lastTo = 0;
+export function setFillWindow(from: number, to: number): void {
+  if (from === fillWindow.from && to === fillWindow.to) return;
+  fillWindow.from = from; fillWindow.to = to;
+  const rf = Math.floor(from / 500) * 500, rt = Math.floor(to / 500) * 500;
+  if (rf === lastFrom && rt === lastTo) return;
+  lastFrom = rf; lastTo = rt; windowVersion++;
+  windowSubs.forEach((s) => s());
+}
 
-type Totals = Map<string, number>;
-const subscribeFills = (cb: () => void): (() => void) => chartFills.subscribe(cb);
-const getFillsVersion = (): number => chartFills.version;
+/** Volume bucket widths: the default is the quote cadence (a sim frame every 500 ms, one frame per Monad block, about 400 ms). */
+export const VOLUME_STEPS = [[500, '500ms'], [1_000, '1s'], [5_000, '5s'], [30_000, '30s'], [60_000, '1m']] as const;
+
+/** Executed usd per venue in epoch-aligned buckets over [fromTs, toTs]: a step change is a pure re-grouping of the same fills. */
+export function bucketVolume(fills: readonly Pick<Fill, 'ts' | 'usd' | 'venueId'>[], fromTs: number, toTs: number, stepMs: number) {
+  const first = Math.floor(fromTs / stepMs) * stepMs;
+  const out = Array.from({ length: Math.floor((toTs - first) / stepMs) + 1 }, (_, i) => ({ t: first + i * stepMs, total: 0, by: {} as Record<string, number> }));
+  for (const f of fills) {
+    const b = out[Math.floor((f.ts - first) / stepMs)];
+    if (b) { b.total += f.usd; b.by[f.venueId] = (b.by[f.venueId] ?? 0) + f.usd; }
+  }
+  return out;
+}
+
+type Totals = Map<string, { usd: number; n: number }>;
+const subscribeFills = (cb: () => void): (() => void) => {
+  const off = chartFills.subscribe(cb);
+  windowSubs.add(cb);
+  return () => { off(); windowSubs.delete(cb); };
+};
+const getFillsVersion = (): number => chartFills.version + windowVersion;
 let totals: { key: string; out: Totals } = { key: '', out: new Map() };
-/** Per-venue executed swap count for the legends: the hovered `stepMs` bucket, else the visible window. One scan per change,
+/** Per-venue executed usd and swap count for the legends: the hovered `stepMs` bucket, else the visible window. One scan per change,
  *  shared by every row. */
 export function useFillTotals(market: string, stepMs: number): Totals {
   const ts = useHoverTs(), version = useSyncExternalStore(subscribeFills, getFillsVersion);
@@ -68,7 +99,12 @@ export function useFillTotals(market: string, stepMs: number): Totals {
   const key = `${version}|${market}|${from}|${to}`;
   if (totals.key !== key) {
     totals = { key, out: new Map() };
-    for (const f of chartFills.list(market, from, to - 1)) totals.out.set(f.venueId, (totals.out.get(f.venueId) ?? 0) + 1);
+    // the visible window is [from, to] inclusive (as the bars list it); a hovered bucket is [from, to)
+    for (const f of chartFills.list(market, from, ts === null ? to : to - 1)) {
+      const t = totals.out.get(f.venueId) ?? { usd: 0, n: 0 };
+      t.usd += f.usd; t.n++;
+      totals.out.set(f.venueId, t);
+    }
   }
   return totals.out;
 }

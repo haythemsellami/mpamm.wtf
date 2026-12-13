@@ -15,7 +15,7 @@ import { useChartPrefs, useHoverTs } from '../lib/chart-prefs';
 import { useFillTotals } from '../lib/chart-fills';
 import { EPOCH_MS } from '../lib/quote-viewport';
 import { bpsAt, type QuotePoint } from '../lib/quote-series';
-import { fmtLagMs, sgn, sizeLabel } from '../lib/format';
+import { fmtLagMs, fmtUsd, sgn, sizeLabel } from '../lib/format';
 
 const NO_QUOTE = { bid: null, ask: null, spread: null };
 /** SPREAD / BID / ASK cells of a legend row: the quote at the chart's crosshair time (none before the venue's first sample or on a gap),
@@ -32,18 +32,18 @@ function HoverQuote({ r, points, spreadColor }: { r: { spread: number; bid: numb
   );
 }
 
-/** SWAPS cell of a legend row: swaps in the hovered bucket, else the visible window (subscribed here, like HoverQuote). */
-function FillCells({ id, market }: { id: string; market: string }) {
-  const t = useFillTotals(market, EPOCH_MS).get(id);
-  return <div style={{ textAlign: 'right', color: C.dim }}>{t ?? 0}</div>;
+/** VOL / SWAPS cells of a legend row: the hovered step bucket, else the visible window (subscribed here, like HoverQuote). */
+function FillCells({ id, market, stepMs, vol, swaps }: { id: string; market: string; stepMs: number; vol: boolean; swaps: boolean }) {
+  const t = useFillTotals(market, stepMs).get(id);
+  return <>{vol ? <div style={{ textAlign: 'right', color: C.dim }}>{fmtUsd(t?.usd ?? 0)}</div> : null}{swaps ? <div style={{ textAlign: 'right', color: C.dim }}>{t?.n ?? 0}</div> : null}</>;
 }
 const DEFAULT_MARKETS = ['MON/USDC', 'BTC/USDC', 'ETH/USDC'];
 /** The QUOTE legend's grid: VENUE · SPREAD · BID · ASK · vs CEX · LAG. On a
  *  phone the legend spans the screen and LAG would come out of the venue
  *  names, so the gaps and the slack in vs CEX and LAG narrow instead. */
-const legendGrid = (mobile: boolean, swaps = false) => ({
+const legendGrid = (mobile: boolean, swaps = false, vol = false) => ({
   display: 'grid',
-  gridTemplateColumns: (mobile ? '1fr 42px 42px 42px 44px 36px' : '1fr 42px 42px 42px 50px 46px') + (swaps ? ' 36px' : ''),
+  gridTemplateColumns: (mobile ? '1fr 42px 42px 42px 44px 36px' : '1fr 42px 42px 42px 50px 46px') + (vol ? ' 52px' : '') + (swaps ? ' 36px' : ''),
   gap: mobile ? '2px 4px' : '2px 6px',
 });
 
@@ -68,6 +68,7 @@ export function ExecutionTab() {
   const d = useDashboard();
   const { mobile } = useViewport();
   const chartPrefs = useChartPrefs();
+
   // mobile control style — pill rows become compact native selects (pamm.wtf
   // pattern): a row of pills never fits a phone, a select always does.
   const selStyle: React.CSSProperties = {
@@ -303,16 +304,16 @@ export function ExecutionTab() {
           </div>
           {/* width and the vs-CEX and LAG columns are our approved divergence;
               venue names come straight from the registry. Layout matches the design. */}
-          <div style={{ flex: 'none', width: mobile ? 'auto' : 434 + (chartPrefs.markers ? 42 : 0), margin: mobile ? '10px 4px 4px' : '6px 8px 0 14px', background: C.overlay, border: `1px solid ${C.line}`, padding: '8px 10px' }}>
-            <div style={{ ...legendGrid(mobile, chartPrefs.markers), fontSize: 8.5, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line}` }}>
+          <div style={{ flex: 'none', width: mobile ? 'auto' : 434 + (chartPrefs.volume ? 58 : 0) + (chartPrefs.markers ? 42 : 0), margin: mobile ? '10px 4px 4px' : '6px 8px 0 14px', background: C.overlay, border: `1px solid ${C.line}`, padding: '8px 10px' }}>
+            <div style={{ ...legendGrid(mobile, chartPrefs.markers, chartPrefs.volume), fontSize: 8.5, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line}` }}>
               <div>VENUE</div><div style={{ textAlign: 'right' }}>SPREAD</div><div style={{ textAlign: 'right' }}>BID</div><div style={{ textAlign: 'right' }}>ASK</div><div style={{ textAlign: 'right' }}>vs CEX</div>
               <div style={{ textAlign: 'right' }} title={`Delay of the venue’s mid behind the ${ref?.name ?? 'reference'} mid, estimated by the service over the last ~60 s of blocks from the correlation of their block-to-block moves (up to 25 blocks). Not quote age. 0ms when the venue leads; — when the correlation is weak or the moves are too small.`}>LAG</div>
-              {chartPrefs.markers ? <div style={{ textAlign: 'right' }} title="Swap count (hovered bucket, else the visible window)">SWAPS</div> : null}
+              {chartPrefs.volume ? <div style={{ textAlign: 'right' }} title="Executed volume (hovered bucket, else the visible window)">VOL</div> : null}{chartPrefs.markers ? <div style={{ textAlign: 'right' }} title="Swap count (hovered bucket, else the visible window)">SWAPS</div> : null}
             </div>
             {legend.map((r) => (
               <div key={r.id} data-legend-venue={r.id} data-late={r.late || undefined}
                 title={r.late ? `missed the last ${r.late} block${r.late > 1 ? 's' : ''}: these are its last quotes, greyed until it quotes again (hidden after 3 blocks)` : undefined}
-                style={{ ...legendGrid(mobile, chartPrefs.markers), fontSize: 11, padding: '4px 0', alignItems: 'center', opacity: r.late ? 0.45 : 1 }}>
+                style={{ ...legendGrid(mobile, chartPrefs.markers, chartPrefs.volume), fontSize: 11, padding: '4px 0', alignItems: 'center', opacity: r.late ? 0.45 : 1 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <span style={{ width: 8, height: 8, borderRadius: 2, background: r.color, flex: 'none' }} />
                   <span style={{ color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{r.name}</span>
@@ -334,7 +335,7 @@ export function ExecutionTab() {
                 <div data-lag style={{ textAlign: 'right', color: C.dim }}>
                   {r.id === ref?.id ? '' : fmtLagMs(lagStats.find((s) => s.venueId === r.id)?.lagMs)}
                 </div>
-                {chartPrefs.markers ? <FillCells id={r.id} market={pair} /> : null}
+                {chartPrefs.markers || chartPrefs.volume ? <FillCells id={r.id} market={pair} stepMs={chartPrefs.volume ? chartPrefs.stepMs : EPOCH_MS} vol={chartPrefs.volume} swaps={chartPrefs.markers} /> : null}
 
               </div>
             ))}
