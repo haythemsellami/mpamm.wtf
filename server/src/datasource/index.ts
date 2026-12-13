@@ -30,6 +30,8 @@ export interface DataSource {
   /** Whether the current frame completed every requested adapter. */
   quoteSnapshotComplete?(): boolean;
   getFills(): Fill[];
+  /** Newest fill ts (`GET /api/health`); the simulator reads its tail in O(1). */
+  lastFillTs?(): number | undefined;
   getVolume(): DailyVolume[];
   /** Historical fills query (DB-backed for live, in-memory for sim). */
   queryFills(opts: { sinceMs?: number; limit?: number }): Fill[];
@@ -80,6 +82,13 @@ export abstract class BaseSource extends EventEmitter implements DataSource {
   abstract getQuotes(): QuoteSnapshot;
   abstract getFills(): Fill[];
   abstract getVolume(): DailyVolume[];
+
+  /** Newest fill ts; override where the fills are ordered. */
+  lastFillTs(): number | undefined {
+    let newest: number | undefined;
+    for (const f of this.getFills()) if (newest === undefined || f.ts > newest) newest = f.ts;
+    return newest;
+  }
 
   private readonly executionHistory = new ExecutionHistory();
 

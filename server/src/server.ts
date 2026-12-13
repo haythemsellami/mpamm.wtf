@@ -65,19 +65,19 @@ export function helloFrame(state: MarketState): StreamState {
   return rest;
 }
 
+/** Timestamp of the newest fill in a list that is not necessarily ordered. */
+export function newestFillTs(fills: readonly { ts: number }[]): number | undefined {
+  let newest: number | undefined;
+  for (const f of fills) if (newest === undefined || f.ts > newest) newest = f.ts;
+  return newest;
+}
+
 /** Every state frame after the hello: also drops the venue registry, which is
  *  immutable for the life of the process. The client keeps the copy it got in
  *  the hello (and re-fetches it with the REST snapshot on every reconnect). */
 export function tickFrame(state: StreamState): StreamState {
   const { venues: _venues, ...rest } = helloFrame(state as MarketState);
   return rest;
-}
-
-/** Timestamp of the newest fill in a list that is not necessarily ordered. */
-export function newestFillTs(fills: readonly { ts: number }[]): number | undefined {
-  let newest: number | undefined;
-  for (const f of fills) if (newest === undefined || f.ts > newest) newest = f.ts;
-  return newest;
 }
 
 /** What to do with one stream client on a broadcast. Pure so the backpressure
@@ -165,7 +165,7 @@ export function startServer(source: DataSource): Server {
     const quotes = source.getQuotes();
     res.json({
       ok: true, source: source.mode, block: state.block,
-      ...(tail ? { tail: { ...tail, lastFillTs: newestFillTs(source.getFills()) } } : {}),
+      ...(tail ? { tail: { ...tail, lastFillTs: source.lastFillTs?.() ?? newestFillTs(source.getFills()) } } : {}),
       realtime: state.realtime,
       ...(quotes.frame ? { quoteFrame: { block: quotes.block, ...quotes.frame } } : {}),
       stream: { protocol: 'v2', ...gateway.metrics },
