@@ -13,7 +13,14 @@ function store<T>(init: T) {
   };
 }
 
-/** The hovered time (frame timeline, snapped to half an epoch so the crosshair and the legends show the same sample and re-render
+const DEFAULTS = { nbbo: true }; // best bid / best ask lines across the selected venues (reference excluded)
+export type ChartPrefs = typeof DEFAULTS;
+const prefs = store<ChartPrefs>(DEFAULTS);
+export const useChartPrefs = prefs.use;
+export const setChartPrefs = (patch: Partial<ChartPrefs>): void => prefs.set({ ...prefs.get(), ...patch });
+export const resetChartPrefs = (): void => prefs.set(DEFAULTS);
+
+/** The hovered time (frame timeline, snapped to half an epoch so the crosshair tags and the legends show the same sample and re-render
  *  only when a value can change); null = latest. */
 const hover = store<number | null>(null);
 export const snapTs = (t: number): number => Math.round(t / (EPOCH_MS / 2)) * (EPOCH_MS / 2);

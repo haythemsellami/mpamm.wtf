@@ -277,7 +277,7 @@ export function ExecutionTab() {
         </Field>
         <div style={{ marginLeft: mobile ? 0 : 'auto' }}>
           <Field label="VENUES">
-            <VenuePicker venues={chips.map((v) => ({ id: v.id, name: displayName(v), color: venueColor(v, d.theme), on: !!d.venueToggles[v.id] }))} onToggle={d.toggleVenue} />
+            <VenuePicker venues={chips.map((v) => ({ id: v.id, name: displayName(v) + (v.role === 'reference' ? ' mid' : ''), color: venueColor(v, d.theme), on: !!d.venueToggles[v.id] }))} onToggle={d.toggleVenue} />
           </Field>
         </div>
       </div>
