@@ -106,6 +106,12 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
 
 - Reached through the operator's ssh config. **The repo is public**: never name the host,
   its IPs, RPC URLs or keys in code, commits, docs or PRs.
+- **`internal/` is NEVER committed.** It is gitignored and holds what this public repo
+  can't: `internal/v2-deployment.md` (which host, how to reach it, what runs where, its
+  current state). Read it before any work on the host and update it when the host
+  changes. Never `git add -f` anything under `internal/`, never copy or move its content
+  to a tracked path, never quote it in commits, docs, PRs or issues. A fresh clone has
+  no `internal/`: ask the user for it rather than guessing.
 - Commands run as `mpamm`; the service is `mpamm.service`, which we may only start, stop
   and restart. Settings: `/var/lib/mpamm/mpamm.toml`, installed by `deploy.sh` from
   `service/deploy/mpamm.toml`. Secrets: `mpamm.env` (DevOps', root-only: the archive

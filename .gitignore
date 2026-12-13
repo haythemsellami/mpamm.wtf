@@ -16,3 +16,7 @@ playwright-report/
 # Rust service build output
 service/target/
 service/dist/
+
+# Internal notes (the node host, access, setup): never committed, see AGENTS.md.
+# The files are ignored, not the directory, so .worktreeinclude can copy them.
+/internal/*
