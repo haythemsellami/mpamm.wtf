@@ -11,7 +11,24 @@ import { QuoteCanvas } from '../components/QuoteCanvas';
 import { VenuePicker } from '../components/VenuePicker';
 import { SizeAvailabilityHint } from '../components/SizeAvailabilityHint';
 import { DepthCurveChart, type DepthVenue } from '../components/DepthCurve';
+import { useHoverTs } from '../lib/chart-prefs';
+import { bpsAt, type QuotePoint } from '../lib/quote-series';
 import { fmtLagMs, sgn, sizeLabel } from '../lib/format';
+
+const NO_QUOTE = { bid: null, ask: null, spread: null };
+/** SPREAD / BID / ASK cells of a legend row: the quote at the chart's crosshair time (none before the venue's first sample or on a gap),
+ *  else the live row (subscribed here, so a mouse move re-renders these cells, not the tab). */
+function HoverQuote({ r, points, spreadColor }: { r: { spread: number; bid: number; ask: number; oneSided: boolean; hasBid: boolean; hasAsk: boolean }; points: readonly QuotePoint[] | undefined; spreadColor: string }) { // the live row's highlight (tightest, partial) does not describe a past time
+  const ts = useHoverTs(), at = ts === null ? null : bpsAt(points, ts) ?? NO_QUOTE;
+  const spread = at ? at.spread : r.oneSided ? null : r.spread, bid = at ? at.bid : r.hasBid ? r.bid : null, ask = at ? at.ask : r.hasAsk ? r.ask : null;
+  return (
+    <>
+      <div style={{ textAlign: 'right', color: at ? C.text : spreadColor, fontWeight: 600 }}>{spread === null ? '—' : spread.toFixed(2)}</div>
+      <div style={{ textAlign: 'right', color: bid === null ? C.faint2 : C.red }}>{bid === null ? 'n/a' : sgn(bid)}</div>
+      <div style={{ textAlign: 'right', color: ask === null ? C.faint2 : C.green }}>{ask === null ? 'n/a' : sgn(ask)}</div>
+    </>
+  );
+}
 
 const DEFAULT_MARKETS = ['MON/USDC', 'BTC/USDC', 'ETH/USDC'];
 /** The QUOTE legend's grid: VENUE · SPREAD · BID · ASK · vs CEX · LAG. On a
@@ -301,9 +318,7 @@ export function ExecutionTab() {
                       ? <span style={{ flex: 'none', fontSize: 9, color: C.green }}>★</span>
                       : null}
                 </div>
-                <div style={{ textAlign: 'right', color: r.oneSided || !r.full ? C.faint2 : r.id === tight ? C.green : C.text, fontWeight: 600 }}>{r.oneSided ? '—' : r.spread.toFixed(2)}</div>
-                <div style={{ textAlign: 'right', color: r.hasBid ? C.red : C.faint2 }}>{r.hasBid ? sgn(r.bid) : 'n/a'}</div>
-                <div style={{ textAlign: 'right', color: r.hasAsk ? C.green : C.faint2 }}>{r.hasAsk ? sgn(r.ask) : 'n/a'}</div>
+                <HoverQuote r={r} points={d.series[r.id]?.points} spreadColor={r.oneSided || !r.full ? C.faint2 : r.id === tight ? C.green : C.text} />
                 <div style={{ textAlign: 'right', color: r.vsCex == null ? C.faint2 : r.vsCex > 0.05 ? C.red : r.vsCex < -0.05 ? C.green : C.dim, fontWeight: 600 }}>
                   {r.vsCex == null ? '—' : sgn(r.vsCex)}
                 </div>
