@@ -98,7 +98,13 @@ pub fn alerts(
     }
     for (venue, t) in quotes {
         if t.published == 0 && t.failed + t.late + t.busy > 0 {
-            let why = t.last_error.clone().unwrap_or_else(|| format!("{} late, {} busy", t.late, t.busy));
+            // The minute's mix: timeouts and failures need different fixes,
+            // and the error (only while one is in the window) names the last.
+            let counts = format!("{} failed, {} late, {} busy", t.failed, t.late, t.busy);
+            let why = match &t.last_error {
+                Some(e) => format!("{counts}; last error: {e}"),
+                None => counts,
+            };
             add("venue_outage", Some(venue.clone()), format!("no quote published in the last minute: {why}"));
         }
     }
@@ -254,10 +260,16 @@ mod tests {
             VenueTiming { failed: 150, last_error: Some("boom".into()), ..VenueTiming::default() },
         );
         q.insert("poe".to_string(), VenueTiming { published: 150, failed: 3, ..VenueTiming::default() });
+        // Every job past its deadline, no failure in the minute: timeouts,
+        // not an error (ThogAMM on 2026-12-12 was reported as `maker: stale`,
+        // a revert from long before).
+        q.insert("thogamm".to_string(), VenueTiming { late: 191, busy: 9, ..VenueTiming::default() });
         let a = alerts(&ring(true, Some(5)), &pipe(now - 400, None), &q, 60_000, now);
-        assert_eq!(a.len(), 1);
+        assert_eq!(a.len(), 2);
         assert_eq!((a[0].code, a[0].venue.as_deref()), ("venue_outage", Some("hanji")));
-        assert!(a[0].msg.contains("boom"));
+        assert_eq!(a[0].msg, "no quote published in the last minute: 150 failed, 0 late, 0 busy; last error: boom");
+        assert_eq!((a[1].code, a[1].venue.as_deref()), ("venue_outage", Some("thogamm")));
+        assert_eq!(a[1].msg, "no quote published in the last minute: 0 failed, 191 late, 9 busy");
     }
 
     #[test]

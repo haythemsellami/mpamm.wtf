@@ -108,6 +108,27 @@ async fn each_venue_publishes_alone_and_a_slow_one_is_late_only_for_itself() {
     assert_eq!(e.board.read().snapshot("MON/USDC", 100.0).len(), 1);
 }
 
+/// The last error is kept since the venue's last failure, but explains its
+/// misses only while that failure is in the minute: after it, a minute of
+/// timeouts names no error (an outage alert once cited a revert from hours
+/// before for a venue that was only late).
+#[tokio::test]
+async fn the_last_error_counts_only_while_its_failure_is_in_the_window() {
+    let e = engine(vec![]);
+    let long_ago = Instant::now().checked_sub(TIMING_WINDOW + Duration::from_secs(1)).expect("a minute of uptime");
+    e.timings.lock().entry("v".into()).or_default().push_back((long_ago, 3.0, Outcome::Failed));
+    e.last_error.lock().insert("v".into(), "maker: stale".into());
+    // The next outcome prunes the failure: what's left is timeouts.
+    e.record("v", 150.0, Outcome::Late);
+    e.record("v", 0.0, Outcome::Busy);
+    let t = &e.timings()["v"];
+    assert_eq!((t.failed, t.late, t.busy, t.last_error.as_deref()), (0, 1, 1, None));
+    // A failure inside the window names its error again.
+    e.record("v", 2.0, Outcome::Failed);
+    e.last_error.lock().insert("v".into(), "boom".into());
+    assert_eq!(e.timings()["v"].last_error.as_deref(), Some("boom"));
+}
+
 #[test]
 fn cex_columns_are_realized_against_the_exchange_as_taker() {
     let row = |v: &str, bid: f64, ask: f64| QuoteRow {

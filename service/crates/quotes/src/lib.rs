@@ -90,6 +90,9 @@ pub struct VenueTiming {
     pub late: usize,
     pub busy: usize,
     pub failed: usize,
+    /// The error of the venue's latest failed job, while a job has failed in
+    /// the window: an older one doesn't explain this minute's misses (a
+    /// minute of timeouts has no error).
     pub last_error: Option<String>,
 }
 
@@ -302,6 +305,7 @@ impl Engine {
                     (!ms.is_empty()).then(|| ms[((ms.len() as f64 * p).ceil() as usize).clamp(1, ms.len()) - 1])
                 };
                 let count = |o: Outcome| q.iter().filter(|(_, _, x)| *x == o).count();
+                let failed = count(Outcome::Failed);
                 (
                     venue.clone(),
                     VenueTiming {
@@ -311,8 +315,10 @@ impl Engine {
                         published: count(Outcome::Published),
                         late: count(Outcome::Late),
                         busy: count(Outcome::Busy),
-                        failed: count(Outcome::Failed),
-                        last_error: errs.get(venue).cloned(),
+                        failed,
+                        // Kept since the venue's last failure, which is in the
+                        // window only while it counts one.
+                        last_error: errs.get(venue).filter(|_| failed > 0).cloned(),
                     },
                 )
             })
