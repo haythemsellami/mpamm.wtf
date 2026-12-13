@@ -14,6 +14,8 @@ const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
 const FRAME_MS = 50;
 const MIN_SHIFT_PX = 0.5;
 const DASHES: number[] = [];
+/** backing-store pixel budget: fill cost scales with it, so a very large hi-DPI canvas trades DPR for frame time. */
+const MAX_BACKING_PX = 4e6;
 
 /** `live`: the run ends at the venue's newest sample, so its level holds (`holdEnd`). */
 interface Run { points: QuotePoint[]; live: boolean }
@@ -138,9 +140,9 @@ export function QuoteCanvas() {
     let cv = ref.current;
     if (!cv || !cv.isConnected) cv = ref.current = document.querySelector('canvas[data-quote]');
     if (!cv) return;
-    const dpr = window.devicePixelRatio || 1;
     const w = cv.clientWidth, h = cv.clientHeight;
     if (!w || !h) return; // laid out yet? the mount backup retries
+    const dpr = Math.min(window.devicePixelRatio || 1, Math.max(1, Math.sqrt(MAX_BACKING_PX / (w * h))));
     if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
       cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
     }
