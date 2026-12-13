@@ -165,8 +165,9 @@ export function clockSec(ts = Date.now()): string {
   return new Date(ts).toISOString().slice(11, 19);
 }
 
+const INT = new Intl.NumberFormat();
 export function fmtInt(n: number): string {
-  return Math.round(n).toLocaleString();
+  return INT.format(Math.round(n));
 }
 
 /**
