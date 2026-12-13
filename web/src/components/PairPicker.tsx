@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
 import { C, cornerTL } from '../theme';
+import { searchMarkets } from './pairSearch';
 
 /**
  * The ASSET control: the selected pair on a trigger that opens a filterable
@@ -21,28 +22,13 @@ import { C, cornerTL } from '../theme';
 export interface PairGroup { base: string; markets: string[] }
 export interface PairVenue { id: string; name: string; color: string }
 
-/** Whether a market matches the filter. A "/" splits it into base and quote
- *  parts ("btc/" = any BTC wrapper as base, "/mon" = MON-quoted); otherwise
- *  every whitespace-separated term must appear in the symbol ("nvda usdc"). */
-export function matchPair(market: string, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  const symbol = market.toLowerCase();
-  if (q.includes('/')) {
-    const [base, quote = ''] = symbol.split('/');
-    const [qb, qq] = q.split('/', 2).map((s) => s.trim());
-    return base.includes(qb) && quote.includes(qq);
-  }
-  return q.split(/\s+/).every((term) => symbol.includes(term));
-}
-
-/** The matching markets grouped by their displayed base token, in the order
- *  given (the registry's). cbBTC and WBTC are separate groups from BTC: they
- *  are different markets with different references. */
+/** The matching markets grouped by their displayed base token. With a query,
+ *  markets are ranked (see pairSearch) and groups ordered by their best hit;
+ *  without one, the registry's order. cbBTC and WBTC are separate groups from
+ *  BTC: they are different markets with different references. */
 export function groupPairs(markets: readonly string[], query = ''): PairGroup[] {
   const groups = new Map<string, string[]>();
-  for (const market of markets) {
-    if (!matchPair(market, query)) continue;
+  for (const market of searchMarkets(markets, query)) {
     const base = market.split('/')[0];
     const list = groups.get(base);
     if (list) list.push(market);
@@ -139,7 +125,7 @@ export function PairPicker({ markets, value, onChange, venuesFor }: {
           <input ref={input} role="combobox" aria-expanded="true" aria-autocomplete="list"
             aria-controls={`${id}-list`} aria-activedescendant={highlighted ? optionId(highlighted) : undefined}
             aria-label="Filter pairs" placeholder="filter · nvda · btc/ · /mon" spellCheck={false} autoComplete="off"
-            value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={onInputKey}
+            value={query} onChange={(e) => { setQuery(e.target.value); setActive(e.target.value.trim() ? '' : value); }} onKeyDown={onInputKey}
             style={{
               display: 'block', width: '100%', padding: '9px 11px', border: 0, borderBottom: `1px solid ${C.line2}`,
               background: 'transparent', color: C.text, font: 'inherit', fontSize: 11, outline: 'none',
