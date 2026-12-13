@@ -45,6 +45,7 @@ export function ExecutionTab() {
   // markets a display venue has EVER quoted this session — STICKY, so a momentary
   // gap in a WS frame (a CEX feed blip) can't hide a market or bounce the pair.
   const seenMarkets = useRef<Set<string>>(new Set());
+  const lastMarkets = useRef<readonly string[]>([]);
   const markets = useMemo(() => {
     if (d.quotes) {
       const venueIds = new Set(d.displayVenues.map((v) => v.id));
@@ -52,7 +53,11 @@ export function ExecutionTab() {
     }
     for (const venue of d.displayVenues) for (const market of d.state?.quoteMarkets?.[venue.id] ?? []) seenMarkets.current.add(market);
     const list = allMarkets.filter((m) => seenMarkets.current.has(m));
-    return list.length ? list : allMarkets;
+    const next = list.length ? list : allMarkets;
+    // same content = same identity, so the picker's index and list survive quote frames
+    const prev = lastMarkets.current;
+    if (prev.length === next.length && prev.every((m, i) => m === next[i])) return prev;
+    return (lastMarkets.current = next);
   }, [allMarkets, d.quotes, d.displayVenues, d.state?.quoteMarkets]);
   useEffect(() => {
     // only revert when the pair isn't a registered market at all — never on a blip.

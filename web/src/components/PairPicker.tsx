@@ -91,9 +91,9 @@ export function PairPicker({ markets, value, onChange, venuesFor }: {
     return () => document.removeEventListener('pointerdown', outside);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-  // `flat` too: clearing a filter can move the highlighted row far down the
-  // list without changing which row is highlighted.
-  useEffect(() => { if (open) scrollTo(highlighted, 'nearest'); }, [highlighted, flat]); // eslint-disable-line react-hooks/exhaustive-deps
+  // `query`, not list identity: callers may rebuild markets per frame, and a
+  // filter change can move the highlighted row without changing which it is.
+  useEffect(() => { if (open) scrollTo(highlighted, 'nearest'); }, [highlighted, query]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onInputKey = (e: KeyboardEvent<HTMLInputElement>) => {
     const i = highlighted ? flat.indexOf(highlighted) : -1;

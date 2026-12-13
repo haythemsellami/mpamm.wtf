@@ -114,4 +114,27 @@ describe('PairPicker', () => {
     expect(container.querySelector('[role="listbox"]')).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
   });
+  it('keeps scroll position and DOM nodes when the markets list is rebuilt by a live update', async () => {
+    const many = Array.from({ length: 120 }, (_, i) => `T${i}/USDC`);
+    const draw = (markets: readonly string[], tick: number) => act(async () =>
+      root.render(<PairPicker markets={markets} value="T0/USDC" onChange={() => {}} venuesFor={() => [{ id: 'v', name: `V${tick}`, color: '#000' }]} />));
+    const scrolled: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this.textContent ?? ''); };
+    try {
+      await draw(many, 0);
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-haspopup]')!.click());
+      const list = container.querySelector<HTMLElement>('[role="listbox"]')!;
+      const nodes = [...container.querySelectorAll('[role="option"]')];
+      list.scrollTop = 900;
+      scrolled.length = 0;
+      await draw(many.slice(), 1); // new array identity, same content, new venue props
+      await draw(many.slice(), 2);
+      expect(container.querySelector('[role="listbox"]')).toBe(list);
+      expect(list.scrollTop).toBe(900);
+      expect([...container.querySelectorAll('[role="option"]')].every((n, i) => n === nodes[i])).toBe(true);
+      expect(scrolled).toEqual([]);
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
+  });
 });
