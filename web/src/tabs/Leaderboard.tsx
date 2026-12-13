@@ -96,7 +96,7 @@ export function LeaderboardTab() {
       // maker = −taker, which REVERSES the percentile order too: the takers'
       // p95 is the makers' p5.
       p5: -r.p95, p25: -r.p75, p50: -r.p50, p75: -r.p25, p95: -r.p5,
-      pnl: -r.pnl, sp: r.spark.map((v) => -v),
+      pnl: -r.pnl, sp: sparkPath(r.spark.map((v) => -v), 130, 26),
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current, lbGroup, hzIdx, d.theme, venuesById]);
@@ -193,7 +193,7 @@ export function LeaderboardTab() {
                   <span style={{ color: g.pnl >= 0 ? C.green : C.red, fontWeight: 600 }}>{pnlFmt(g.pnl)}</span>
                   <svg width="130" height="26" viewBox="0 0 130 26" preserveAspectRatio="none" style={{ flex: 'none' }}>
                     {/* resolved rgb (not var()) so it's valid as an SVG stroke attribute */}
-                    <path d={sparkPath(g.sp, 130, 26)} fill="none" stroke={g.pnl >= 0 ? SEM[d.theme].green.css : SEM[d.theme].red.css} strokeWidth={1.4} vectorEffect="non-scaling-stroke" />
+                    <path d={g.sp} fill="none" stroke={g.pnl >= 0 ? SEM[d.theme].green.css : SEM[d.theme].red.css} strokeWidth={1.4} vectorEffect="non-scaling-stroke" />
                   </svg>
                 </div>
               </div>
