@@ -299,6 +299,24 @@ describe('QuoteCanvas motion', () => {
     expect([cv.width, cv.height]).toEqual([500, 180]);
   });
 
+  it('draws repeated levels with the path of the deduplicated run', () => {
+    const series = () => {
+      const from = calls.findIndex(([k]) => k === 'clip');
+      return calls.slice(from).filter(([k]) => k === 'moveTo' || k === 'lineTo');
+    };
+    const held = [92_000, 94_000].map((ts, i) => ({ ...points[0], block: 2 + i, ts }));
+    dashboard.series = { a: { points: [points[0], ...held, { ...points[1], block: 4 }] } };
+    act(() => root.render(<QuoteCanvas />));
+    calls = [];
+    frame();
+    const dense = series();
+    dashboard.series = { a: { points } };
+    dataFrame();
+    calls = [];
+    frame();
+    expect(dense).toEqual(series());
+  });
+
   it('cancels the frame loop on unmount and paints nothing afterwards', () => {
     act(() => root.render(<QuoteCanvas />));
     const pending = [...queue.keys()];

@@ -234,18 +234,24 @@ export function QuoteCanvas() {
           let y = pointY(p[i], side);
           ctx.moveTo(X(dash[k]), y);
           while (i + 1 < p.length && p[i + 1].ts < dash[k + 1]) { // steps inside the dash stay at their own x
-            const x = X(p[++i].ts);
-            ctx.lineTo(x, y); ctx.lineTo(x, y = pointY(p[i], side));
+            const ny = pointY(p[++i], side);
+            if (ny === y) continue; // an unchanged level is already on the path
+            const x = X(p[i].ts);
+            ctx.lineTo(x, y); ctx.lineTo(x, y = ny);
           }
           ctx.lineTo(X(dash[k + 1]), y);
         }
       } else if (p.length > 1 || end > p[0].ts) {
-        ctx.moveTo(X(p[0].ts), pointY(p[0], side));
+        let ly = pointY(p[0], side);
+        ctx.moveTo(X(p[0].ts), ly);
         for (let i = 1; i < p.length; i++) {
+          const y = pointY(p[i], side);
+          if (y === ly) continue; // an unchanged level is already on the path
           const x = X(p[i].ts);
-          ctx.lineTo(x, pointY(p[i - 1], side)); ctx.lineTo(x, pointY(p[i], side)); // hold, then step
+          ctx.lineTo(x, ly); ctx.lineTo(x, y); // hold, then step
+          ly = y;
         }
-        ctx.lineTo(X(end), pointY(p[p.length - 1], side));
+        ctx.lineTo(X(end), ly);
       } else {
         ctx.arc(X(p[0].ts), pointY(p[0], side), 1.35, 0, Math.PI * 2);
       }
@@ -266,12 +272,14 @@ export function QuoteCanvas() {
         ctx.beginPath();
         ctx.moveTo(X(p[0].ts), Y(p[0].ask!));
         for (let i = 1; i <= last; i++) {
+          if (p[i].ask === p[i - 1].ask) continue; // unchanged level: already on the path
           ctx.lineTo(X(p[i].ts), Y(p[i - 1].ask!));
           ctx.lineTo(X(p[i].ts), Y(p[i].ask!));
         }
         ctx.lineTo(X(end), Y(p[last].ask!));
         ctx.lineTo(X(end), Y(p[last].bid!));
         for (let i = last; i > 0; i--) {
+          if (p[i].bid === p[i - 1].bid) continue;
           ctx.lineTo(X(p[i].ts), Y(p[i].bid!));
           ctx.lineTo(X(p[i].ts), Y(p[i - 1].bid!));
         }
