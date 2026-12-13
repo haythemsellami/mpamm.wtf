@@ -53,8 +53,10 @@ test('two browser tabs share one socket, union selections, and keep every dashbo
   await other.getByRole('button', { name: /^Asset pair/ }).click();
   await other.getByRole('option', { name: 'BTC/USDC', exact: true }).click();
   await expect.poll(async () => (await health(page)).topics).toBe(5);
-  await other.getByRole('button', { name: /Uniswap/i }).click();
-  await expect(other.getByRole('button', { name: /Uniswap/i })).toHaveAttribute('aria-pressed', 'true');
+  await other.getByRole('button', { name: /venues$/ }).click();
+  await other.getByRole('option', { name: /Uniswap/i }).click();
+  await expect(other.getByRole('option', { name: /Uniswap/i })).toHaveAttribute('aria-selected', 'true');
+  await other.keyboard.press('Escape');
   await expect(other.getByText(/Uniswap.*0\.05%/i).first()).toBeVisible();
   await other.getByRole('button', { name: '$100k', exact: true }).click();
   await expect(other.getByRole('button', { name: '$100k', exact: true })).toHaveAttribute('aria-pressed', 'true');

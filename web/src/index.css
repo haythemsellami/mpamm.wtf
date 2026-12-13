@@ -100,3 +100,8 @@ input[type="date"]::-webkit-calendar-picker-indicator { opacity: 0.55; cursor: p
   background: transparent; font-family: inherit;
 }
 .reset-pill:hover { color: var(--accent); border-color: var(--accent-border); }
+
+/* Venues multi-select popup: anchored to the trigger's right edge, but never
+   wider than the viewport (and flipped to the left edge on narrow screens). */
+.venue-menu { right: 0; width: min(232px, calc(100vw - 16px)); }
+@media (max-width: 700px) { .venue-menu { left: 0; right: auto; } }
