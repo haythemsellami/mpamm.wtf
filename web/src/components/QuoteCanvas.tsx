@@ -1,13 +1,14 @@
 import { recordCanvasDraw } from '../lib/frame-timing';
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { QUOTE_CHART_WINDOW_MS, type QuoteRow, type VenueMeta } from '@shared';
+import { QUOTE_CHART_WINDOW_MS, type Fill, type QuoteRow, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
 import { hexA, venueColor, CH, type Theme } from '../theme';
-import { bestBidAsk, bpsAt, continuousQuoteRuns, type BestPoint, heldAt, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, windowOf, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
+import { bestBidAsk, bpsAt, continuousQuoteRuns, type BestPoint, heldAt, holdEnd, upperBound, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, windowOf, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
 import { QuoteClock, SpanTracker, dashCell, dashesOf, type Span } from '../lib/quote-viewport';
 import { panTime, panValue, scaleValue, timeWindow, wheelFactor, zoomTime, type QuoteView } from '../lib/quote-view';
 import { STALE_AFTER_MS } from '../lib/freshness';
 import { setChartPrefs, setHoverTs, snapTs, useChartPrefs, useHoverTs } from '../lib/chart-prefs';
+import { chartFills, fillWindow, useChartFills } from '../lib/chart-fills';
 import { clamp01 } from '../lib/math';
 import { chartViewUrl } from '../lib/chart-view-route';
 
@@ -281,11 +282,13 @@ function line(ctx: CanvasRenderingContext2D, g: Geo, runs: readonly Run[], side:
 export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
   const d = useDashboard();
   const prefs = useChartPrefs();
+  useChartFills(prefs.markers);
+  const fills = useRef({ marks: [] as { f: Fill; pt?: QuotePoint; side: 'ask' | 'bid'; v: VenueMeta }[], maxUsd: 1 });
   const ref = useRef<HTMLCanvasElement | null>(null);
   const paintRef = useRef<(fresh: boolean) => void>(() => {});
   const clock = useMemo(() => new QuoteClock(), []);
   const sceneRef = useRef<Scene | null>(null);
-  const buildRef = useRef<() => void>(() => {});
+  const buildRef = useRef<() => void>(() => {}), fillsRef = useRef<() => void>(() => {});
   const spans = useMemo(() => new SpanTracker(), []);
   const bestMemo = useRef<BestMemo>({ key: '', pts: [] });
   // `dirty`: a paint is owed for new data; `pending`: a rebuild is owed (view change); `owed`: a repaint is owed;
@@ -426,6 +429,14 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     ctx.lineWidth = 2.2;
     for (const side of BEST_SIDES) for (const run of scene.best[side]) { ctx.strokeStyle = inkOf(run.venueId, d.venuesById, d.theme, ch.fg); strokeRun(ctx, g, run, side); }
     line(ctx, g, scene.mid, 'mid', refColor, 1.6);
+    const { marks, maxUsd } = fills.current;
+    ctx.strokeStyle = full || fill ? ch.bg : ch.panel; ctx.lineWidth = 1; // the dots are ringed in the chart background so overlaps stay separate
+    for (const { f, pt, side, v } of marks) {
+      if (f.ts < startTs || f.ts > endTs) continue;
+      const y = pt?.[side] != null ? sideY(g, pt, side) : yOf(g, f.execPx);
+      // radius: 3.5% of the plot's short side at the biggest swap, area ~ usd, never under 2.5 px (the same look small and full screen)
+      ctx.fillStyle = venueColor(v, d.theme); ctx.beginPath(); ctx.arc(xOf(g, f.ts), y, Math.max(2.5, 0.035 * Math.min(plotW, bot - padT) * Math.sqrt(f.usd / maxUsd)), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
     ctx.restore();
 
     const cr = cross.current, cx = cr ? xOf(g, cr.ts) : 0; // the line rides its sample as the chart scrolls
@@ -498,6 +509,19 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
   const owe = () => { motion.current.owed = true; schedule(); };
   const cexRef = d.referenceFor(d.pair);
   const active: VenueMeta[] = [...d.displayVenues, ...d.baselines, ...(cexRef ? [cexRef] : [])].filter((v) => d.venueToggles[v.id]); // the chart's venues, drawn and keyed
+  // the swap dots: a new fill refreshes just them, not the scene. A dot sits on its venue's line on the side it hit.
+  const refreshFills = (t: { win: number; end: number }) => {
+    fillWindow.from = t.end - t.win; fillWindow.to = t.end;
+    const ids = active.map((v) => v.id);
+    const shown = prefs.markers ? chartFills.list(d.pair, t.end - t.win, t.end).filter((f) => ids.includes(f.venueId)) : [];
+    fills.current = {
+      maxUsd: shown.reduce((m, f) => Math.max(m, f.usd), 1),
+      marks: shown.flatMap((f) => {
+        const v = d.venuesById[f.venueId], pts = d.series[f.venueId]?.points;
+        return v && pts ? [{ f, pt: pts[upperBound(pts, f.ts) - 1], side: f.side === 'buy' ? 'ask' as const : 'bid' as const, v }] : [];
+      }),
+    };
+  };
   // rebuilt every render so they close over the latest theme / quotes
   buildRef.current = () => {
     const now = Date.now();
@@ -507,8 +531,10 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     const t = timeView(now);
     // NOW on screen: nothing newer than the window exists to clip, so every incoming quote and edge label is drawn
     sceneRef.current = buildScene(active, d.series, d.quotes?.rows ?? [], d.pair, d.size, t.end - t.win, t.offset < 0 ? t.end : Infinity, prefs.nbbo, bestMemo.current, !!d.referenceFor(d.pair));
+    refreshFills(t);
     motion.current.builtAt = now;
   };
+  fillsRef.current = () => { refreshFills(timeView(Date.now())); owe(); };
   paintRef.current = (fresh) => {
     draw();
     if (fresh) recordCanvasDraw(d.quotes);
@@ -554,6 +580,7 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     };
   }, []);
 
+  useEffect(() => chartFills.subscribe(() => fillsRef.current()), []);
   const repaint = () => {
     const m = motion.current;
     m.dirty = true;
@@ -680,15 +707,16 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     border: '1px solid var(--pill-border)', background: on ? 'var(--overlay)' : 'color-mix(in srgb, var(--bg) 82%, transparent)', color: on ? 'var(--text)' : 'var(--faint)',
   });
   const tall = full || fill;
-  type Btn = [label: string, path: string, onClick: () => void, on?: boolean, color?: string];
-  const icon = ([label, path, onClick, on, color]: Btn) => (
-    <button key={label} type="button" aria-label={label} title={label} aria-pressed={on} onClick={onClick} style={{ ...pill(!!on), display: 'flex', padding: '4px 5px', ...(color && { color }) }}>
-      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={path} /></svg>
+  type Btn = [label: string, path: string, onClick: () => void, on?: boolean, color?: string, name?: string];
+  const icon = ([label, path, onClick, on, color, name]: Btn) => (
+    <button key={label} type="button" aria-label={name ?? (path ? label : undefined)} title={name ?? (path ? label : undefined)} aria-pressed={on} onClick={onClick} style={{ ...pill(!!on), display: 'flex', ...(path && { padding: '4px 5px' }), ...(color && { color }) }}>
+      {path ? <svg width="12" height="12" viewBox="0 0 16 16" fill={color ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={path} /></svg> : label}
     </button>
   );
   const left: Btn[] = [
     ['Zoom out', 'M3 8h10', () => zoomBy(1 / 1.5)], ['Zoom in', 'M3 8h10M8 3v10', () => zoomBy(1.5)],
     ['Best bid and ask', 'M2 5h12M2 11h12', () => setChartPrefs({ nbbo: !prefs.nbbo }), prefs.nbbo],
+    ['Swaps', '', () => setChartPrefs({ markers: !prefs.markers }), prefs.markers, undefined, 'Swaps (executed swap dots)'],
     // last, so it comes and goes without moving a button under the pointer
     ...(changed ? [['Reset view', 'M2.5 8a5.5 5.5 0 1 0 1.6-3.9L2.5 5.5M2.5 2.5v3h3', resetView, undefined, 'var(--amber)'] as Btn] : []),
   ];

@@ -13,7 +13,7 @@ function store<T>(init: T) {
   };
 }
 
-const DEFAULTS = { nbbo: true }; // best bid / best ask lines across the selected venues (reference excluded)
+const DEFAULTS = { nbbo: true, markers: false }; // nbbo: best bid / best ask lines across the selected venues (reference excluded); markers: swap dots (loads the fills feed)
 export type ChartPrefs = typeof DEFAULTS;
 const prefs = store<ChartPrefs>(DEFAULTS);
 export const useChartPrefs = prefs.use;
