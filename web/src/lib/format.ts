@@ -140,6 +140,9 @@ export function pnlFmt(x: number): string {
 // the SAME implementation, so client and server numbers can never drift.
 export { percentile } from '@shared';
 
+/** Max of a series, 0 when empty. Reduce, not Math.max(...arr): spread can exceed the engine argument limit. */
+export const maxOf = (a: number[]): number => a.reduce((m, x) => (x > m ? x : m), 0);
+
 export function stdev(arr: number[]): number {
   if (arr.length < 2) return 0;
   const m = arr.reduce((a, b) => a + b, 0) / arr.length;

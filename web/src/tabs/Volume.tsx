@@ -4,7 +4,7 @@ import { useDashboard } from '../store';
 import { useViewport } from '../lib/viewport';
 import { defaultWindowStart } from '../lib/volume-window';
 import { C, pill, venueColor } from '../theme';
-import { fmtVolUsd } from '../lib/format';
+import { fmtVolUsd, maxOf } from '../lib/format';
 
 /** MM-DD from a 'YYYY-MM-DD' UTC day. */
 const mmdd = (utcDay: string): string => utcDay.slice(5);
@@ -319,7 +319,7 @@ export function VolumeTab() {
     const dGran = d.volGran;
     const dB = bucketDays(wDays, dGran);
     const ndB = dB.length;
-    const maxT = Math.max(...dB.map((b) => bSum(b, shownTotal))) || 1;
+    const maxT = maxOf(dB.map((b) => bSum(b, shownTotal))) || 1;
     const H = 150;
     const hv = hover;
     const hiW = hv && hv.c === 'daily' ? Math.min(hv.i, ndB - 1) : -1;
@@ -513,7 +513,7 @@ export function VolumeTab() {
     const burnShown = burnSeries.filter((s) => !hiddenBurn.has(s.id));
     const bGas = (b: Bucket, vid: string) => bSum(b, (x) => gVal(x.utcDay, vid));
     const bTot = bB.map((b) => burnShown.reduce((a, s) => a + bGas(b, s.id), 0));
-    const bMax = Math.max(...bTot, 0) || 1;
+    const bMax = maxOf(bTot) || 1;
     const hiB = hv && hv.c === 'burn' ? Math.min(hv.i, nbB - 1) : -1;
     const burnBars = bB.map((b, i) => ({
       op: b.partial ? 0.5 : 1,
@@ -553,7 +553,7 @@ export function VolumeTab() {
     const burnColHdr = `${bucketScope(burnScope, d.burnGran)} BURN`;
 
     // ── brush / minimap: the FULL history as miniature total bars, window-tinted.
-    const aMax = Math.max(...aTot) || 1;
+    const aMax = maxOf(aTot) || 1;
     const brushBars = allDays.map((x, i) => ({
       h: Math.max(4, aTot[i] / aMax * 100).toFixed(1), // min height so quiet days stay visible
       color: i >= wS && i <= wE ? 'var(--accent)' : 'var(--faint2)',
@@ -567,7 +567,7 @@ export function VolumeTab() {
     // series (not just shown ones — the minimap is context, not a lens),
     // tinted by the burn window. Same construction as the daily brush.
     const bAllTot = allDays.map((x) => burnSeries.reduce((a, s) => a + gVal(x.utcDay, s.id), 0));
-    const bAllMax = Math.max(...bAllTot, 0) || 1;
+    const bAllMax = maxOf(bAllTot) || 1;
     const burnBrushBars = allDays.map((_, i) => ({
       h: Math.max(4, bAllTot[i] / bAllMax * 100).toFixed(1), // min height so quiet days stay visible
       color: i >= bWS && i <= bWE ? 'var(--accent)' : 'var(--faint2)',
