@@ -31,14 +31,17 @@ use alloy_primitives::{address, Address, U256};
 use alloy_sol_types::sol;
 use async_trait::async_trait;
 use mpamm_chain::Rpc;
-use mpamm_core::{ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, Pricer, QuoteCx, Venue, VenueError};
+use mpamm_core::{
+    BlockRef, CallExecutor, ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, Pricer, QuoteCx, Venue,
+    VenueError,
+};
 use mpamm_registry::{parse_address, Registry};
 use mpamm_ring::{Addr, TopicFilter, WatchSet};
 use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, VenueMeta, VenueRole};
 use parking_lot::RwLock;
 
 use crate::{
-    chain::{call, call_many, At},
+    chain::{call, call_many, quote_many, At},
     logs,
     quote_health::check_outage,
     util::{addr_hex, b32_hex, fill_id, from_addr, from_units, short_hex, to_addr, to_units, token_keys_for_pair},
@@ -250,9 +253,8 @@ pub struct TokenListing {
 /// One `query` leg: (from token, to token, amount in).
 pub type QueryCall = (Addr, Addr, U256);
 
-/// The chain reads discovery makes, all at one block, and quoting makes,
-/// all at the block it is pinned to. Per-entry `None` (or `Err`) = that read
-/// failed; an outer `Err` is the transport.
+/// The chain reads discovery makes, all at one block. Per-entry `None` =
+/// that read failed; an outer `Err` is the transport.
 #[async_trait]
 pub trait WoofiReads: Send + Sync {
     async fn block_number(&self) -> Result<u64, VenueError>;
@@ -261,15 +263,21 @@ pub trait WoofiReads: Send + Sync {
     async fn token_infos(&self, tokens: &[Addr], at: u64) -> Result<Vec<Option<TokenListing>>, VenueError>;
     /// (priceDec, quoteDec, baseDec) per token.
     async fn decimal_infos(&self, tokens: &[Addr], at: u64) -> Result<Vec<Option<(u64, u64, u64)>>, VenueError>;
-    /// `pool.query` per leg (the amount out), pinned to one block hash.
-    async fn query(
-        &self,
-        legs: &[QueryCall],
-        block_hash: [u8; 32],
-    ) -> Result<Vec<Result<U256, VenueError>>, VenueError>;
 }
 
+/// The read quoting makes: `pool.query` per leg (the amount out), at the
+/// quote's block. A leg's own failure is its entry's `Err`; an outer `Err`
+/// is the transport.
+#[async_trait]
+pub trait WoofiQuoteReads: Send + Sync {
+    async fn query(&self, legs: &[QueryCall], block: BlockRef) -> Result<Vec<Result<U256, VenueError>>, VenueError>;
+}
+
+/// Discovery's reads on the node.
 pub struct RpcReads<'a>(pub &'a Rpc);
+
+/// A quote's read through its job's executor.
+pub struct ExecReads<'a>(pub &'a dyn CallExecutor);
 
 #[async_trait]
 impl WoofiReads for RpcReads<'_> {
@@ -302,19 +310,18 @@ impl WoofiReads for RpcReads<'_> {
             .map(|r| r.ok().map(|d| (d.priceDec, d.quoteDec, d.baseDec)))
             .collect())
     }
+}
 
-    async fn query(
-        &self,
-        legs: &[QueryCall],
-        block_hash: [u8; 32],
-    ) -> Result<Vec<Result<U256, VenueError>>, VenueError> {
+#[async_trait]
+impl WoofiQuoteReads for ExecReads<'_> {
+    async fn query(&self, legs: &[QueryCall], block: BlockRef) -> Result<Vec<Result<U256, VenueError>>, VenueError> {
         let calls: Vec<_> = legs
             .iter()
             .map(|(from, to, amount)| {
                 (WOOPP, queryCall { fromToken: from_addr(from), toToken: from_addr(to), fromAmount: *amount })
             })
             .collect();
-        call_many(self.0, &calls, At::Hash(block_hash)).await
+        quote_many(self.0, &calls, block).await
     }
 }
 
@@ -368,9 +375,9 @@ impl Woofi {
     /// reference mid.
     pub async fn quote_with(
         &self,
-        reads: &dyn WoofiReads,
+        reads: &dyn WoofiQuoteReads,
         pricer: &dyn Pricer,
-        block_hash: [u8; 32],
+        block: BlockRef,
         sizes_usd: &[f64],
     ) -> Result<Vec<QuoteRow>, VenueError> {
         let quotable = self.inner.read().quotable.clone();
@@ -408,7 +415,7 @@ impl Woofi {
         if calls.is_empty() {
             return Ok(Vec::new());
         }
-        let res = reads.query(&calls, block_hash).await?;
+        let res = reads.query(&calls, block).await?;
         check_outage("WOOFi sPMM", &res)?;
 
         // A leg the pool cannot fill REVERTS (short reserve, the capBal cap,
@@ -605,7 +612,7 @@ impl Venue for Woofi {
     }
 
     async fn quote(&self, cx: &QuoteCx<'_>, sizes_usd: &[f64]) -> Result<Vec<QuoteRow>, VenueError> {
-        self.quote_with(&RpcReads(cx.rpc), cx.pricer, cx.block.hash, sizes_usd).await
+        self.quote_with(&ExecReads(cx.exec), cx.pricer, cx.block, sizes_usd).await
     }
 
     /// One static source: the pool's swaps, and the proxy's Upgraded so an

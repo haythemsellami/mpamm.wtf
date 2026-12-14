@@ -7,7 +7,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use mpamm_chain::Rpc;
+use mpamm_chain::{Rpc, RpcExecutor};
 use mpamm_core::{ChainCx, DecodeCx, NoPrices, Venue, VenueState};
 use mpamm_pricing::{Fees, Prices};
 use mpamm_registry::Registry;
@@ -155,7 +155,7 @@ pub async fn verify(venue_id: &str, rpc_url: &str, span: u64, warm_secs: u64) ->
     let header = rpc.block_header(head).await.map_err(|e| e.to_string())?.ok_or("no newest block")?;
     let frame = mpamm_quotes::FramePricer::capture(&prices, registry);
     let cx = mpamm_core::QuoteCx {
-        rpc: &rpc,
+        exec: &RpcExecutor::new(rpc.clone()),
         registry,
         pricer: &frame,
         block: mpamm_core::BlockRef { number: head, id: [0; 32], hash: header.hash },

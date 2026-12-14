@@ -12,7 +12,7 @@ use mpamm_ring::{Addr, WatchSet, B32};
 use mpamm_types::{Fill, VenueMeta};
 use parking_lot::Mutex;
 
-use crate::FinalBlock;
+use crate::{CallExecutor, FinalBlock};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VenueError {
@@ -71,10 +71,10 @@ pub struct BlockRef {
     pub hash: [u8; 32],
 }
 
-/// What a quote job can use: the local node, reads pinned to `block`, and a
+/// What a quote job can use: its reads, through `exec` at `block`, and a
 /// pricer frozen at the job's start (one reference for every row of it).
 pub struct QuoteCx<'a> {
-    pub rpc: &'a Rpc,
+    pub exec: &'a dyn CallExecutor,
     pub registry: &'a Registry,
     pub pricer: &'a dyn Pricer,
     pub block: BlockRef,

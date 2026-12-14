@@ -12,7 +12,7 @@ use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::SolEvent;
 use async_trait::async_trait;
 use mpamm_core::{
-    DecodeCx, FinalBlock, FinalLog, NoPrices, Origin, Pricer, RevisionSource, Venue, VenueError, VenueState,
+    BlockRef, DecodeCx, FinalBlock, FinalLog, NoPrices, Origin, Pricer, RevisionSource, Venue, VenueError, VenueState,
 };
 use mpamm_registry::{parse_address, Registry};
 use mpamm_ring::{Addr, TopicFilter};
@@ -24,8 +24,8 @@ use mpamm_venues::{
         shared::{admit_pool, pool_liveness, Liveness, PoolTokens, Reject},
         v0::{MetricV0, V0_LAST_SWAP_BLOCK, V0_POOLS, V0_PUSH_ORACLE},
         v1::{
-            announced_pool, unpack_amount_deltas, MetricV1, PoolImmutables, QuoteCall, Swap, V1Reads, V1_FACTORY,
-            V1_FACTORY_BLOCK, V1_SIMPLE_ROUTER,
+            announced_pool, unpack_amount_deltas, MetricV1, PoolImmutables, QuoteCall, Swap, V1QuoteReads, V1Reads,
+            V1_FACTORY, V1_FACTORY_BLOCK, V1_SIMPLE_ROUTER,
         },
     },
     util::to_addr,
@@ -246,12 +246,16 @@ impl V1Reads for Stub {
             })
             .collect())
     }
+}
+
+#[async_trait]
+impl V1QuoteReads for Stub {
     async fn quote_live(
         &self,
         legs: &[QuoteCall],
-        block_hash: [u8; 32],
+        block: BlockRef,
     ) -> Result<Vec<Result<(U256, U256), VenueError>>, VenueError> {
-        self.legs.lock().unwrap().extend(legs.iter().map(|l| (*l, block_hash)));
+        self.legs.lock().unwrap().extend(legs.iter().map(|l| (*l, block.hash)));
         Ok(legs.iter().map(|l| (self.quote)(l)).collect())
     }
 }
@@ -288,8 +292,13 @@ fn hash(n: u8) -> [u8; 32] {
     [n; 32]
 }
 
+/// A quote job's block `n`, its hash `hash(n)`.
+fn at(n: u8) -> BlockRef {
+    BlockRef { number: u64::from(n), id: [n; 32], hash: hash(n) }
+}
+
 async fn quote(v1: &MetricV1, stub: &Stub, frame: &Frame, sizes: &[f64]) -> Result<Vec<QuoteRow>, VenueError> {
-    v1.quote_with(stub, frame, hash(7), sizes).await
+    v1.quote_with(stub, frame, at(7), sizes).await
 }
 
 fn venue() -> (Generations, Arc<MetricV1>) {
@@ -883,7 +892,7 @@ async fn frames(v1: &MetricV1, legs: Legs, mid: f64, n: usize) -> usize {
     let stub = wantx(legs);
     let mut rows = 0;
     for i in 0..n {
-        rows += v1.quote_with(&stub, &Frame::mid(mid), hash(i as u8), &[100.0]).await.map_or(0, |r| r.len());
+        rows += v1.quote_with(&stub, &Frame::mid(mid), at(i as u8), &[100.0]).await.map_or(0, |r| r.len());
     }
     rows
 }
@@ -926,7 +935,7 @@ async fn keeps_it_while_another_cause_blocks_it_every_leg_failing() {
     let v1 = wantx_live().await;
     frames(&v1, Legs::Fill, 0.0, metric::v1::NO_REFERENCE_FRAMES as usize).await;
     assert_eq!(frames(&v1, Legs::Fail, 97.0, 3).await, 0);
-    let err = v1.quote_with(&wantx(Legs::Fail), &Frame::mid(97.0), hash(1), &[100.0]).await.unwrap_err();
+    let err = v1.quote_with(&wantx(Legs::Fail), &Frame::mid(97.0), at(1), &[100.0]).await.unwrap_err();
     assert!(err.to_string().contains("Metric quotes unavailable — all 2 legs failed"), "{err}");
     assert_eq!(v1.no_reference_outage().as_deref(), Some(NO_REFERENCE));
     assert_eq!(frames(&v1, Legs::Fill, 97.0, 1).await, 1);

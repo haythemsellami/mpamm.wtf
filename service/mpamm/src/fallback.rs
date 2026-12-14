@@ -28,7 +28,7 @@ use std::{
     time::Duration,
 };
 
-use mpamm_chain::{parse_b32, parse_quantity, Rpc};
+use mpamm_chain::{parse_b32, parse_quantity, Rpc, RpcExecutor};
 use mpamm_pipeline::{Input, Stats};
 use mpamm_ring::{live::FollowStats, MissingReason};
 use mpamm_types::NoteLevel;
@@ -243,8 +243,8 @@ fn feed_range(next: u64, cursor: u64, finalized: u64) -> Option<RangeInclusive<u
 
 impl Driver {
     fn route(&self, c: &Clients) {
-        self.engine.use_rpc(c.quotes.clone());
-        self.depth.use_rpc(c.depth.clone());
+        self.engine.use_exec(RpcExecutor::new(c.quotes.clone()));
+        self.depth.use_exec(RpcExecutor::new(c.depth.clone()));
         self.prices.use_rpc(c.rates.clone());
     }
 

@@ -8,7 +8,6 @@ publish.workspace = true
 
 [dependencies]
 arc-swap = { workspace = true }
-mpamm-chain = { path = "../chain" }
 mpamm-core = { path = "../core" }
 mpamm-pricing = { path = "../pricing" }
 mpamm-registry = { path = "../registry" }
@@ -22,4 +21,5 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
+mpamm-chain = { path = "../chain" }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

@@ -40,7 +40,7 @@ use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, Ven
 use parking_lot::RwLock;
 
 use crate::{
-    chain::{call_many, At},
+    chain::{call_many, quote_many, At},
     logs, quote_health,
     util::{addr_hex, b32_hex, fill_id, from_addr, from_units, short_hex, to_addr, to_f64, to_units},
 };
@@ -541,7 +541,7 @@ impl Venue for Capricorn {
         if calls.is_empty() {
             return Ok(Vec::new());
         }
-        let res = call_many(cx.rpc, &calls, At::Hash(cx.block.hash)).await?;
+        let res = quote_many(cx.exec, &calls, cx.block).await?;
         // Every leg failing is venue-wide (paused, oracle down, ABI drift),
         // not a per-pair gap: name it instead of vanishing.
         quote_health::check_outage(&meta().name, &res)?;

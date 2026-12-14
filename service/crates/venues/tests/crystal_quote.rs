@@ -146,8 +146,8 @@ fn block() -> BlockRef {
 }
 
 async fn quote_with(stub: &Stub, v: &Crystal, pricer: &dyn Pricer) -> Result<Vec<QuoteRow>, VenueError> {
-    let rpc = stub.rpc();
-    v.quote(&QuoteCx { rpc: &rpc, registry: Registry::get(), pricer, block: block() }, &SIZES).await
+    let exec = stub.exec();
+    v.quote(&QuoteCx { exec: &exec, registry: Registry::get(), pricer, block: block() }, &SIZES).await
 }
 
 async fn quote(stub: &Stub) -> Result<Vec<QuoteRow>, VenueError> {

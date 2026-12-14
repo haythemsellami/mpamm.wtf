@@ -1,9 +1,13 @@
 //! JSON-RPC over HTTP: the local node, and hosted pools for history and
-//! fallback.
+//! fallback; `exec` is the quote engine's reads over it.
 //!
 //! Hosted URLs carry API keys, so a URL never appears in an error, a log line
 //! or a panic: errors name the client by its label ("local", "archive") and
 //! carry reqwest's message with the URL stripped.
+
+pub mod exec;
+
+pub use exec::{call_object, call_outcome, CallOutcome, CallSpec, RpcExecutor, BATCH, PROPOSED_RETRY_MS, REVERTED};
 
 use std::{fmt, time::Duration};
 
@@ -160,9 +164,7 @@ impl Rpc {
 /// the code of `Panic(uint256)`, or a custom error's selector (the venue
 /// module that knows the ABI can name it). `None` for empty data.
 pub fn revert_reason(data: &str) -> Option<String> {
-    let hex = data.strip_prefix("0x").unwrap_or(data);
-    let bytes: Vec<u8> =
-        (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect::<Option<_>>()?;
+    let bytes = bytes(data)?;
     let (selector, args) = (bytes.get(..4)?, &bytes[4..]);
     let word = |i: usize| args.get(32 * i..32 * i + 32);
     let small =
@@ -180,12 +182,22 @@ pub fn revert_reason(data: &str) -> Option<String> {
     }
 }
 
+/// Hex (the `0x` optional) to bytes; `None` if it isn't hex.
+fn bytes(hex: &str) -> Option<Vec<u8>> {
+    let hex = hex.strip_prefix("0x").unwrap_or(hex);
+    (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect()
+}
+
+/// What an error answer keeps of its message, and of its data (bytes).
+const MESSAGE_CHARS: usize = 300;
+const DATA_BYTES: usize = 512;
+
 fn response(item: Value) -> Result<Value, RpcError> {
     if let Some(err) = item.get("error") {
         return Err(RpcError::Rpc {
             code: err.get("code").and_then(Value::as_i64).unwrap_or(0),
-            message: err.get("message").and_then(Value::as_str).unwrap_or("").chars().take(300).collect(),
-            data: err.get("data").and_then(Value::as_str).map(|d| d.chars().take(2 + 2 * 512).collect()),
+            message: err.get("message").and_then(Value::as_str).unwrap_or("").chars().take(MESSAGE_CHARS).collect(),
+            data: err.get("data").and_then(Value::as_str).map(|d| d.chars().take(2 + 2 * DATA_BYTES).collect()),
         });
     }
     match item {

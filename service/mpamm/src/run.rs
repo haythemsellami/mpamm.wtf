@@ -10,7 +10,7 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use mpamm_chain::Rpc;
+use mpamm_chain::{Rpc, RpcExecutor};
 use mpamm_core::Venue;
 use mpamm_pipeline::{watch_of, Fetcher, Input, Pipeline, Stats};
 use mpamm_pricing::{Endpoints, Fees, Prices};
@@ -195,7 +195,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         // a restart are history, not news: only fresh ones are quoted.
         let engine = mpamm_quotes::Engine::new(
             quote_venues,
-            Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(2)),
+            RpcExecutor::new(Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(2))),
             prices.clone(),
             registry,
             Duration::from_millis(s.quote_deadline_ms),
@@ -205,7 +205,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         // of their own (today's depth runs in its own process and connection).
         let depth = mpamm_quotes::depth::Depth::new(
             depth_venues,
-            Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(2)),
+            RpcExecutor::new(Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(2))),
             prices.clone(),
             registry,
             Duration::from_millis(s.quote_deadline_ms),

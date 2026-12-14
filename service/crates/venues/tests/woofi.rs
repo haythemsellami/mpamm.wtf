@@ -12,7 +12,7 @@ use std::{collections::HashMap, sync::Mutex};
 use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::SolEvent;
 use async_trait::async_trait;
-use mpamm_core::{DecodeCx, FinalBlock, FinalLog, NoPrices, Origin, Pricer, Venue, VenueError, VenueState};
+use mpamm_core::{BlockRef, DecodeCx, FinalBlock, FinalLog, NoPrices, Origin, Pricer, Venue, VenueError, VenueState};
 use mpamm_registry::{parse_address, Registry};
 use mpamm_ring::{Addr, TopicFilter};
 use mpamm_types::{Fill, FillCategory, QuoteRow, Side};
@@ -20,7 +20,7 @@ use mpamm_venues::{
     util::to_addr,
     woofi::{
         decode_woofi_swap, read_observed_oracles, QueryCall, TokenListing, Upgraded, WooSwap, Woofi, WoofiMarkets,
-        WoofiReads, KNOWN_WOORACLES, OBSERVED_ORACLES_KEY, WOOPP, WOO_ROUTER,
+        WoofiQuoteReads, WoofiReads, KNOWN_WOORACLES, OBSERVED_ORACLES_KEY, WOOPP, WOO_ROUTER,
     },
 };
 
@@ -400,12 +400,12 @@ impl WoofiReads for Stub {
     async fn decimal_infos(&self, tokens: &[Addr], _: u64) -> Result<Vec<Option<(u64, u64, u64)>>, VenueError> {
         Ok(tokens.iter().map(|t| Some((100_000_000, 1_000_000, self.listed.get(t).map_or(0, |l| l.1)))).collect())
     }
-    async fn query(
-        &self,
-        legs: &[QueryCall],
-        block_hash: [u8; 32],
-    ) -> Result<Vec<Result<U256, VenueError>>, VenueError> {
-        self.queries.lock().unwrap().extend(legs.iter().map(|l| (*l, block_hash)));
+}
+
+#[async_trait]
+impl WoofiQuoteReads for Stub {
+    async fn query(&self, legs: &[QueryCall], block: BlockRef) -> Result<Vec<Result<U256, VenueError>>, VenueError> {
+        self.queries.lock().unwrap().extend(legs.iter().map(|l| (*l, block.hash)));
         let recorded = query_at_117080000();
         Ok(legs
             .iter()
@@ -463,7 +463,7 @@ const FRAME_BLOCK: [u8; 32] = [7; 32];
 async fn quote(stub: &Stub, pricer: &dyn Pricer, sizes: &[f64]) -> Result<Vec<QuoteRow>, VenueError> {
     let v = Woofi::default();
     v.refresh(stub, reg()).await.unwrap();
-    v.quote_with(stub, pricer, FRAME_BLOCK, sizes).await
+    v.quote_with(stub, pricer, BlockRef { number: 117_080_000, id: [0; 32], hash: FRAME_BLOCK }, sizes).await
 }
 
 fn close(a: f64, b: f64, digits: i32) {

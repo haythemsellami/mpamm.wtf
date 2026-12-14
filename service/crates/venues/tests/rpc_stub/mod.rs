@@ -15,7 +15,7 @@ use std::{
 };
 
 use axum::{routing::post, Json, Router};
-use mpamm_chain::Rpc;
+use mpamm_chain::{Rpc, RpcExecutor};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 
@@ -78,6 +78,11 @@ impl Stub {
 
     pub fn rpc(&self) -> Rpc {
         Rpc::new("stub", &self.url, Duration::from_secs(5))
+    }
+
+    /// A quote job's executor on this node.
+    pub fn exec(&self) -> RpcExecutor {
+        RpcExecutor::new(self.rpc())
     }
 
     /// Every call so far, in arrival order.

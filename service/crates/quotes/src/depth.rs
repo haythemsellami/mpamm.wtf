@@ -34,8 +34,7 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use mpamm_chain::Rpc;
-use mpamm_core::{BlockRef, Pricer, QuoteCx, Venue};
+use mpamm_core::{BlockRef, CallExecutor, Pricer, QuoteCx, Venue};
 use mpamm_pricing::Prices;
 use mpamm_registry::Registry;
 use mpamm_types::{DepthCurve, DepthPoint, DepthSnapshot, QuoteRow};
@@ -208,7 +207,7 @@ pub struct DepthView {
 
 pub struct Depth {
     venues: Vec<Arc<dyn Venue>>,
-    rpc: ArcSwap<Rpc>,
+    exec: ArcSwap<Box<dyn CallExecutor>>,
     prices: Arc<Prices>,
     registry: &'static Registry,
     grid: Arc<[f64]>,
@@ -229,7 +228,7 @@ impl Depth {
     /// between pass starts (zero follows every block).
     pub fn new(
         venues: Vec<Arc<dyn Venue>>,
-        rpc: Rpc,
+        exec: impl CallExecutor + 'static,
         prices: Arc<Prices>,
         registry: &'static Registry,
         deadline: Duration,
@@ -237,7 +236,7 @@ impl Depth {
     ) -> Arc<Self> {
         Arc::new(Self {
             venues,
-            rpc: ArcSwap::from_pointee(rpc),
+            exec: ArcSwap::from_pointee(Box::new(exec)),
             prices,
             registry,
             grid: depth_sizes(DEPTH_SAMPLES).into(),
@@ -280,10 +279,10 @@ impl Depth {
             .collect()
     }
 
-    /// Sends depth reads to another node from the next pass on (fallback
-    /// mode and back); a pass in flight finishes on the node it started on.
-    pub fn use_rpc(&self, rpc: Rpc) {
-        self.rpc.store(Arc::new(rpc));
+    /// Runs depth reads on another executor from the next pass on (fallback
+    /// mode and back); a pass in flight finishes on the one it started on.
+    pub fn use_exec(&self, exec: impl CallExecutor + 'static) {
+        self.exec.store(Arc::new(Box::new(exec)));
     }
 
     /// A block finished executing: the newest head. A second proposal at a
@@ -399,11 +398,17 @@ impl Depth {
             .collect();
         let mut jobs = tokio::task::JoinSet::new();
         for (i, q) in quoting.iter().enumerate() {
-            let (v, rpc, registry, grid, frame, deadline) =
-                (q.venue.clone(), self.rpc.load_full(), self.registry, self.grid.clone(), frame.clone(), self.deadline);
+            let (v, exec, registry, grid, frame, deadline) = (
+                q.venue.clone(),
+                self.exec.load_full(),
+                self.registry,
+                self.grid.clone(),
+                frame.clone(),
+                self.deadline,
+            );
             jobs.spawn(async move {
                 let t = Instant::now();
-                let cx = QuoteCx { rpc: &rpc, registry, pricer: &*frame, block };
+                let cx = QuoteCx { exec: &**exec, registry, pricer: &*frame, block };
                 let r = tokio::time::timeout(deadline, v.quote(&cx, &grid)).await;
                 (i, r, t.elapsed().as_secs_f64() * 1000.0)
             });

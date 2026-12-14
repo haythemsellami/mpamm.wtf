@@ -130,8 +130,8 @@ async fn quote_with(
     pricer: &dyn Pricer,
     sizes: &[f64],
 ) -> Result<Vec<QuoteRow>, VenueError> {
-    let rpc = stub.rpc();
-    let cx = QuoteCx { rpc: &rpc, registry: reg(), pricer, block: BlockRef { number: 123, id: [0; 32], hash: HASH } };
+    let exec = stub.exec();
+    let cx = QuoteCx { exec: &exec, registry: reg(), pricer, block: BlockRef { number: 123, id: [0; 32], hash: HASH } };
     v.quote(&cx, sizes).await
 }
 

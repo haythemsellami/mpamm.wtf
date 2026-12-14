@@ -34,14 +34,14 @@ use alloy_primitives::{address, aliases::I24, aliases::U24, keccak256, Address, 
 use alloy_sol_types::{sol, SolValue};
 use async_trait::async_trait;
 use mpamm_chain::Rpc;
-use mpamm_core::{ChainCx, DecodeCx, FinalBlock, Pricer, QuoteCx, Venue, VenueError};
+use mpamm_core::{BlockRef, CallExecutor, ChainCx, DecodeCx, FinalBlock, Pricer, QuoteCx, Venue, VenueError};
 use mpamm_registry::{parse_address, Registry};
 use mpamm_ring::{Addr, WatchSet};
 use mpamm_types::{Fill, QuoteRow, ThemeColor, VenueKind, VenueMeta, VenueRole};
 use parking_lot::RwLock;
 
 use crate::{
-    chain::{call_many, At},
+    chain::{call_many, quote_many, At},
     util::{from_addr, to_f64},
 };
 
@@ -187,17 +187,26 @@ pub struct LegRead {
     pub exact_amount: u128,
 }
 
-/// The chain reads. Per-entry `None` = that read failed; an `Err` is the
-/// transport.
+/// The chain reads discovery makes. Per-entry `None` = that read failed;
+/// an `Err` is the transport.
 #[async_trait]
 pub trait UniswapReads: Send + Sync {
     /// (sqrtPriceX96, liquidity) per pool id, at the latest block.
     async fn pool_states(&self, ids: &[B256]) -> Result<Vec<Option<(U256, u128)>>, VenueError>;
-    /// `amountOut` per leg.
-    async fn quote_legs(&self, legs: &[LegRead], at: At) -> Result<Vec<Option<U256>>, VenueError>;
 }
 
+/// The read quoting makes: `amountOut` per leg, at the quote's block.
+/// Per-entry `None` = that leg failed; an `Err` is the transport.
+#[async_trait]
+pub trait UniswapQuoteReads: Send + Sync {
+    async fn quote_legs(&self, legs: &[LegRead], block: BlockRef) -> Result<Vec<Option<U256>>, VenueError>;
+}
+
+/// Discovery's reads on the node.
 pub struct RpcReads<'a>(pub &'a Rpc);
+
+/// A quote's read through its job's executor.
+pub struct ExecReads<'a>(pub &'a dyn CallExecutor);
 
 #[async_trait]
 impl UniswapReads for RpcReads<'_> {
@@ -215,8 +224,11 @@ impl UniswapReads for RpcReads<'_> {
             })
             .collect())
     }
+}
 
-    async fn quote_legs(&self, legs: &[LegRead], at: At) -> Result<Vec<Option<U256>>, VenueError> {
+#[async_trait]
+impl UniswapQuoteReads for ExecReads<'_> {
+    async fn quote_legs(&self, legs: &[LegRead], block: BlockRef) -> Result<Vec<Option<U256>>, VenueError> {
         let calls: Vec<_> = legs
             .iter()
             .map(|l| {
@@ -229,7 +241,7 @@ impl UniswapReads for RpcReads<'_> {
                 (QUOTER, quoteExactInputSingleCall { params })
             })
             .collect();
-        Ok(call_many(self.0, &calls, at).await?.into_iter().map(|r| r.ok().map(|q| q.amountOut)).collect())
+        Ok(quote_many(self.0, &calls, block).await?.into_iter().map(|r| r.ok().map(|q| q.amountOut)).collect())
     }
 }
 
@@ -284,14 +296,14 @@ impl Uniswap {
         Ok(())
     }
 
-    /// Both sides of every market × size, all legs pinned to `at`. Buying
+    /// Both sides of every market × size, all legs at `block`. Buying
     /// the base spends the quote leg worth `size`; selling spends the base
     /// worth `size`. Price = quote per base, fee-inclusive.
     pub async fn quote_with(
         &self,
-        reads: &dyn UniswapReads,
+        reads: &dyn UniswapQuoteReads,
         pricer: &dyn Pricer,
-        at: At,
+        block: BlockRef,
         sizes_usd: &[f64],
     ) -> Result<Vec<QuoteRow>, VenueError> {
         let markets = self.markets.read().clone();
@@ -350,7 +362,7 @@ impl Uniswap {
             }
             return Ok(Vec::new());
         }
-        let res = reads.quote_legs(&reads_in, at).await?;
+        let res = reads.quote_legs(&reads_in, block).await?;
         {
             let mut cold = self.cold.lock();
             for (l, r) in legs.iter().zip(&res) {
@@ -458,7 +470,7 @@ impl Venue for Uniswap {
     }
 
     async fn quote(&self, cx: &QuoteCx<'_>, sizes_usd: &[f64]) -> Result<Vec<QuoteRow>, VenueError> {
-        self.quote_with(&RpcReads(cx.rpc), cx.pricer, At::Hash(cx.block.hash), sizes_usd).await
+        self.quote_with(&ExecReads(cx.exec), cx.pricer, cx.block, sizes_usd).await
     }
 
     fn markets(&self) -> Vec<String> {
@@ -524,12 +536,19 @@ mod tests {
                 .map(|id| if self.unavailable.load(Ordering::SeqCst) { None } else { (self.states)(&keys[id]) })
                 .collect())
         }
+    }
 
-        async fn quote_legs(&self, legs: &[LegRead], at: At) -> Result<Vec<Option<U256>>, VenueError> {
+    #[async_trait]
+    impl UniswapQuoteReads for Stub {
+        async fn quote_legs(&self, legs: &[LegRead], block: BlockRef) -> Result<Vec<Option<U256>>, VenueError> {
             self.legs.lock().extend_from_slice(legs);
-            self.pinned.lock().push(format!("{at:?}"));
+            self.pinned.lock().push(format!("{block:?}"));
             Ok(legs.iter().map(|l| (self.quotes)(l)).collect())
         }
+    }
+
+    fn block(n: u8) -> BlockRef {
+        BlockRef { number: u64::from(n), id: [n; 32], hash: [n; 32] }
     }
 
     /// Fixed USD per token and pair mids.
@@ -612,7 +631,7 @@ mod tests {
         venue.refresh(&reads, reg()).await.unwrap();
         assert_eq!(venue.markets(), markets);
         // No reference: nothing to quote and nothing read.
-        assert_eq!(venue.quote_with(&reads, &NoPrices, At::Hash([7; 32]), &[100.0]).await.unwrap(), vec![]);
+        assert_eq!(venue.quote_with(&reads, &NoPrices, block(7), &[100.0]).await.unwrap(), vec![]);
         assert!(reads.legs.lock().is_empty());
         reads.unavailable.store(false, Ordering::SeqCst);
         venue.refresh(&reads, reg()).await.unwrap();
@@ -695,7 +714,7 @@ mod tests {
             },
         );
         let venue = three_markets();
-        let at = At::Hash([9; 32]);
+        let at = block(9);
         let mut rows = venue.quote_with(&reads, &prices, at, &[100.0, 1000.0]).await.unwrap();
         rows.sort_by(|a, b| a.size_usd.total_cmp(&b.size_usd));
         assert_eq!(rows.len(), 2);
@@ -727,7 +746,7 @@ mod tests {
     async fn every_leg_failing_is_an_outage() {
         let prices = Prices(HashMap::from([("USDC", 1.0), ("MON", 0.02)]), HashMap::from([("MON/USDC", 0.02)]));
         let reads = Stub::new(|_| None, |_| None);
-        let err = three_markets().quote_with(&reads, &prices, At::Hash([0; 32]), &[100.0]).await.unwrap_err();
+        let err = three_markets().quote_with(&reads, &prices, block(0), &[100.0]).await.unwrap_err();
         assert_eq!(err, VenueError::Chain("Uniswap v4: all 2 quote legs failed".into()));
     }
 
@@ -737,7 +756,7 @@ mod tests {
         // MON/USDC's buy side fails; its sell side answers.
         let reads = Stub::new(|_| None, |l| (l.zero_for_one).then(|| U256::from(99_500_000u64)));
         let venue = three_markets();
-        let at = At::Hash([1; 32]);
+        let at = block(1);
         let sent = |r: &Stub| std::mem::take(&mut *r.legs.lock()).len();
         venue.quote_with(&reads, &prices, at, &[100.0]).await.unwrap();
         assert_eq!(sent(&reads), 2, "both MON/USDC legs (the others have no reference)");
@@ -755,8 +774,8 @@ mod tests {
         let prices = Prices(HashMap::from([("USDC", 1.0), ("MON", 0.02)]), HashMap::from([("MON/USDC", 0.02)]));
         let reads = Stub::new(|_| None, |_| None);
         let venue = three_markets();
-        assert!(venue.quote_with(&reads, &prices, At::Hash([0; 32]), &[100.0]).await.is_err());
-        let err = venue.quote_with(&reads, &prices, At::Hash([0; 32]), &[100.0]).await.unwrap_err();
+        assert!(venue.quote_with(&reads, &prices, block(0), &[100.0]).await.is_err());
+        let err = venue.quote_with(&reads, &prices, block(0), &[100.0]).await.unwrap_err();
         assert_eq!(err, VenueError::Chain("Uniswap v4: all 2 quote legs failed and are cooling".into()));
     }
 

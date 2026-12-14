@@ -23,7 +23,7 @@ use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, Ven
 use parking_lot::RwLock;
 
 use crate::{
-    chain::{call, call_many, At},
+    chain::{call, call_many, quote_many, At},
     logs,
     util::{addr_hex, fill_id, from_units, short_hex, to_addr, to_f64, to_units},
 };
@@ -291,7 +291,7 @@ impl Venue for Poe {
         if calls.is_empty() {
             return Ok(Vec::new());
         }
-        let res = call_many(cx.rpc, &calls, At::Hash(cx.block.hash)).await?;
+        let res = quote_many(cx.exec, &calls, cx.block).await?;
         if let Some(Err(first)) = res.first().filter(|_| res.iter().all(Result::is_err)) {
             return Err(VenueError::Chain(format!("POE: every getQuote failed (first: {first})")));
         }

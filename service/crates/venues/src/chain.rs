@@ -1,20 +1,21 @@
-//! Contract reads for discovery, ABI-encoded with alloy: one call, or many
-//! in one JSON-RPC batch (the node runs a batch in parallel).
+//! Contract reads, ABI-encoded with alloy. Discovery reads the node (`Rpc`):
+//! one call, or many in JSON-RPC batches (the node runs a batch in
+//! parallel). A quote reads through its job's executor (`QuoteCx.exec`),
+//! pinned to the job's block, and names a failed read the same way.
 
 use alloy_primitives::Address;
 use alloy_sol_types::SolCall;
-use mpamm_chain::Rpc;
-use mpamm_core::VenueError;
+use mpamm_chain::{Rpc, BATCH};
+use mpamm_core::{BlockRef, CallExecutor, CallSpec, VenueError};
 use serde_json::json;
 
-/// Which state a read sees.
+use crate::quote_health::leg_reason;
+
+/// Which state a discovery read sees.
 #[derive(Debug, Clone, Copy)]
 pub enum At {
     Latest,
     Number(u64),
-    /// Pinned to a block hash (EIP-1898): every read of a quote job sees the
-    /// same proposal, even before it is final.
-    Hash([u8; 32]),
 }
 
 impl At {
@@ -22,7 +23,6 @@ impl At {
         match self {
             At::Latest => json!("latest"),
             At::Number(n) => json!(mpamm_chain::quantity(n)),
-            At::Hash(h) => json!({ "blockHash": format!("0x{}", mpamm_ring::hex(&h)), "requireCanonical": false }),
         }
     }
 }
@@ -50,47 +50,13 @@ fn decode<C: SolCall>(v: &serde_json::Value) -> Result<C::Return, VenueError> {
     C::abi_decode_returns(&bytes).map_err(|e| VenueError::Chain(format!("{}: {e}", C::SIGNATURE)))
 }
 
-/// The node's answer for a block whose state it can't read (yet).
-const NOT_READABLE: &str = "Block requested not found";
-
-/// A block announced as Proposed has its state readable a few ms after the
-/// announcement (measured 3–5 ms, at most 9), so a read pinned to its hash
-/// retries that error with these pauses (≈ 40 ms in all) before failing.
-/// Any other block's "not found" is real and fails at once.
-const PROPOSED_RETRY_MS: [u64; 6] = [2, 3, 5, 8, 10, 12];
-
-fn not_readable(e: &str) -> bool {
-    e.contains(NOT_READABLE)
-}
-
 pub async fn call<C: SolCall>(rpc: &Rpc, to: Address, call: &C, at: At) -> Result<C::Return, VenueError> {
-    let params = json!([request(to, call), at.tag()]);
-    let mut pauses = retry_pauses(at);
-    let v = loop {
-        match rpc.call("eth_call", params.clone()).await {
-            Ok(v) => break v,
-            Err(e) => {
-                let e = e.to_string();
-                match pauses.next().filter(|_| not_readable(&e)) {
-                    Some(ms) => tokio::time::sleep(std::time::Duration::from_millis(ms)).await,
-                    None => return Err(VenueError::Chain(format!("{} on {to}: {e}", C::SIGNATURE))),
-                }
-            }
-        }
-    };
+    let v = rpc
+        .call("eth_call", json!([request(to, call), at.tag()]))
+        .await
+        .map_err(|e| VenueError::Chain(format!("{} on {to}: {e}", C::SIGNATURE)))?;
     decode::<C>(&v)
 }
-
-fn retry_pauses(at: At) -> impl Iterator<Item = u64> {
-    let n = if matches!(at, At::Hash(_)) { PROPOSED_RETRY_MS.len() } else { 0 };
-    PROPOSED_RETRY_MS.into_iter().take(n)
-}
-
-/// Calls per JSON-RPC request when many are sent: the node answers several
-/// smaller requests in parallel faster than one large one (on the node host,
-/// 200 cheap calls: 8.2 ms as one batch, 4.5 ms as 8 concurrent batches of
-/// 25, 8.9 ms as 20 of 10).
-pub const BATCH: usize = 25;
 
 /// Many calls of one kind, sent as concurrent batches of [`BATCH`]; each
 /// result separately, in order.
@@ -104,38 +70,47 @@ pub async fn call_many<C: SolCall>(
     }
     let params: Vec<(&str, serde_json::Value)> =
         calls.iter().map(|(to, c)| ("eth_call", json!([request(*to, c), at.tag()]))).collect();
-    let parts = futures_util::future::join_all(params.chunks(BATCH).map(|chunk| batch_once::<C>(rpc, chunk, at))).await;
+    let parts = futures_util::future::join_all(params.chunks(BATCH).map(|chunk| rpc.batch(chunk))).await;
     let mut out = Vec::with_capacity(calls.len());
     for part in parts {
-        out.extend(part?);
+        let part = part.map_err(|e| VenueError::Chain(format!("{} batch: {e}", C::SIGNATURE)))?;
+        out.extend(part.into_iter().map(|r| match r {
+            Ok(v) => decode::<C>(&v),
+            Err(e) => Err(VenueError::Chain(format!("{}: {e}", C::SIGNATURE))),
+        }));
     }
     Ok(out)
 }
 
-/// One batch, retried while a just-proposed block's state isn't readable.
-async fn batch_once<C: SolCall>(
-    rpc: &Rpc,
-    params: &[(&str, serde_json::Value)],
-    at: At,
+/// A call as an executor runs it, with the explicit gas every read carries;
+/// `from` is the caller (`None`: the zero address).
+pub fn spec<C: SolCall>(to: Address, call: &C, from: Option<Address>) -> CallSpec {
+    CallSpec { from: from.map(Address::into_array), to: to.into_array(), data: call.abi_encode(), gas_limit: CALL_GAS }
+}
+
+/// One call's decoded return, or why there is none (its outcome's
+/// `into_result`) after the call's signature, as [`call_many`] names a
+/// failed read: `quoteXToY(uint256): rpc error 3: execution reverted:
+/// paused (reverted: paused)`.
+pub fn returns<C: SolCall>(read: &Result<Vec<u8>, String>) -> Result<C::Return, VenueError> {
+    let fail = |e: String| VenueError::Chain(format!("{}: {e}", C::SIGNATURE));
+    match read {
+        Ok(data) => C::abi_decode_returns(data).map_err(|e| fail(e.to_string())),
+        Err(e) => Err(fail(e.clone())),
+    }
+}
+
+/// A quote job's calls of one kind through its executor, at its block; each
+/// result separately, in order. A batch that fails as a whole fails them all.
+pub async fn quote_many<C: SolCall>(
+    exec: &dyn CallExecutor,
+    calls: &[(Address, C)],
+    block: BlockRef,
 ) -> Result<Vec<Result<C::Return, VenueError>>, VenueError> {
-    let mut pauses = retry_pauses(at);
-    let out = loop {
-        let out = rpc.batch(params).await.map_err(|e| e.to_string());
-        // One block's state is readable for every call or for none.
-        let unreadable = match &out {
-            Ok(items) => items.iter().any(|r| r.as_ref().is_err_and(|e| not_readable(&e.to_string()))),
-            Err(e) => not_readable(e),
-        };
-        match pauses.next().filter(|_| unreadable) {
-            Some(ms) => tokio::time::sleep(std::time::Duration::from_millis(ms)).await,
-            None => break out.map_err(|e| VenueError::Chain(format!("{} batch: {e}", C::SIGNATURE)))?,
-        }
-    };
-    Ok(out
-        .into_iter()
-        .map(|r| match r {
-            Ok(v) => decode::<C>(&v),
-            Err(e) => Err(VenueError::Chain(format!("{}: {e}", C::SIGNATURE))),
-        })
-        .collect())
+    let specs: Vec<CallSpec> = calls.iter().map(|(to, c)| spec(*to, c, None)).collect();
+    let out = exec
+        .call_batch(&specs, block)
+        .await
+        .map_err(|e| VenueError::Chain(format!("{} batch: {}", C::SIGNATURE, leg_reason(&e))))?;
+    Ok(out.into_iter().map(|o| returns::<C>(&o.into_result())).collect())
 }

@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use mpamm_chain::{Rpc, RpcExecutor};
 use mpamm_core::{ChainCx, DecodeCx, FinalBlock, VenueError};
 use mpamm_pricing::Fees;
 use mpamm_ring::WatchSet;
@@ -64,7 +65,7 @@ fn engine(venues: Vec<Arc<dyn Venue>>) -> Arc<Engine> {
     let reg = Registry::get();
     Engine::new(
         venues,
-        Rpc::new("none", "http://127.0.0.1:9", Duration::from_secs(1)),
+        RpcExecutor::new(Rpc::new("none", "http://127.0.0.1:9", Duration::from_secs(1))),
         Prices::new(reg, Fees::default()),
         reg,
         Duration::from_millis(150),

@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 use async_trait::async_trait;
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
-use mpamm_chain::Rpc;
+use mpamm_chain::{Rpc, RpcExecutor};
 use mpamm_pipeline::{Committed, Stats};
 use mpamm_pricing::{Fees, Prices};
 use mpamm_quotes::{depth::Depth, Engine, Outcome, VenueQuote};
@@ -74,8 +74,8 @@ fn answer(venue: &str, block: u64, rows: Vec<QuoteRow>) -> Arc<VenueQuote> {
     })
 }
 
-fn none() -> Rpc {
-    Rpc::new("none", "http://127.0.0.1:9", Duration::from_secs(1))
+fn none() -> RpcExecutor {
+    RpcExecutor::new(Rpc::new("none", "http://127.0.0.1:9", Duration::from_secs(1)))
 }
 
 fn health(prices: &Arc<Prices>, engine: &Arc<Engine>, depth: &Arc<Depth>) -> crate::health::Health {

@@ -50,7 +50,7 @@ use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, Ven
 use parking_lot::RwLock;
 
 use crate::{
-    chain::{call_many, At},
+    chain::{call_many, quote_many, At},
     logs, quote_health,
     util::{b32_hex, fill_id, from_addr, short_hex, to_addr, to_f64},
 };
@@ -519,7 +519,7 @@ impl Venue for Hanji {
                 )
             })
             .collect();
-        let res = call_many(cx.rpc, &calls, At::Hash(cx.block.hash)).await?;
+        let res = quote_many(cx.exec, &calls, cx.block).await?;
         // Every book failing is venue-wide (paused, ABI drift), not a thin
         // market: name it instead of vanishing.
         quote_health::check_outage(&meta().name, &res)?;

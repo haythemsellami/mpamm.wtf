@@ -48,7 +48,7 @@ replays read the hosted archives (their URLs in the unit's env file since 2026-1
 | M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | — | Shadow run under `mpamm.service` since 11-30; 7-day count and parity loop stopped 12-02 (the beta replaces them) |
 | M9 | Quote engine | 3 | M3, M4 | — | Built, with depth curves |
 | M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | — | All 11 ported and identical; p90 over local `monad-rpc` hit 95–120 ms (450 ms/block across 4 cores) → solved by M17 |
-| M17 | Zero-RPC quoting (`CallExecutor` + `monad-evm2` `StateMirror`) | 3 | M10 | — | Planned (promoted 2026-12-14): ThogAMM + Uniswap v4 first behind shadow parity, then all 11 |
+| M17 | Zero-RPC quoting (`CallExecutor` + `monad-evm2` `StateMirror`) | 3 | M10 | — | In progress (promoted 2026-12-14): quotes read through `CallExecutor` (`RpcExecutor` today) and `monad-evm2` builds in the build image (12-14); next the live state-diff volume, the ring, `mpamm-evm`, then ThogAMM + Uniswap v4 behind shadow parity |
 | M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported, byte budget locked; REST parity converging (leaderboards) |
 | M12 | Frontend on the service | 4 | M11, M17 | — | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream (11-29), today's protocol kept (11-30); 200 ms latency target waits on M17 |
 | M13 | Data migration and replication | 4 | M8 | object storage bucket | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; a replay through the hosted archives identical (12-01); the bucket left |
@@ -515,12 +515,25 @@ the per-block quoting and depth critical path with zero changes to the 11 venues
 logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
 `alloy-rs/evm2`).
 
-- [ ] Verify `monad-evm2` builds inside `service/build/Dockerfile` (`alloy-primitives = "1.7"`,
-      Rust ≥ 1.96, `edition = "2024"` dep) and measure `STORAGE_ACCESS` / `ACCOUNT_ACCESS`
-      event volume on the live host with `mpamm-reader`
-- [ ] Introduce `CallExecutor` in `mpamm-core` (`call_batch(&[CallSpec], BlockRef)`) and
+- [x] Verify `monad-evm2` builds inside `service/build/Dockerfile` (`alloy-primitives = "1.7"`,
+      Rust ≥ 1.96, `edition = "2024"` dep). 2026-12-14: `monad-alloy-evm2` `cce1cc2b`
+      (2026-11-18; `evm2` `e25a95fb`, `rust-version` 1.96) builds in the same binary as the
+      event-ring SDK, debug and release, on the image's stable rustc 1.100.1 and clang 19, and
+      runs an `eth_call` through `MonadEvmFactory`, a revert and `Ring::open` there. The
+      workspace already resolves `alloy-primitives` / `alloy-sol-types` 1.7.3: no bump and no
+      Dockerfile or CI change. It adds 89 crates to the lock (`alloy-consensus` / `alloy-eips`
+      2.8, pure-Rust `ark-bn254`, no gmp) and moves none
+- [ ] Measure `STORAGE_ACCESS` / `ACCOUNT_ACCESS` event volume on the live host with
+      `mpamm-reader`
+- [x] Introduce `CallExecutor` in `mpamm-core` (`call_batch(&[CallSpec], BlockRef)`) and
       `RpcExecutor` in `mpamm-chain`; switch `QuoteCx.rpc` → `QuoteCx.exec`,
-      `venues/src/chain.rs`, `quotes::Engine`, and `quotes::Depth` with zero behavior change
+      `venues/src/chain.rs`, `quotes::Engine`, and `quotes::Depth` with zero behavior change.
+      Done 2026-12-14: all 11 venues' `quote()`, fallback mode and `quote-at` /
+      `verify-venue` / `depth-at` read through it (`storage_batch` carries Lunarbase's ERC-1967
+      slot, `CallSpec.from` its whitelisted route); `discover()`, `prepare()` and the
+      wrapper rates stay on `Rpc`. A revert reads as the node's error for it did, whoever ran
+      the call, so cooldowns and revert classifiers can't tell the executors apart. `quote-at`
+      on the public node matched the base build's rows at the same block for all 11
 - [ ] Extend `mpamm-ring`:
   - [ ] Add `StateFilter` (`AllSlots` for propAMM pools/oracles/vaults, `Slots(HashSet<B32>)`
         for shared mega-contracts like `USDC`, `WMON`, and Uniswap v4 `PoolManager`) plus

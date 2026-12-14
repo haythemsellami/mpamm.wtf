@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
+use mpamm_chain::{Rpc, RpcExecutor};
 use mpamm_core::{ChainCx, DecodeCx, FinalBlock, VenueError};
 use mpamm_pricing::Fees;
 use mpamm_ring::WatchSet;
@@ -139,7 +140,7 @@ fn depth(venues: Vec<Arc<Stub>>, deadline_ms: u64) -> Arc<Depth> {
 fn depth_every(venues: Vec<Arc<Stub>>, deadline_ms: u64, min_interval_ms: u64) -> Arc<Depth> {
     let d = Depth::new(
         venues.into_iter().map(|v| v as Arc<dyn Venue>).collect(),
-        Rpc::new("none", "http://127.0.0.1:9", Duration::from_secs(1)),
+        RpcExecutor::new(Rpc::new("none", "http://127.0.0.1:9", Duration::from_secs(1))),
         prices(),
         Registry::get(),
         Duration::from_millis(deadline_ms),

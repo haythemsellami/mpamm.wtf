@@ -50,7 +50,7 @@ use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, Ven
 use parking_lot::RwLock;
 
 use crate::{
-    chain::{call, call_many, At},
+    chain::{call, quote_many, At},
     logs, quote_health,
     util::{addr_hex, b32_hex, fill_id, from_addr, short_hex, to_addr, to_f64, to_units},
 };
@@ -418,7 +418,7 @@ impl Venue for Crystal {
                 ]
             })
             .collect();
-        let res = call_many(cx.rpc, &calls, At::Hash(cx.block.hash)).await?;
+        let res = quote_many(cx.exec, &calls, cx.block).await?;
         // Every leg failing is the venue's outage. Legs that answer and fill
         // nothing in band are the vault's state (an empty or far-priced
         // ladder), not a fault: no row, no error.

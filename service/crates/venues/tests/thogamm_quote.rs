@@ -103,9 +103,9 @@ async fn quote_at(
     sizes: &[f64],
     block: u64,
 ) -> Result<Vec<QuoteRow>, VenueError> {
-    let rpc = stub.rpc();
+    let exec = stub.exec();
     let cx = QuoteCx {
-        rpc: &rpc,
+        exec: &exec,
         registry: reg(),
         pricer,
         block: BlockRef { number: block, id: [0; 32], hash: hash_of(block) },
@@ -141,12 +141,7 @@ async fn pins_every_leg_to_the_block_hash_in_batches_without_a_head_read() {
     let seen = stub.seen();
     assert!(seen.iter().all(|s| s.method == "eth_call"), "no head read of its own");
     let requests: std::collections::HashSet<_> = seen.iter().map(|s| s.request).collect();
-    assert_eq!(
-        requests.len(),
-        seen.len().div_ceil(mpamm_venues::chain::BATCH),
-        "batches of {}",
-        mpamm_venues::chain::BATCH
-    );
+    assert_eq!(requests.len(), seen.len().div_ceil(mpamm_chain::BATCH), "batches of {}", mpamm_chain::BATCH);
     assert!(seen.iter().all(|s| s.params[1] == pinned_to(hash_of(123))));
     // Every read carries the explicit gas limit (under the node's 8.1M heavy-call bar).
     assert!(seen.iter().all(|s| s.params[0]["gas"] == json!("0x7a1200")));

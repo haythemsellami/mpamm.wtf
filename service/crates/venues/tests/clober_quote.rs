@@ -17,7 +17,6 @@ use mpamm_core::{BlockRef, Pricer, QuoteCx, Venue, VenueError};
 use mpamm_registry::Registry;
 use mpamm_types::QuoteRow;
 use mpamm_venues::{
-    chain::At,
     clober::{BookViewer::getExpectedOutputCall, Clober, Pos, RawKey, Verdict, BOOK_VIEWER, MIN_PRICE},
     util::from_units,
 };
@@ -144,13 +143,12 @@ fn block() -> BlockRef {
 }
 
 async fn frame(stub: &Stub, v: &Clober, pricer: &dyn Pricer, sizes: &[f64]) -> (Vec<QuoteRow>, Verdict) {
-    let rpc = stub.rpc();
-    v.quote_frame(&rpc, Registry::get(), pricer, At::Hash(HASH), sizes).await.unwrap()
+    v.quote_frame(&stub.exec(), Registry::get(), pricer, block(), sizes).await.unwrap()
 }
 
 async fn quote(stub: &Stub, v: &Clober, pricer: &dyn Pricer, sizes: &[f64]) -> Result<Vec<QuoteRow>, VenueError> {
-    let rpc = stub.rpc();
-    v.quote(&QuoteCx { rpc: &rpc, registry: Registry::get(), pricer, block: block() }, sizes).await
+    let exec = stub.exec();
+    v.quote(&QuoteCx { exec: &exec, registry: Registry::get(), pricer, block: block() }, sizes).await
 }
 
 fn dark(v: Verdict) -> (String, String) {

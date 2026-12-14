@@ -31,7 +31,10 @@ use alloy_primitives::{address, Address, U256};
 use alloy_sol_types::sol;
 use async_trait::async_trait;
 use mpamm_chain::Rpc;
-use mpamm_core::{ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, Pricer, QuoteCx, VenueError};
+use mpamm_core::{
+    BlockRef, CallExecutor, ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, Pricer, QuoteCx,
+    VenueError,
+};
 use mpamm_registry::Registry;
 use mpamm_ring::{Addr, TopicFilter, WatchSet};
 use mpamm_types::{Fill, QuoteRow};
@@ -39,7 +42,7 @@ use parking_lot::{Mutex, RwLock};
 
 use super::shared::{admit_pool, metric_fill, pool_liveness, Liveness, MetricPool, PoolTokens, Reject};
 use crate::{
-    chain::{call, call_many, At},
+    chain::{call, call_many, quote_many, At},
     generations::{Generation, Span},
     logs,
     quote_health::{check_outage, leg_reason, OutageLatch},
@@ -166,18 +169,25 @@ pub trait V1Reads: Send + Sync {
     /// `pool.getSellAndBuyPrices()`.
     async fn prices(&self, pools: &[Addr]) -> Result<Vec<Option<(u128, u128)>>, VenueError>;
     async fn offchain_oracles(&self, providers: &[Addr]) -> Result<Vec<Option<Addr>>, VenueError>;
-    /// The quoter's (amount in used, amount out) per leg, every leg pinned to
-    /// one block hash; a leg's own failure is its entry's `Err`.
+}
+
+/// The read quoting makes: the quoter's (amount in used, amount out) per
+/// leg, every leg at the quote's block; a leg's own failure is its entry's
+/// `Err`, an outer `Err` the transport.
+#[async_trait]
+pub trait V1QuoteReads: Send + Sync {
     async fn quote_live(
         &self,
         legs: &[QuoteCall],
-        block_hash: [u8; 32],
+        block: BlockRef,
     ) -> Result<Vec<Result<(U256, U256), VenueError>>, VenueError>;
 }
 
-/// The reads against a node: discovery at its latest block, quotes at the
-/// block they are pinned to.
+/// Discovery's reads against a node, at its latest block.
 pub struct RpcReads<'a>(pub &'a Rpc);
+
+/// A quote's read through its job's executor.
+pub struct ExecReads<'a>(pub &'a dyn CallExecutor);
 
 fn each<T, U>(r: Vec<Result<T, VenueError>>, f: impl Fn(T) -> U) -> Vec<Option<U>> {
     r.into_iter().map(|x| x.ok().map(&f)).collect()
@@ -225,11 +235,14 @@ impl V1Reads for RpcReads<'_> {
         let calls: Vec<_> = providers.iter().map(|p| (from_addr(p), offchainOracleCall {})).collect();
         Ok(each(call_many(self.0, &calls, At::Latest).await?, to_addr))
     }
+}
 
+#[async_trait]
+impl V1QuoteReads for ExecReads<'_> {
     async fn quote_live(
         &self,
         legs: &[QuoteCall],
-        block_hash: [u8; 32],
+        block: BlockRef,
     ) -> Result<Vec<Result<(U256, U256), VenueError>>, VenueError> {
         let calls: Vec<_> = legs
             .iter()
@@ -246,11 +259,7 @@ impl V1Reads for RpcReads<'_> {
                 (V1_QUOTER, c)
             })
             .collect();
-        Ok(call_many(self.0, &calls, At::Hash(block_hash))
-            .await?
-            .into_iter()
-            .map(|r| r.map(|q| (q.amountIn, q.amountOut)))
-            .collect())
+        Ok(quote_many(self.0, &calls, block).await?.into_iter().map(|r| r.map(|q| (q.amountIn, q.amountOut))).collect())
     }
 }
 
@@ -515,9 +524,9 @@ impl MetricV1 {
     /// the base worth `size`. Price = stable per base, all-in.
     pub async fn quote_with(
         &self,
-        reads: &dyn V1Reads,
+        reads: &dyn V1QuoteReads,
         pricer: &dyn Pricer,
-        block_hash: [u8; 32],
+        block: BlockRef,
         sizes_usd: &[f64],
     ) -> Result<Vec<QuoteRow>, VenueError> {
         let pools = self.inner.read().live.clone();
@@ -568,7 +577,7 @@ impl MetricV1 {
             self.no_reference_frame(&pools);
             return Ok(Vec::new());
         }
-        let res = reads.quote_live(&calls, block_hash).await?;
+        let res = reads.quote_live(&calls, block).await?;
         check_outage("Metric", &res)?;
 
         // A whole SIDE refusing (every size of one direction on one market) is
@@ -714,7 +723,7 @@ impl Generation for MetricV1 {
     }
 
     async fn quote(&self, cx: &QuoteCx<'_>, sizes_usd: &[f64]) -> Result<Vec<QuoteRow>, VenueError> {
-        self.quote_with(&RpcReads(cx.rpc), cx.pricer, cx.block.hash, sizes_usd).await
+        self.quote_with(&ExecReads(cx.exec), cx.pricer, cx.block, sizes_usd).await
     }
 
     /// The factory is ALWAYS watched, even with no admitted pool: it is how a

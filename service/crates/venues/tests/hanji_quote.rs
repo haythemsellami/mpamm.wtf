@@ -170,9 +170,9 @@ impl Pricer for Mids {
 }
 
 async fn quote_with(stub: &Stub, pricer: &dyn Pricer, block: u64) -> Result<Vec<QuoteRow>, VenueError> {
-    let rpc = stub.rpc();
+    let exec = stub.exec();
     let cx = QuoteCx {
-        rpc: &rpc,
+        exec: &exec,
         registry: Registry::get(),
         pricer,
         block: BlockRef { number: block, id: [0; 32], hash: hash_of(block) },

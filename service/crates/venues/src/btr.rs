@@ -65,7 +65,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::json;
 
 use crate::{
-    chain::{call_many, At},
+    chain::{call_many, quote_many, At},
     logs, quote_health,
     util::{
         addr_hex, b32_hex, fill_id, from_addr, from_units, short_hex, to_addr, to_f64, to_units, token_keys_for_pair,
@@ -736,7 +736,7 @@ impl Venue for Btr {
         if calls.is_empty() {
             return Ok(Vec::new());
         }
-        let res = call_many(cx.rpc, &calls, At::Hash(cx.block.hash)).await?;
+        let res = quote_many(cx.exec, &calls, cx.block).await?;
         // Every leg failing is venue-wide (halted, feed gate, ABI drift), not
         // a thin market: name it instead of vanishing.
         quote_health::check_outage(&meta().name, &res)?;

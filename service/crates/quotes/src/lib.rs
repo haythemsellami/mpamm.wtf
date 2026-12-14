@@ -16,8 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mpamm_chain::Rpc;
-use mpamm_core::{BlockRef, QuoteCx, Venue};
+use mpamm_core::{BlockRef, CallExecutor, QuoteCx, Venue};
 use mpamm_pricing::Prices;
 use mpamm_registry::Registry;
 use mpamm_types::QuoteRow;
@@ -135,9 +134,9 @@ impl Board {
 
 pub struct Engine {
     pub venues: Vec<Arc<dyn Venue>>,
-    /// The node quote reads go to: the local one, or the hosted one in
-    /// fallback mode (`use_rpc`).
-    rpc: arc_swap::ArcSwap<Rpc>,
+    /// What runs quote reads: the local node, or the hosted one in fallback
+    /// mode (`use_exec`).
+    exec: arc_swap::ArcSwap<Box<dyn CallExecutor>>,
     pub prices: Arc<Prices>,
     pub registry: &'static Registry,
     pub sizes: Vec<f64>,
@@ -154,7 +153,7 @@ const TIMING_WINDOW: Duration = Duration::from_secs(60);
 impl Engine {
     pub fn new(
         venues: Vec<Arc<dyn Venue>>,
-        rpc: Rpc,
+        exec: impl CallExecutor + 'static,
         prices: Arc<Prices>,
         registry: &'static Registry,
         deadline: Duration,
@@ -162,7 +161,7 @@ impl Engine {
         let (published, _) = broadcast::channel(4096);
         Arc::new(Self {
             venues,
-            rpc: arc_swap::ArcSwap::from_pointee(rpc),
+            exec: arc_swap::ArcSwap::from_pointee(Box::new(exec)),
             prices,
             registry,
             sizes: registry.sizes_usd.clone(),
@@ -175,15 +174,15 @@ impl Engine {
         })
     }
 
-    /// Sends quote reads to another node from the next job on (fallback mode
-    /// and back); jobs in flight finish on the node they started on.
-    pub fn use_rpc(&self, rpc: Rpc) {
-        self.rpc.store(Arc::new(rpc));
+    /// Runs quote reads on another executor from the next job on (fallback
+    /// mode and back); jobs in flight finish on the one they started on.
+    pub fn use_exec(&self, exec: impl CallExecutor + 'static) {
+        self.exec.store(Arc::new(Box::new(exec)));
     }
 
-    /// The label of the node quote reads go to.
+    /// The label of what quote reads go to.
     pub fn rpc_label(&self) -> String {
-        self.rpc.load().label().to_string()
+        self.exec.load().label().to_string()
     }
 
     fn record(&self, venue: &str, ms: f64, outcome: Outcome) {
@@ -256,8 +255,8 @@ impl Engine {
             let (me, v, frame, cex_rows) = (self.clone(), v.clone(), frame.clone(), cex_rows.clone());
             tokio::spawn(async move {
                 let t0 = Instant::now();
-                let rpc = me.rpc.load_full();
-                let cx = QuoteCx { rpc: &rpc, registry: me.registry, pricer: &*frame, block };
+                let exec = me.exec.load_full();
+                let cx = QuoteCx { exec: &**exec, registry: me.registry, pricer: &*frame, block };
                 let r = tokio::time::timeout(me.deadline, v.quote(&cx, &me.sizes)).await;
                 // A dropped (timed-out) job is cancelled: the slot frees now.
                 me.in_flight.lock().remove(&id);

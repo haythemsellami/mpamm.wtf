@@ -233,10 +233,12 @@ The quote engine quotes every venue at every block, pinned to that block, execut
 
 ### Reads (`CallExecutor`)
 
-- Venue modules issue contract reads through `QuoteCx.exec: &dyn CallExecutor` (`call` / `call_many`), pinned to `block.hash`. None of the 11 venues know whether a call ran in-process or over RPC:
+- Venue modules issue contract reads through `QuoteCx.exec: &dyn CallExecutor` (`chain::quote_many`, or `chain::spec` / `chain::returns` around one mixed `call_batch`), at the job's block. None of the 11 venues know whether a call ran in-process or over RPC. The trait is `mpamm-core`'s; `CallSpec`, `CallOutcome` and `RpcExecutor` live in `mpamm-chain`, which the core depends on, and the core re-exports `CallSpec` and `CallOutcome`:
 
 ```rust
 pub struct CallSpec {
+    /// None: `eth_call`'s zero address (Metric v1's oracles); Lunarbase's quoters run from its whitelisted route.
+    pub from: Option<[u8; 20]>,
     pub to: [u8; 20],
     pub data: Vec<u8>,
     pub gas_limit: u64, // CALL_GAS = 8_000_000
@@ -253,10 +255,18 @@ pub enum CallOutcome {
 #[async_trait]
 pub trait CallExecutor: Send + Sync {
     async fn call_batch(&self, calls: &[CallSpec], block: BlockRef) -> Result<Vec<CallOutcome>, VenueError>;
+    /// Raw storage words (Lunarbase's ERC-1967 implementation slot), each with its own failure.
+    async fn storage_batch(
+        &self,
+        reads: &[([u8; 20], [u8; 32])],
+        block: BlockRef,
+    ) -> Result<Vec<Result<[u8; 32], String>>, VenueError>;
+    /// Who runs the reads, for logs (`local`, `hot`).
+    fn label(&self) -> &str;
 }
 ```
 
-- Preserving raw revert bytes in `CallOutcome::Revert` keeps venue cooldowns and revert classifiers (Uniswap `cold`, ThogAMM `"maker: balance"`, Metric `PoolPaused`) identical across `EvmExecutor` and `RpcExecutor`.
+- Preserving raw revert bytes in `CallOutcome::Revert` keeps venue cooldowns and revert classifiers (Uniswap `cold`, ThogAMM `"maker: balance"`, Metric `PoolPaused`) identical across `EvmExecutor` and `RpcExecutor`: `CallOutcome::into_result` renders a revert as monad-rpc's error for it (an `Error(string)` one reads `rpc error 3: execution reverted: <reason> (reverted: <reason>)`, the reason decoded as monad-ethcall decodes it), and `RpcExecutor` reports a revert as `Revert` only when its data renders back to the node's exact words, keeping them otherwise.
 - Every quote call carries an explicit gas limit of at most 8,100,000 (`CALL_GAS = 8_000_000`). Heavy reads stay split (Hanji one book per call, 0.22–0.90M gas; Uniswap v4 one leg per call, 38k–2.8M gas, with legs that walk past 8M reverting and sitting out). Because `monad-evm2` enforces Monad's exact gas schedule (`MonadTen`: 8,100 gas per 128-slot page, 10,100 cold account, 8 MiB linear memory, repriced precompiles, staking and reserve-balance precompiles), heavy walkers hit the 8M cap at the same tick as `monad-rpc`.
 - On the live ring path, `EvmExecutor` runs batches across a dedicated `rayon` thread pool via `MonadEvmFactory` (reserve-balance rejection off for read-only simulation; hardfork resolved with `MonadHardfork::from_chain_and_timestamp(143, block.timestamp)`; `MonadBlockEnv` populated from `BlockStart`; `Recovered::new_unchecked(MonadTxEnvelope::Legacy(...), Address::ZERO)` so `caller == origin == Address::ZERO` for Metric v1's oracles; base-fee, balance, nonce and EIP-3607 checks disabled; `evm.transact(&tx)?.discard()` so each leg rolls back without mutating or cloning `BlockView`).
 - `monad-evm2` (`category-labs/monad-alloy-evm2` on `alloy-rs/evm2`) is pinned by commit/tag in `service/Cargo.toml` alongside `monad-exec-events` (with `alloy-primitives` / `alloy-sol-types` aligned to `1.7` and `@stable` Rust ≥ 1.96). Its default feature set (`std`, `c-kzg`, `secp256k1`, `portable`, `blst`) builds inside `service/build/Dockerfile` with no extra system libraries.

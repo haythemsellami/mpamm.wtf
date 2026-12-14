@@ -432,7 +432,7 @@ mod tests {
     async fn quote(v: &Generations) -> Result<Vec<String>, VenueError> {
         let rpc = mpamm_chain::Rpc::new("test", "", std::time::Duration::from_millis(10));
         let cx = QuoteCx {
-            rpc: &rpc,
+            exec: &mpamm_chain::RpcExecutor::new(rpc),
             registry: Registry::get(),
             pricer: &NoPrices,
             block: mpamm_core::BlockRef { number: 1, id: [0; 32], hash: [0; 32] },

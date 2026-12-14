@@ -31,7 +31,7 @@ use std::{
 };
 
 use clap::{Parser, Subcommand};
-use mpamm_chain::{parse_b32, parse_quantity, quantity, Rpc};
+use mpamm_chain::{parse_b32, parse_quantity, quantity, Rpc, RpcExecutor};
 use mpamm_core::{ChainCx, DecodeCx, FinalLog, Pricer, VenueError, VenueState};
 use mpamm_pricing::{Fees, Prices};
 use mpamm_registry::{parse_address, Registry};
@@ -611,7 +611,7 @@ async fn quote_at(venue_id: &str, block: u64, prices: &std::path::Path, rpc_url:
     venue.discover(&ChainCx { rpc: &rpc, registry }).await.map_err(|e| e.to_string())?;
     let header = rpc.block_header(block).await.map_err(|e| e.to_string())?.ok_or(format!("no block {block}"))?;
     let cx = mpamm_core::QuoteCx {
-        rpc: &rpc,
+        exec: &RpcExecutor::new(rpc.clone()),
         registry,
         pricer: &pricer,
         block: mpamm_core::BlockRef { number: block, id: [0; 32], hash: header.hash },

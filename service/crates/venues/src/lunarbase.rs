@@ -33,11 +33,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use alloy_primitives::{address, Address, U256};
+use alloy_primitives::{address, b256, Address, U256};
 use alloy_sol_types::{sol, SolCall};
 use async_trait::async_trait;
-use mpamm_chain::{parse_b32, quantity, Rpc, RpcError};
-use mpamm_core::{ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, Pricer, QuoteCx, Venue, VenueError};
+use mpamm_chain::{call_object, call_outcome, parse_b32, quantity, Rpc};
+use mpamm_core::{
+    BlockRef, CallExecutor, CallOutcome, CallSpec, ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources,
+    Pricer, QuoteCx, Venue, VenueError,
+};
 use mpamm_registry::Registry;
 use mpamm_ring::{Addr, TopicFilter, WatchSet, B32};
 use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, VenueMeta, VenueRole};
@@ -45,9 +48,9 @@ use parking_lot::RwLock;
 use serde_json::{json, Value};
 
 use crate::{
-    chain::{At, CALL_GAS},
+    chain::{returns, spec},
     logs, quote_health,
-    util::{b32_hex, fill_id, from_units, short_hex, to_addr, to_f64, to_units},
+    util::{b32_hex, fill_id, from_addr, from_units, short_hex, to_addr, to_f64, to_units},
 };
 
 /// Per-side sanity band (bps from the pair mid): a curve can price an exact
@@ -59,7 +62,7 @@ pub const ID: &str = "lunarbase";
 /// As written in today's adapter: the pool label keeps this spelling.
 pub const MON_POOL_STR: &str = "0x0000a8fd148694aE3E17c079Ce4BBF8187758888";
 pub const MON_POOL: Address = address!("0000a8fd148694aE3E17c079Ce4BBF8187758888");
-const ERC1967_IMPLEMENTATION_SLOT: &str = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
+const ERC1967_IMPLEMENTATION_SLOT: B32 = b256!("360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc").0;
 const ZERO: Addr = [0; 20];
 /// A note raised again this soon after it was last logged is counted, not
 /// logged: a pool whose reads fail every few blocks would otherwise log a
@@ -519,72 +522,51 @@ pub struct Lunarbase {
     inner: RwLock<Inner>,
 }
 
-/// Where a read is pinned, as the JSON-RPC block parameter (chain::At's).
-fn block_tag(at: At) -> Value {
-    match at {
-        At::Latest => json!("latest"),
-        At::Number(n) => json!(quantity(n)),
-        At::Hash(h) => json!({ "blockHash": format!("0x{}", mpamm_ring::hex(&h)), "requireCanonical": false }),
-    }
+/// One read's answer: its return data, or why there is none.
+type Read = Result<Vec<u8>, String>;
+
+fn decode_ret<C: SolCall>(r: Option<&Read>) -> Option<C::Return> {
+    C::abi_decode_returns(r?.as_ref().ok()?).ok()
 }
 
-/// One eth_call carrying the explicit gas every read carries (CALL_GAS: the
-/// node's pool for light calls).
-fn eth_call<C: SolCall>(to: &Addr, call: &C, from: Option<&Addr>, at: &Value) -> (&'static str, Value) {
-    let mut req = json!({
-        "to": addr_str(to),
-        "data": format!("0x{}", mpamm_ring::hex(&call.abi_encode())),
-        "gas": quantity(CALL_GAS),
-    });
-    if let Some(from) = from {
-        req["from"] = json!(addr_str(from));
-    }
-    ("eth_call", json!([req, at]))
-}
-
-fn decode_ret<C: SolCall>(r: Option<&Result<Value, RpcError>>) -> Option<C::Return> {
-    let bytes = mpamm_core::block::hex_bytes(r?.as_ref().ok()?.as_str()?)?;
-    C::abi_decode_returns(&bytes).ok()
-}
-
-/// Where one pool's gate reads sit in a batch.
+/// Where one pool's gate calls sit in a batch.
 struct GateIdx {
     start: usize,
+    end: usize,
     x_dec: Option<usize>,
     y_dec: Option<usize>,
-    slot: usize,
 }
 
-/// Today's readPoolsAtBlock reads of one pool (its views, the tokens'
-/// decimals, the ERC-1967 implementation slot), appended to a batch.
-fn gate_calls(c: &PoolConfig, at: &Value, calls: &mut Vec<(&'static str, Value)>) -> GateIdx {
-    let p = &c.pool;
+/// Today's readPoolsAtBlock calls of one pool (its views, the tokens'
+/// decimals), appended to a batch; its ERC-1967 implementation slot is read
+/// beside them.
+fn gate_calls(c: &PoolConfig, calls: &mut Vec<CallSpec>) -> GateIdx {
+    let p = from_addr(&c.pool);
     let start = calls.len();
     calls.extend([
-        eth_call(p, &XCall {}, None, at),
-        eth_call(p, &YCall {}, None, at),
-        eth_call(p, &stateCall {}, None, at),
-        eth_call(p, &getXReserveCall {}, None, at),
-        eth_call(p, &getYReserveCall {}, None, at),
-        eth_call(p, &concentrationKCall {}, None, at),
-        eth_call(p, &blockDelayCall {}, None, at),
-        eth_call(p, &pausedCall {}, None, at),
-        eth_call(p, &blacklistFeeMultiplierCall {}, None, at),
-        eth_call(p, &isWhitelistedCall { account: Address::from(c.whitelist_caller) }, None, at),
+        spec(p, &XCall {}, None),
+        spec(p, &YCall {}, None),
+        spec(p, &stateCall {}, None),
+        spec(p, &getXReserveCall {}, None),
+        spec(p, &getYReserveCall {}, None),
+        spec(p, &concentrationKCall {}, None),
+        spec(p, &blockDelayCall {}, None),
+        spec(p, &pausedCall {}, None),
+        spec(p, &blacklistFeeMultiplierCall {}, None),
+        spec(p, &isWhitelistedCall { account: Address::from(c.whitelist_caller) }, None),
     ]);
     let mut decimals = |token: &Addr| {
         (*token != ZERO).then(|| {
-            calls.push(eth_call(token, &decimalsCall {}, None, at));
+            calls.push(spec(from_addr(token), &decimalsCall {}, None));
             calls.len() - 1
         })
     };
     let (x_dec, y_dec) = (decimals(&c.expected_x), decimals(&c.expected_y));
-    calls.push(("eth_getStorageAt", json!([addr_str(p), ERC1967_IMPLEMENTATION_SLOT, at])));
-    GateIdx { start, x_dec, y_dec, slot: calls.len() - 1 }
+    GateIdx { start, end: calls.len(), x_dec, y_dec }
 }
 
-/// What the gate reads returned; a failed call is an unreadable value.
-fn gate_reads(r: &[Result<Value, RpcError>], ix: &GateIdx) -> PoolReads {
+/// What the gate reads returned; a failed read is an unreadable value.
+fn gate_reads(r: &[Read], ix: &GateIdx, implementation_slot: Option<B32>) -> PoolReads {
     let at = |i: usize| r.get(ix.start + i);
     let u256_of = |v: alloy_primitives::Uint<112, 2>| U256::from(v);
     PoolReads {
@@ -607,45 +589,29 @@ fn gate_reads(r: &[Result<Value, RpcError>], ix: &GateIdx) -> PoolReads {
         whitelist_probe: decode_ret::<isWhitelistedCall>(at(9)),
         x_decimals: ix.x_dec.and_then(|i| decode_ret::<decimalsCall>(r.get(i))),
         y_decimals: ix.y_dec.and_then(|i| decode_ret::<decimalsCall>(r.get(i))),
-        implementation_slot: r.get(ix.slot).and_then(|v| v.as_ref().ok()).and_then(parse_b32),
+        implementation_slot,
     }
 }
 
-/// The first failed gate read's error: what "unreadable" stands for.
-fn gate_error(r: &[Result<Value, RpcError>], ix: &GateIdx) -> Option<String> {
-    r.get(ix.start..=ix.slot)?.iter().find_map(|x| x.as_ref().err()).map(ToString::to_string)
+/// The first failed gate call's error, in the order they were asked: what
+/// "unreadable" stands for (the slot's, read beside them, comes after).
+fn gate_error(r: &[Read], ix: &GateIdx) -> Option<String> {
+    r.get(ix.start..ix.end)?.iter().find_map(|x| x.as_ref().err()).cloned()
 }
 
-/// The pinned-block reads of one pool in one batch (today's multicall): a
-/// failed batch fails discovery; a failed call is an unreadable value.
+/// The reads of one pool at a block number, in one batch with its slot
+/// (today's multicall): a failed batch fails discovery; a failed read is an
+/// unreadable value.
 async fn read_pool(rpc: &Rpc, c: &PoolConfig, block: u64) -> Result<PoolReads, VenueError> {
     let mut calls = Vec::new();
-    let ix = gate_calls(c, &block_tag(At::Number(block)), &mut calls);
-    let r = rpc.batch(&calls).await.map_err(|e| VenueError::Chain(format!("Lunarbase pool reads: {e}")))?;
-    Ok(gate_reads(&r, &ix))
-}
-
-/// The node's answer for a block whose state it cannot read yet.
-const NOT_READABLE: &str = "Block requested not found";
-
-/// One batch pinned to `at`. A just-proposed block's state is readable a few
-/// ms after its announcement, so a hash-pinned batch retries that error with
-/// chain::call_many's pauses (≈ 40 ms in all) before failing.
-async fn batch_at(rpc: &Rpc, calls: &[(&str, Value)], at: At) -> Result<Vec<Result<Value, RpcError>>, VenueError> {
-    const PAUSES_MS: [u64; 6] = [2, 3, 5, 8, 10, 12];
-    let not_readable = |e: &RpcError| e.to_string().contains(NOT_READABLE);
-    let mut pauses = PAUSES_MS.into_iter().take(if matches!(at, At::Hash(_)) { PAUSES_MS.len() } else { 0 });
-    loop {
-        let out = rpc.batch(calls).await;
-        let unreadable = match &out {
-            Ok(items) => items.iter().any(|r| r.as_ref().is_err_and(not_readable)),
-            Err(e) => not_readable(e),
-        };
-        match pauses.next().filter(|_| unreadable) {
-            Some(ms) => tokio::time::sleep(std::time::Duration::from_millis(ms)).await,
-            None => return out.map_err(|e| VenueError::Chain(format!("Lunarbase quote reads: {e}"))),
-        }
-    }
+    let ix = gate_calls(c, &mut calls);
+    let at = json!(quantity(block));
+    let mut batch: Vec<(&str, Value)> = calls.iter().map(|s| ("eth_call", json!([call_object(s), at]))).collect();
+    batch.push(("eth_getStorageAt", json!([addr_str(&c.pool), b32_hex(&ERC1967_IMPLEMENTATION_SLOT), at])));
+    let mut r = rpc.batch(&batch).await.map_err(|e| VenueError::Chain(format!("Lunarbase pool reads: {e}")))?;
+    let slot = r.pop().and_then(Result::ok).as_ref().and_then(parse_b32);
+    let reads: Vec<Read> = r.into_iter().map(|a| call_outcome(a).into_result()).collect();
+    Ok(gate_reads(&reads, &ix, slot))
 }
 
 /// Which pool quoter a side uses (today's lunarbaseQuoteDirection): `true`
@@ -702,29 +668,22 @@ fn hidden(v: &Validation, block: u64) -> Option<String> {
 }
 
 /// One quoter leg, from the whitelisted route.
-fn leg_call(c: &PoolConfig, sell: bool, amount_in: U256, at: &Value) -> (&'static str, Value) {
+fn leg_call(c: &PoolConfig, sell: bool, amount_in: U256) -> CallSpec {
+    let (pool, from) = (from_addr(&c.pool), Some(from_addr(&c.whitelist_caller)));
     if quote_x_to_y(c, sell) {
-        eth_call(&c.pool, &quoteXToYCall { amountIn: amount_in }, Some(&c.whitelist_caller), at)
+        spec(pool, &quoteXToYCall { amountIn: amount_in }, from)
     } else {
-        eth_call(&c.pool, &quoteYToXCall { amountIn: amount_in }, Some(&c.whitelist_caller), at)
+        spec(pool, &quoteYToXCall { amountIn: amount_in }, from)
     }
 }
 
-/// A leg's (amountOut, fee), or why it failed: its call, then the node's
-/// error (as chain::call_many names a failed read).
-fn leg_answer(c: &PoolConfig, sell: bool, r: &Result<Value, RpcError>) -> Result<(U256, U256), VenueError> {
-    fn decode<C: SolCall>(r: &Result<Value, RpcError>) -> Result<C::Return, VenueError> {
-        let v = r.as_ref().map_err(|e| VenueError::Chain(format!("{}: {e}", C::SIGNATURE)))?;
-        let bytes = v
-            .as_str()
-            .and_then(mpamm_core::block::hex_bytes)
-            .ok_or_else(|| VenueError::Chain(format!("{}: eth_call result", C::SIGNATURE)))?;
-        C::abi_decode_returns(&bytes).map_err(|e| VenueError::Chain(format!("{}: {e}", C::SIGNATURE)))
-    }
+/// A leg's (amountOut, fee), or why it failed: its call, then the error
+/// (as chain::quote_many names a failed read).
+fn leg_answer(c: &PoolConfig, sell: bool, r: &Read) -> Result<(U256, U256), VenueError> {
     if quote_x_to_y(c, sell) {
-        decode::<quoteXToYCall>(r).map(|q| (q.amountOut, q.fee))
+        returns::<quoteXToYCall>(r).map(|q| (q.amountOut, q.fee))
     } else {
-        decode::<quoteYToXCall>(r).map(|q| (q.amountOut, q.fee))
+        returns::<quoteYToXCall>(r).map(|q| (q.amountOut, q.fee))
     }
 }
 
@@ -733,22 +692,22 @@ fn now_ms() -> f64 {
 }
 
 impl Lunarbase {
-    /// One quote frame at `block`, every read pinned by `at` (today's
-    /// quote()): each admitted pool's validation reads and its legs in ONE
-    /// batch. A sell spends the base worth `size`, a buy `size` of the
-    /// stable. The reads gate the legs: a pool that is invalid, paused, off
-    /// the whitelist route or stale is hidden (said once, the heal
-    /// announced) and its legs discarded. A side priced beyond ±2000 bps of
-    /// the pair mid is dropped, leaving a one-sided row; the quoters are
-    /// exact-input, so a row always fills in full. Every pool unreadable, or
-    /// every leg of the live pools failing, is the venue's error.
+    /// One quote frame at `block` (today's quote()): each admitted pool's
+    /// validation reads and its legs in one `call_batch`, the pools'
+    /// implementation slots in a `storage_batch` sent beside it. A sell
+    /// spends the base worth `size`, a buy `size` of the stable. The reads
+    /// gate the legs: a pool that is invalid, paused, off the whitelist
+    /// route or stale is hidden (said once, the heal announced) and its legs
+    /// discarded. A side priced beyond ±2000 bps of the pair mid is dropped,
+    /// leaving a one-sided row; the quoters are exact-input, so a row always
+    /// fills in full. Every pool unreadable, or every leg of the live pools
+    /// failing, is the venue's error.
     pub async fn quote_at(
         &self,
-        rpc: &Rpc,
+        exec: &dyn CallExecutor,
         registry: &Registry,
         pricer: &dyn Pricer,
-        at: At,
-        block: u64,
+        block: BlockRef,
         sizes_usd: &[f64],
     ) -> Result<Vec<QuoteRow>, VenueError> {
         let mut pools: Vec<PoolConfig> = {
@@ -770,17 +729,16 @@ impl Lunarbase {
             sell: Option<(usize, U256)>,
             buy: Option<(usize, U256)>,
         }
-        let tag = block_tag(at);
         let mut calls = Vec::new();
         let mut plans: Vec<(GateIdx, Vec<Size>)> = Vec::new();
         for c in &pools {
-            let gate = gate_calls(c, &tag, &mut calls);
+            let gate = gate_calls(c, &mut calls);
             let mut sizes = Vec::new();
             for &usd in sizes_usd {
                 let mut leg = |sell: bool, amount: U256| {
                     // A side that cannot be sized is not asked.
                     (!amount.is_zero()).then(|| {
-                        calls.push(leg_call(c, sell, amount, &tag));
+                        calls.push(leg_call(c, sell, amount));
                         (calls.len() - 1, amount)
                     })
                 };
@@ -790,26 +748,34 @@ impl Lunarbase {
             }
             plans.push((gate, sizes));
         }
-        let r = batch_at(rpc, &calls, at).await?;
+        let implementations: Vec<(Addr, B32)> = pools.iter().map(|c| (c.pool, ERC1967_IMPLEMENTATION_SLOT)).collect();
+        let (r, slots) =
+            futures_util::future::join(exec.call_batch(&calls, block), exec.storage_batch(&implementations, block))
+                .await;
+        let failed =
+            |e: VenueError| VenueError::Chain(format!("Lunarbase quote reads: {}", quote_health::leg_reason(&e)));
+        let r: Vec<Read> = r.map_err(failed)?.into_iter().map(CallOutcome::into_result).collect();
+        let slots = slots.map_err(failed)?;
 
         let ts = now_ms();
         let mut rows = Vec::new();
         let mut unreadable: Vec<Result<(), VenueError>> = Vec::new();
         let mut live_legs: Vec<Result<(), VenueError>> = Vec::new();
         let mut inner = self.inner.write();
-        for (c, (gate, sizes)) in pools.iter().zip(&plans) {
-            let v = validate(registry, c, &gate_reads(&r, gate), block);
+        for ((c, (gate, sizes)), slot) in pools.iter().zip(&plans).zip(&slots) {
+            let v = validate(registry, c, &gate_reads(&r, gate, slot.as_ref().ok().copied()), block.number);
             if let Validation::Unreadable(reason) = &v {
                 inner.note_once(
                     format!("unread:{}", c.pool_str),
                     &format!("Lunarbase {} state unreadable: {reason}", c.market),
                 );
-                let why = gate_error(&r, gate).unwrap_or_else(|| reason.clone());
+                let why =
+                    gate_error(&r, gate).or_else(|| slot.as_ref().err().cloned()).unwrap_or_else(|| reason.clone());
                 unreadable.push(Err(VenueError::Chain(format!("{} state unreadable: {why}", c.market))));
                 continue;
             }
             inner.recovered(&format!("unread:{}", c.pool_str), &format!("Lunarbase {} state readable again", c.market));
-            if let Some(why) = hidden(&v, block) {
+            if let Some(why) = hidden(&v, block.number) {
                 inner.note_once(
                     format!("inactive:{}", c.pool_str),
                     &format!("Lunarbase {} quote hidden: {why}", c.market),
@@ -991,7 +957,7 @@ impl Venue for Lunarbase {
     }
 
     async fn quote(&self, cx: &QuoteCx<'_>, sizes_usd: &[f64]) -> Result<Vec<QuoteRow>, VenueError> {
-        self.quote_at(cx.rpc, cx.registry, cx.pricer, At::Hash(cx.block.hash), cx.block.number, sizes_usd).await
+        self.quote_at(cx.exec, cx.registry, cx.pricer, cx.block, sizes_usd).await
     }
 
     fn markets(&self) -> Vec<String> {

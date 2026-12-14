@@ -45,8 +45,8 @@ use alloy_sol_types::{sol, SolEvent};
 use async_trait::async_trait;
 use mpamm_chain::{parse_b32, parse_quantity, quantity, Rpc};
 use mpamm_core::{
-    ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, HistoryRevision, Pricer, QuoteCx, RevisionSource,
-    Venue, VenueError,
+    BlockRef, CallExecutor, ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, HistoryRevision, Pricer,
+    QuoteCx, RevisionSource, Venue, VenueError,
 };
 use mpamm_registry::{parse_address, Pair, Registry};
 use mpamm_ring::{hex, Addr, TopicFilter, WatchSet, B32};
@@ -55,7 +55,7 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::json;
 
 use crate::{
-    chain::{call_many, At},
+    chain::{call_many, quote_many, At},
     logs,
     quote_health::{self, OutageLatch},
     util::{addr_hex, b32_hex, from_units, short_hex, to_addr, to_units},
@@ -1182,13 +1182,13 @@ impl Clober {
     /// a dark vault is said once per reason and its heal announced.
     pub async fn quote_with(
         &self,
-        rpc: &Rpc,
+        exec: &dyn CallExecutor,
         registry: &Registry,
         pricer: &dyn Pricer,
-        at: At,
+        block: BlockRef,
         sizes_usd: &[f64],
     ) -> Result<Vec<QuoteRow>, VenueError> {
-        let (rows, verdict) = self.quote_frame(rpc, registry, pricer, at, sizes_usd).await?;
+        let (rows, verdict) = self.quote_frame(exec, registry, pricer, block, sizes_usd).await?;
         let mut latch = self.outage.lock();
         match &verdict {
             Verdict::Unknown => {}
@@ -1213,10 +1213,10 @@ impl Clober {
     /// neither → no row. Every leg failing is the venue's error.
     pub async fn quote_frame(
         &self,
-        rpc: &Rpc,
+        exec: &dyn CallExecutor,
         registry: &Registry,
         pricer: &dyn Pricer,
-        at: At,
+        block: BlockRef,
         sizes_usd: &[f64],
     ) -> Result<(Vec<QuoteRow>, Verdict), VenueError> {
         let markets = self.clober_markets(registry);
@@ -1277,7 +1277,7 @@ impl Clober {
             // Only cold references: the books said nothing this frame.
             return Ok((Vec::new(), Verdict::Unknown));
         }
-        let res = call_many(rpc, &calls, at).await?;
+        let res = quote_many(exec, &calls, block).await?;
         quote_health::check_outage(&meta().name, &res)?;
 
         let ts = now_ms();
@@ -1485,7 +1485,7 @@ impl Venue for Clober {
     }
 
     async fn quote(&self, cx: &QuoteCx<'_>, sizes_usd: &[f64]) -> Result<Vec<QuoteRow>, VenueError> {
-        self.quote_with(cx.rpc, cx.registry, cx.pricer, At::Hash(cx.block.hash), sizes_usd).await
+        self.quote_with(cx.exec, cx.registry, cx.pricer, cx.block, sizes_usd).await
     }
 
     fn markets(&self) -> Vec<String> {
