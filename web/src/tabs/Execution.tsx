@@ -135,7 +135,7 @@ export function ExecutionTab() {
   // BID_ASK_DEPTH — the active venues, resolved to the id/label/colour the
   // toggle row uses. The chart derives its lines AND its legend from exactly
   // this set, so a toggle adds or removes a venue's two legs and its chip
-  // together. The curve itself is server-side (/api/depth/stream): it needs a
+  // together. The curve itself is server-side (depth topic): it needs a
   // quote at ~25 log-spaced notionals per venue, not the four SIZE pills.
   // the curve reads id, label and the active-theme colour: length-prefixed so the join is
   // injective for any strings, and cheaper than building + parsing an object graph each frame.
