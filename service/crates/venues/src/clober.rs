@@ -23,6 +23,13 @@
 //! exception: a book first Taken after boot whose key or pairing nothing
 //! seen settles.
 //!
+//! LP PnL (`lp_pnl_usd`, crate::lp): the vault's shares are ERC-6909 ids
+//! (id = the pool key) and a share holds `getLiquidity(key)` pro rata, per
+//! side three words summed (read as reserve, claimable fills and open
+//! orders; unverified, no verified source). Pools are VAULT_POOLS: `open()`
+//! is permissionless, so a new pool is left out until listed there. Side B
+//! of MON/USDC is native MON, valued as WMON.
+//!
 //! Quotes: BookViewer.getExpectedOutput on each vault book, limit at the
 //! book's lowest price, every leg one eth_call in one batch pinned to the
 //! block. A leg's sweep measured at most ~610k gas (the MON/USDC stable book
@@ -40,23 +47,23 @@ use std::{
     sync::Arc,
 };
 
-use alloy_primitives::{address, Address, U256};
+use alloy_primitives::{address, Address, B256, U256};
 use alloy_sol_types::{sol, SolEvent};
 use async_trait::async_trait;
-use mpamm_chain::{parse_b32, parse_quantity, quantity, Rpc};
+use mpamm_chain::Rpc;
 use mpamm_core::{
-    BlockRef, CallExecutor, ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, HistoryRevision, Pricer,
-    QuoteCx, RevisionSource, Venue, VenueError,
+    BlockRef, CallExecutor, ChainCx, DayCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasSources, HistoryRevision,
+    Pricer, QuoteCx, RevisionSource, Venue, VenueError,
 };
-use mpamm_registry::{parse_address, Pair, Registry};
+use mpamm_registry::{Pair, Registry};
 use mpamm_ring::{hex, Addr, TopicFilter, WatchSet, B32};
 use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, VenueMeta, VenueRole};
 use parking_lot::{Mutex, RwLock};
-use serde_json::json;
 
 use crate::{
     chain::{call_many, quote_many, At},
     logs,
+    lp::all,
     quote_health::{self, OutageLatch},
     util::{addr_hex, b32_hex, from_units, short_hex, to_addr, to_units},
 };
@@ -102,6 +109,8 @@ sol! {
     interface LiquidityVault {
         event Open(bytes32 indexed key, uint192 indexed bookIdA, uint192 indexed bookIdB, bytes32 salt, address strategy);
         function bookPair(uint192 bookId) view returns (uint192);
+        function totalSupply(uint256 id) view returns (uint256);
+        function getLiquidity(bytes32 key) view returns (uint256[3] a, uint256[3] b);
     }
 
     interface RouterGateway {
@@ -152,6 +161,13 @@ pub const CLOBER_VAULT_ADOPTIONS: [(&str, Pos, [&str; 2]); 2] = [
             "3875727077379471850923186002296331935053867847116966170720",
         ],
     ),
+];
+
+/// The vault's pools (its two LiquidityVault.Opens): key and the registry
+/// tokens of sides A and B.
+pub const VAULT_POOLS: [(&str, &str, &str); 2] = [
+    ("0xbe1bdd34a1c3fdc238c581aa52ffd5f5ebb61e229ee65197f00679df7d51beea", "USDC", "WETH"),
+    ("0x6cfff26d468c939f54a469dbb0c49ed2e9ffc00a050812c6dfdc02d20ceb2b3a", "USDC", "WMON"),
 ];
 
 pub fn meta() -> VenueMeta {
@@ -728,20 +744,6 @@ impl<'a> RpcChain<'a> {
     }
 }
 
-fn parse_log(l: &serde_json::Value) -> Option<(u64, FinalLog)> {
-    Some((
-        parse_quantity(&l["blockNumber"])?,
-        FinalLog {
-            log_index: parse_quantity(&l["logIndex"])? as u32,
-            txn_index: parse_quantity(&l["transactionIndex"])? as u32,
-            tx_hash: parse_b32(&l["transactionHash"])?,
-            address: parse_address(l["address"].as_str()?)?,
-            topics: l["topics"].as_array()?.iter().map(parse_b32).collect::<Option<Vec<_>>>()?,
-            data: mpamm_core::block::hex_bytes(l["data"].as_str()?)?,
-        },
-    ))
-}
-
 #[async_trait]
 impl CloberChain for RpcChain<'_> {
     async fn head(&self) -> Result<u64, VenueError> {
@@ -779,57 +781,19 @@ impl CloberChain for RpcChain<'_> {
     }
 
     async fn logs(&self, from: u64, to: u64) -> Result<Vec<(u64, FinalLog)>, VenueError> {
-        let topics: Vec<String> = [
-            BookManager::Take::SIGNATURE_HASH,
-            BookManager::Open::SIGNATURE_HASH,
-            LiquidityVault::Open::SIGNATURE_HASH,
-        ]
-        .iter()
-        .map(|t| t.to_string())
-        .collect();
-        let addresses = [BOOK_MANAGER.to_string(), LIQUIDITY_VAULT.to_string()];
-        let mut out = Vec::new();
-        let mut start = from;
-        while start <= to {
-            let window = self.window.load(std::sync::atomic::Ordering::Relaxed);
-            // A batch of windows per round trip.
-            let mut calls = Vec::new();
-            let mut s = start;
-            while s <= to && calls.len() < 25 {
-                let e = (s + window - 1).min(to);
-                calls.push((
-                    "eth_getLogs",
-                    json!([{ "fromBlock": quantity(s), "toBlock": quantity(e), "address": addresses, "topics": [topics] }]),
-                ));
-                s = e + 1;
-            }
-            let answers =
-                self.rpc.batch(&calls).await.map_err(|e| VenueError::Chain(format!("Clober getLogs: {e}")))?;
-            let mut narrowed = false;
-            for a in answers {
-                match a {
-                    Ok(v) => {
-                        for l in v.as_array().ok_or_else(|| VenueError::Chain("Clober getLogs answer".into()))? {
-                            out.push(parse_log(l).ok_or_else(|| VenueError::Chain("Clober: malformed log".into()))?);
-                        }
-                    }
-                    // The public RPC caps a range at 100 blocks.
-                    Err(e) if window > 100 && e.to_string().contains("range") => {
-                        self.window.store(100, std::sync::atomic::Ordering::Relaxed);
-                        narrowed = true;
-                        break;
-                    }
-                    Err(e) => return Err(VenueError::Chain(format!("Clober getLogs: {e}"))),
-                }
-            }
-            if narrowed {
-                out.retain(|(b, _)| *b < start);
-                continue;
-            }
-            start = s;
-        }
-        out.sort_by_key(|(b, l)| (*b, l.log_index));
-        Ok(out)
+        crate::logs::scan_logs(
+            self.rpc,
+            &[BOOK_MANAGER, LIQUIDITY_VAULT],
+            &[
+                BookManager::Take::SIGNATURE_HASH,
+                BookManager::Open::SIGNATURE_HASH,
+                LiquidityVault::Open::SIGNATURE_HASH,
+            ],
+            from,
+            to,
+            &self.window,
+        )
+        .await
     }
 
     fn window(&self) -> u64 {
@@ -1512,6 +1476,42 @@ impl Venue for Clober {
             logs: vec![(to_addr(SIMPLE_ORACLE_STRATEGY), logs::topic0::<SimpleOracleStrategy::UpdatePosition>())],
             ..GasSources::default()
         }))
+    }
+
+    async fn lp_pnl_usd(&self, cx: &DayCx<'_>) -> Result<Option<f64>, VenueError> {
+        let keys: Vec<B256> = VAULT_POOLS.iter().map(|(k, ..)| k.parse().expect("constant pool key")).collect();
+        let supply: Vec<(Address, LiquidityVault::totalSupplyCall)> = keys
+            .iter()
+            .map(|k| (LIQUIDITY_VAULT, LiquidityVault::totalSupplyCall { id: U256::from_be_bytes(k.0) }))
+            .collect();
+        let liq: Vec<(Address, LiquidityVault::getLiquidityCall)> =
+            keys.iter().map(|&key| (LIQUIDITY_VAULT, LiquidityVault::getLiquidityCall { key })).collect();
+        let (open, close) = (At::Number(cx.open), At::Number(cx.close));
+        let s_open = all(call_many(cx.rpc, &supply, open).await?)?;
+        let s_close = all(call_many(cx.rpc, &supply, close).await?)?;
+        let l_open = all(call_many(cx.rpc, &liq, open).await?)?;
+        let l_close = all(call_many(cx.rpc, &liq, close).await?)?;
+        let side = |w: &[U256; 3]| w.iter().fold(U256::ZERO, |s, x| s.saturating_add(*x));
+        let held = |key: &str, open, close| crate::lp::Held {
+            token_key: cx.registry.tokens.get(key).map(|_| key.to_string()),
+            decimals: cx.registry.tokens.get(key).map_or(0, |t| t.decimals),
+            open,
+            close,
+        };
+        let days: Vec<crate::lp::VaultDay> = VAULT_POOLS
+            .iter()
+            .enumerate()
+            .map(|(i, (_, a, b))| crate::lp::VaultDay {
+                supply_open: s_open[i],
+                per_open: s_open[i],
+                per_close: s_close[i],
+                held: vec![
+                    held(a, side(&l_open[i].a), side(&l_close[i].a)),
+                    held(b, side(&l_open[i].b), side(&l_close[i].b)),
+                ],
+            })
+            .collect();
+        crate::lp::vaults_pnl_usd(&days, |k| cx.pricer.usd_for_token(k, 1.0)).map_err(VenueError::NotReady)
     }
 
     fn history_revisions(&self) -> Vec<HistoryRevision> {

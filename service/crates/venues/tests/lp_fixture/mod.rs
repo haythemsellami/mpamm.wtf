@@ -1,7 +1,9 @@
 //! A venue's `lp_pnl_usd` replayed on RECORDED reads: a fixture holds the
-//! day's open and close blocks and the raw eth_call answers (a revert as its
-//! error); the stub node answers only a recorded (to, calldata, block), and
-//! eth_getCode from `no_code` (a contract not yet created at the open).
+//! day's open and close blocks, the raw eth_call answers (a revert as its
+//! error) and any eth_getLogs entries; the stub node answers only a recorded
+//! (to, calldata, block) and a getLogs from the recorded logs, so a range
+//! must lie inside the day, and eth_getCode from `no_code` (a contract not
+//! yet created at the open).
 
 #![allow(dead_code)]
 
@@ -72,8 +74,12 @@ async fn replay(fx: &Value, no_code: &[&str]) -> Stub {
             (s("to"), s("data"), c["block"].as_u64().unwrap(), answer)
         })
         .collect();
-    let open = fx["open"].as_u64().unwrap();
+    let logs: Vec<Value> = fx.get("logs").and_then(Value::as_array).cloned().unwrap_or_default();
+    let (open, close) = (fx["open"].as_u64().unwrap(), fx["close"].as_u64().unwrap());
     Stub::start(move |method, params| {
+        if method == "eth_getLogs" {
+            return Ok(get_logs(&logs, &params[0], open, close));
+        }
         if method == "eth_getCode" {
             let gone = no_code.contains(&params[0].as_str().unwrap().to_lowercase()) && qty(&params[1]) == open;
             return Ok(json!(if gone { "0x" } else { "0x60" }));
@@ -97,6 +103,27 @@ async fn replay(fx: &Value, no_code: &[&str]) -> Stub {
 
 fn qty(v: &Value) -> u64 {
     u64::from_str_radix(v.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+}
+
+/// The recorded logs a getLogs `filter` selects (address list, topic0 list).
+/// The topics must be one OR-set at topic0: a flat list would put each hash in
+/// its own position, a filter no log can match.
+fn get_logs(logs: &[Value], filter: &Value, open: u64, close: u64) -> Value {
+    let (from, to) = (qty(&filter["fromBlock"]), qty(&filter["toBlock"]));
+    assert!(open < from && to <= close, "getLogs {from}..={to} outside the recorded day");
+    let lower = |v: &Value| v.as_str().unwrap().to_lowercase();
+    let addresses: Vec<String> = filter["address"].as_array().unwrap().iter().map(lower).collect();
+    let positions = filter["topics"].as_array().expect("getLogs topics");
+    assert_eq!(positions.len(), 1, "one OR-set at topic0, got {}", filter["topics"]);
+    let topic0: Vec<String> =
+        positions[0].as_array().expect("topics[0] is a list of topic0s").iter().map(lower).collect();
+    Value::Array(
+        logs.iter()
+            .filter(|l| (from..=to).contains(&qty(&l["blockNumber"])))
+            .filter(|l| addresses.contains(&lower(&l["address"])) && topic0.contains(&lower(&l["topics"][0])))
+            .cloned()
+            .collect(),
+    )
 }
 
 /// `venue.lp_pnl_usd` over the fixture's day.
