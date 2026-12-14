@@ -522,16 +522,17 @@ function mergeDay(days: DailyVolume[], d: DailyVolume): DailyVolume[] {
   return next;
 }
 
-function upsertFill(fills: Fill[], f: Fill): Fill[] {
-  const i = fills.findIndex((x) => x.id === f.id);
-  if (i !== -1) {
-    const next = fills.slice();
-    next[i] = f;
-    return next;
-  }
+// ids ⊇ the array's ids (stale extras only cost a fallback scan), so a miss proves the fill is new
+const fillIds = new WeakMap<Fill[], Set<string>>();
+export function upsertFill(fills: Fill[], f: Fill): Fill[] {
+  let ids = fillIds.get(fills) ?? new Set(fills.map((x) => x.id));
+  const i = ids.has(f.id) ? fills.findIndex((x) => x.id === f.id) : -1;
   // the in-memory buffer only feeds the tape/outlier-merge — a recent window,
   // not the aggregation base (that's server-side now), so keep it bounded.
-  const next = [...fills, f];
-  if (next.length > FILL_BUFFER_CAP) next.shift();
+  const next = fills.slice(i === -1 && fills.length >= FILL_BUFFER_CAP ? 1 : 0);
+  if (i !== -1) next[i] = f;
+  else next.push(f);
+  if (ids.size > 16000) ids = new Set(next.map((x) => x.id));
+  fillIds.set(next, ids.add(f.id));
   return next;
 }
