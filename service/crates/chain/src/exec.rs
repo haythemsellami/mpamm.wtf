@@ -133,7 +133,9 @@ impl RpcExecutor {
     /// One batch, retried while the block's state isn't readable: it is
     /// readable for every call of a batch or for none.
     async fn batch(&self, params: &[(&str, Value)]) -> Result<Vec<Result<Value, RpcError>>, RpcError> {
-        let not_readable = |e: &RpcError| e.to_string().contains(NOT_READABLE);
+        // A revert is an answer, whatever its reason says.
+        let not_readable =
+            |e: &RpcError| !matches!(e, RpcError::Rpc { code: REVERTED, .. }) && e.to_string().contains(NOT_READABLE);
         let mut pauses = PROPOSED_RETRY_MS.into_iter();
         loop {
             let out = self.rpc.batch(params).await;
@@ -183,7 +185,7 @@ pub fn call_object(c: &CallSpec) -> Value {
 /// node's words.
 pub fn call_outcome(answer: Result<Value, RpcError>) -> CallOutcome {
     match answer {
-        Ok(v) => match v.as_str().and_then(|s| s.strip_prefix("0x")).and_then(crate::bytes) {
+        Ok(v) => match v.as_str().and_then(|s| s.strip_prefix("0x")).and_then(crate::bytes_raw) {
             Some(data) => CallOutcome::Return(data),
             None => CallOutcome::Error("eth_call result".into()),
         },

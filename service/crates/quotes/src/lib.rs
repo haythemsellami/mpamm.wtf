@@ -245,6 +245,9 @@ impl Engine {
                 outcome: Outcome::Published,
             });
         }
+        // One executor for the whole block, even if fallback mode switches
+        // it while the jobs start.
+        let exec = self.exec.load_full();
         for v in &self.venues {
             let id = v.id().to_string();
             if !self.in_flight.lock().insert(id.clone()) {
@@ -252,10 +255,10 @@ impl Engine {
                 self.missed(id, block, proposal_ms, started, Outcome::Busy);
                 continue;
             }
-            let (me, v, frame, cex_rows) = (self.clone(), v.clone(), frame.clone(), cex_rows.clone());
+            let (me, v, frame, cex_rows, exec) =
+                (self.clone(), v.clone(), frame.clone(), cex_rows.clone(), exec.clone());
             tokio::spawn(async move {
                 let t0 = Instant::now();
-                let exec = me.exec.load_full();
                 let cx = QuoteCx { exec: &**exec, registry: me.registry, pricer: &*frame, block };
                 let r = tokio::time::timeout(me.deadline, v.quote(&cx, &me.sizes)).await;
                 // A dropped (timed-out) job is cancelled: the slot frees now.

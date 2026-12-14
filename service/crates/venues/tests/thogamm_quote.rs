@@ -50,8 +50,8 @@ fn hash_of(block: u64) -> [u8; 32] {
     h
 }
 
-/// An `Error(string)` revert, as the node returns its data.
-fn error_string(text: &str) -> Answer {
+/// An `Error(string)` revert's data.
+fn error_data(text: &str) -> Vec<u8> {
     let mut data = vec![0x08, 0xc3, 0x79, 0xa0];
     let mut word = |n: usize| data.extend_from_slice(&U256::from(n).to_be_bytes::<32>());
     word(32);
@@ -59,7 +59,12 @@ fn error_string(text: &str) -> Answer {
     let mut body = text.as_bytes().to_vec();
     body.resize(text.len().div_ceil(32) * 32, 0);
     data.extend_from_slice(&body);
-    reverted(hex(&data).as_str().unwrap())
+    data
+}
+
+/// An `Error(string)` revert, as the node returns its data.
+fn error_string(text: &str) -> Answer {
+    reverted(hex(&error_data(text)).as_str().unwrap())
 }
 
 fn answer(amount_out: U256, block: u64) -> Answer {
@@ -371,6 +376,69 @@ async fn sits_out_maker_balance_legs_until_the_reprobe_block_then_quotes_them_ag
     assert!(rows.iter().any(|r| r.market.starts_with("XAUt/") && r.ask_px > 0.0));
     quote_at(&stub, &v, &Flat, &sizes, b + DRAINED_REPROBE_BLOCKS + 1).await.unwrap();
     assert_eq!(rounds(&stub)[4].0, all);
+}
+
+/// An executor that answers like the in-process EVM: a reverted leg is a
+/// `CallOutcome::Revert` with its data (the stub node above words its
+/// reverts so the client keeps them as the node's error instead). Legs
+/// into `drained` revert "maker: balance"; it records each batch's size.
+struct InProcess {
+    drained: Address,
+    batches: parking_lot::Mutex<Vec<usize>>,
+}
+
+#[async_trait::async_trait]
+impl mpamm_core::CallExecutor for InProcess {
+    async fn call_batch(
+        &self,
+        calls: &[mpamm_core::CallSpec],
+        _: BlockRef,
+    ) -> Result<Vec<mpamm_core::CallOutcome>, VenueError> {
+        self.batches.lock().push(calls.len());
+        Ok(calls
+            .iter()
+            .map(|c| match makerQuoteExactInputCall::abi_decode(&c.data).unwrap().tokenOut {
+                out if out == self.drained => mpamm_core::CallOutcome::Revert(error_data("maker: balance")),
+                _ => mpamm_core::CallOutcome::Return(makerQuoteExactInputCall::abi_encode_returns(
+                    &makerQuoteExactInputReturn { amountOut: U256::from(1u8), lastPostedBlock: U256::from(BLOCK) },
+                )),
+            })
+            .collect())
+    }
+    async fn storage_batch(
+        &self,
+        _: &[([u8; 20], [u8; 32])],
+        _: BlockRef,
+    ) -> Result<Vec<Result<[u8; 32], String>>, VenueError> {
+        unreachable!("ThogAMM reads no raw storage")
+    }
+    fn label(&self) -> &str {
+        "in-process"
+    }
+}
+
+#[tokio::test]
+async fn a_maker_balance_revert_with_its_data_sits_the_leg_out_too() {
+    let exec = InProcess { drained: token("XAUT0"), batches: parking_lot::Mutex::new(Vec::new()) };
+    let v = venue(&LIVE);
+    let quote = |block: u64| {
+        let cx = QuoteCx {
+            exec: &exec,
+            registry: reg(),
+            pricer: &Flat,
+            block: BlockRef { number: block, id: [0; 32], hash: hash_of(block) },
+        };
+        let v = &v;
+        async move { v.quote(&cx, &[100.0, 1_000.0]).await.unwrap() }
+    };
+    quote(BLOCK).await;
+    quote(BLOCK + 1).await;
+    let batches = exec.batches.lock().clone();
+    let xaut_legs = batches[0] - batches[1];
+    assert!(xaut_legs > 0, "the drained legs sit out the next block: {batches:?}");
+    // The revert reads as monad-rpc words it, which is what the classifier matched.
+    let shown = mpamm_core::CallOutcome::Revert(error_data("maker: balance")).into_result().unwrap_err();
+    assert_eq!(shown, "rpc error 3: execution reverted: maker: balance (reverted: maker: balance)");
 }
 
 #[tokio::test]

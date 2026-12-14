@@ -135,6 +135,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         let prices = Prices::new(registry, Fees::default());
         prices.spawn(Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(10)), Endpoints::default(), feeds_stop);
         let skip_local = Arc::new(AtomicBool::new(false));
+        let quotes_skip = skip_local.clone();
         let fallback_stats = s.hot_url.as_ref().map(|_| Arc::new(crate::fallback::FallbackStats::default()));
         let pipeline = Pipeline {
             writer: writer.clone(),
@@ -305,11 +306,15 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
             }
         };
 
+        // While fallback mode feeds the engine and depth from the hosted
+        // heads (`skip_local`), the ring's blocks are not quoted: two
+        // drivers would skew the heads and send local hashes to the hosted
+        // node.
         let quotes = engine.clone();
         tokio::spawn(async move {
             while let Some((block, proposal_ns)) = exec_rx.recv().await {
                 let age_ms = mpamm_ring::live::now_ms() as f64 - proposal_ns as f64 / 1e6;
-                if age_ms < 2_000.0 {
+                if age_ms < 2_000.0 && !quotes_skip.load(Ordering::Acquire) {
                     quotes.on_executed(block, proposal_ns);
                     depth.on_executed(block);
                 }

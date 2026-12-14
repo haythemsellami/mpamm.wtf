@@ -183,13 +183,33 @@ fn a_failed_call_reads_as_the_nodes_error_did_whoever_ran_it() {
         call_outcome(Err(error(&answers()[0]))).into_result(),
         Err("rpc error 3: execution reverted: maker: balance (reverted: maker: balance)".into())
     );
-    // A long reason and long data are cut as the client cuts an answer.
+    // A long reason and long data are cut as the client cuts an answer when
+    // shown, but the revert keeps every byte: the in-process EVM reports the
+    // same revert with all of its data, and the two must compare equal.
     let long = "x".repeat(600);
     let data = alloy_sol_types::SolError::abi_encode(&alloy_sol_types::Revert::from(long.as_str()));
+    assert!(data.len() > 512);
     let node = json!({ "code": 3, "message": format!("execution reverted: {long}"), "data": hex(&data) });
-    assert_eq!(CallOutcome::Revert(data).into_result(), Err(error(&node).to_string()));
+    assert_eq!(CallOutcome::Revert(data.clone()).into_result(), Err(error(&node).to_string()));
+    assert_eq!(call_outcome(Err(error(&node))), CallOutcome::Revert(data));
     assert_eq!(call_outcome(Err(error(&node))).into_result(), Err(error(&node).to_string()));
     assert_eq!(call_outcome(Ok(json!("0x0102"))).into_result(), Ok(vec![1, 2]));
+}
+
+/// A result is `0x` and an even number of hex digits, nothing else: a sign,
+/// an odd digit, a second prefix or a non-digit is no answer.
+#[test]
+fn a_malformed_result_is_an_error_never_return_data() {
+    for bad in ["0xZ", "0x123", "0x+a", "0x0xdead", "dead", "0x 1", "0x-1"] {
+        assert_eq!(call_outcome(Ok(json!(bad))), CallOutcome::Error("eth_call result".into()), "{bad}");
+    }
+    assert_eq!(call_outcome(Ok(json!("0x"))), CallOutcome::Return(vec![]));
+    assert_eq!(call_outcome(Ok(json!("0xDeaD"))), CallOutcome::Return(vec![0xde, 0xad]));
+    // Revert data is held to the same rule: malformed, the node's words stand.
+    let odd = json!({ "code": 3, "message": "execution reverted", "data": "0x123" });
+    assert_eq!(call_outcome(Err(error(&odd))), CallOutcome::Error(error(&odd).to_string()));
+    // A sign used to parse as a digit: this read as custom error 0x01234567.
+    assert_eq!(crate::revert_reason("0x+1234567"), None);
 }
 
 #[tokio::test]
@@ -266,6 +286,13 @@ async fn the_retry_is_bounded_and_other_failures_fail_at_once() {
     let (addr, seen) = node(|_, _, _| Err(json!({ "code": 3, "message": "execution reverted", "data": "0x" }))).await;
     assert_eq!(exec(addr).eth_calls(&[call(&[7])], HASH).await.unwrap(), [CallOutcome::Revert(vec![])]);
     assert_eq!(requests(&seen), 1);
+
+    // A revert is an answer even when its reason reads like an unreadable block.
+    let reason = alloy_sol_types::SolError::abi_encode(&alloy_sol_types::Revert::from(NOT_FOUND));
+    let answer = json!({ "code": 3, "message": format!("execution reverted: {NOT_FOUND}"), "data": hex(&reason) });
+    let (addr, seen) = node(move |_, _, _| Err(answer.clone())).await;
+    assert_eq!(exec(addr).eth_calls(&[call(&[7])], HASH).await.unwrap(), [CallOutcome::Revert(reason)]);
+    assert_eq!(requests(&seen), 1, "not retried");
 
     // A batch that fails as a whole is the outer error.
     let dead = RpcExecutor::new(Rpc::new("dead", "http://127.0.0.1:9", Duration::from_millis(500)));

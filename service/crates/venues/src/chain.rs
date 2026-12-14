@@ -107,6 +107,9 @@ pub async fn quote_many<C: SolCall>(
     calls: &[(Address, C)],
     block: BlockRef,
 ) -> Result<Vec<Result<C::Return, VenueError>>, VenueError> {
+    if calls.is_empty() {
+        return Ok(Vec::new());
+    }
     let specs: Vec<CallSpec> = calls.iter().map(|(to, c)| spec(*to, c, None)).collect();
     let out = exec
         .call_batch(&specs, block)

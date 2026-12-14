@@ -15,8 +15,9 @@
 //!
 //! Quotes: the pool's own exact-input quoters (quoteXToY / quoteYToX),
 //! called from the whitelisted route (address(0): the production fee tier),
-//! so a proxy upgrade can never stale a local math port. One batch per
-//! frame, pinned to the block: each pool's validation reads (as discovery's)
+//! so a proxy upgrade can never stale a local math port. One call batch per
+//! frame, pinned to the block, with the pools' implementation slots read in
+//! a storage batch beside it: each pool's validation reads (as discovery's)
 //! beside its legs; the reads gate the legs (valid, live, whitelist route
 //! open, state fresh) and a gated pool's legs are discarded. Each read
 //! carries the 8M gas limit; a leg measured 88–99k while the pool was live

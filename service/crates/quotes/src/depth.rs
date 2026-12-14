@@ -397,15 +397,11 @@ impl Depth {
             .filter(|q| q.markets.iter().any(|m| wanted(m)))
             .collect();
         let mut jobs = tokio::task::JoinSet::new();
+        // One executor for the whole pass.
+        let exec = self.exec.load_full();
         for (i, q) in quoting.iter().enumerate() {
-            let (v, exec, registry, grid, frame, deadline) = (
-                q.venue.clone(),
-                self.exec.load_full(),
-                self.registry,
-                self.grid.clone(),
-                frame.clone(),
-                self.deadline,
-            );
+            let (v, exec, registry, grid, frame, deadline) =
+                (q.venue.clone(), exec.clone(), self.registry, self.grid.clone(), frame.clone(), self.deadline);
             jobs.spawn(async move {
                 let t = Instant::now();
                 let cx = QuoteCx { exec: &**exec, registry, pricer: &*frame, block };

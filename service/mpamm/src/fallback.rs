@@ -291,13 +291,15 @@ impl Driver {
                     self.stats.since_ms.store(now_ms(), Ordering::Relaxed);
                     self.stats.active.store(true, Ordering::Relaxed);
                     self.stats.entered.fetch_add(1, Ordering::Relaxed);
-                    self.skip_local.store(true, Ordering::Relaxed);
+                    // The ring's executed blocks stop reaching the quote
+                    // engine first: from here this driver alone feeds it.
+                    self.skip_local.store(true, Ordering::Release);
                     self.route(&self.hot_clients);
                     next_feed = 0;
                     last_head = None;
                 }
                 Some(Transition::Exit) => {
-                    let secs = (now_ms() - self.stats.since_ms.load(Ordering::Relaxed)) / 1000;
+                    let secs = now_ms().saturating_sub(self.stats.since_ms.load(Ordering::Relaxed)) / 1000;
                     tracing::info!(target: "fallback", "leaving fallback mode after {secs} s");
                     self.notes.note(
                         now_ms() as f64,
@@ -307,8 +309,10 @@ impl Driver {
                         &format!("back on the local node after {secs} s in fallback mode"),
                     );
                     self.stats.active.store(false, Ordering::Relaxed);
-                    self.skip_local.store(false, Ordering::Relaxed);
+                    // Local reads are back before the ring's blocks are
+                    // quoted again: a local hash never goes to the hosted node.
                     self.route(&self.local_clients);
+                    self.skip_local.store(false, Ordering::Release);
                 }
                 None => {}
             }
@@ -433,8 +437,75 @@ mod tests {
         assert!(!d.active());
     }
 
+    /// A venue quoting MON/USDC at fixed prices, recording which executor
+    /// and block each quote was handed.
+    struct Recording(Mutex<Vec<(String, [u8; 32])>>);
+
+    #[async_trait::async_trait]
+    impl mpamm_core::Venue for Recording {
+        fn id(&self) -> &str {
+            "stub"
+        }
+        fn meta(&self) -> Vec<mpamm_types::VenueMeta> {
+            vec![mpamm_types::VenueMeta {
+                id: "stub".into(),
+                name: "Stub".into(),
+                color: mpamm_types::ThemeColor { light: "#000".into(), dark: "#fff".into() },
+                kind: mpamm_types::VenueKind::Amm,
+                role: mpamm_types::VenueRole::Venue,
+                taker: None,
+                taker_bps: None,
+                since_utc: None,
+                quote_note: None,
+            }]
+        }
+        async fn discover(&self, _: &mpamm_core::ChainCx<'_>) -> Result<(), mpamm_core::VenueError> {
+            Ok(())
+        }
+        fn watch(&self) -> Result<mpamm_ring::WatchSet, mpamm_core::VenueError> {
+            Ok(mpamm_ring::WatchSet::default())
+        }
+        fn decode(
+            &self,
+            _: &mpamm_core::DecodeCx<'_>,
+            _: &mpamm_core::FinalBlock,
+        ) -> Result<Vec<mpamm_types::Fill>, mpamm_core::VenueError> {
+            Ok(vec![])
+        }
+        fn markets(&self) -> Vec<String> {
+            vec!["MON/USDC".into()]
+        }
+        async fn quote(
+            &self,
+            cx: &mpamm_core::QuoteCx<'_>,
+            sizes: &[f64],
+        ) -> Result<Vec<mpamm_types::QuoteRow>, mpamm_core::VenueError> {
+            self.0.lock().push((cx.exec.label().to_string(), cx.block.hash));
+            Ok(sizes
+                .iter()
+                .map(|&size_usd| mpamm_types::QuoteRow {
+                    venue_id: "stub".into(),
+                    market: "MON/USDC".into(),
+                    size_usd,
+                    bid_bps: -5.0,
+                    ask_bps: 5.0,
+                    bid_px: 0.0199,
+                    ask_px: 0.0201,
+                    spread_bps: 10.0,
+                    filled_full: true,
+                    one_sided: None,
+                    fee_bps: 0.0,
+                    cex_ask_bps: None,
+                    cex_bid_bps: None,
+                    ts: 0.0,
+                })
+                .collect())
+        }
+    }
+
     /// A watched market's depth follows the hosted heads in fallback mode,
-    /// as it follows the ring's executed blocks otherwise.
+    /// as it follows the ring's executed blocks otherwise, its venues read
+    /// on the hosted node.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn depth_follows_the_hosted_heads_in_fallback_mode() {
         use axum::{routing::post, Json, Router};
@@ -468,7 +539,8 @@ mod tests {
         let local = || RpcExecutor::new(Rpc::new("local", "http://127.0.0.1:9", Duration::from_secs(1)));
         let deadline = Duration::from_millis(150);
         let engine = Engine::new(vec![], local(), prices.clone(), registry, deadline);
-        let depth = Depth::new(vec![], local(), prices.clone(), registry, deadline, Duration::ZERO);
+        let venue = Arc::new(Recording(Mutex::new(Vec::new())));
+        let depth = Depth::new(vec![venue.clone()], local(), prices.clone(), registry, deadline, Duration::ZERO);
         tokio::spawn(depth.clone().run());
         let mut curves = depth.watch("MON/USDC");
         // The ring's last event a minute ago: fallback from the first tick.
@@ -497,5 +569,10 @@ mod tests {
         let snapshot: Value = serde_json::from_str(curves.borrow().as_deref().unwrap()).unwrap();
         assert!(stats.active.load(Ordering::Relaxed));
         assert_eq!((&snapshot["asOfBlock"], &snapshot["blockHash"]), (&json!(100), &json!(head_hash)));
+        assert_eq!(snapshot["venues"][0]["venueId"], json!("stub"), "{snapshot}");
+        assert_eq!(snapshot["missingVenues"], json!([]));
+        let seen = venue.0.lock().clone();
+        assert!(!seen.is_empty());
+        assert!(seen.iter().all(|(label, hash)| label == "hot" && *hash == [0xab; 32]), "{seen:?}");
     }
 }

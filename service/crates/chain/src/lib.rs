@@ -39,7 +39,7 @@ impl fmt::Display for RpcError {
             RpcError::Http(s) => write!(f, "http status {s}"),
             RpcError::Rpc { code, message, data } => {
                 write!(f, "rpc error {code}: {message}")?;
-                match data.as_deref().and_then(revert_reason) {
+                match data.as_deref().map(shown_data).and_then(revert_reason) {
                     Some(r) => write!(f, " ({r})"),
                     None => Ok(()),
                 }
@@ -184,20 +184,37 @@ pub fn revert_reason(data: &str) -> Option<String> {
 
 /// Hex (the `0x` optional) to bytes; `None` if it isn't hex.
 fn bytes(hex: &str) -> Option<Vec<u8>> {
-    let hex = hex.strip_prefix("0x").unwrap_or(hex);
-    (0..hex.len() / 2).map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect()
+    bytes_raw(hex.strip_prefix("0x").unwrap_or(hex))
 }
 
-/// What an error answer keeps of its message, and of its data (bytes).
+/// Unprefixed hex to bytes: an even number of hex digits and nothing else
+/// (`from_str_radix` alone takes a sign, and pairing an odd count drops the
+/// last digit).
+fn bytes_raw(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()).collect()
+}
+
+/// What an error answer keeps of its message, and what its rendering keeps
+/// of its data (bytes). The data itself is kept whole: a revert compares by
+/// its bytes whoever ran the call, and a long `Error(string)` is longer
+/// than what is shown.
 const MESSAGE_CHARS: usize = 300;
 const DATA_BYTES: usize = 512;
+
+/// The data as an error renders it: its first [`DATA_BYTES`].
+fn shown_data(data: &str) -> &str {
+    data.char_indices().nth(2 + 2 * DATA_BYTES).map_or(data, |(i, _)| &data[..i])
+}
 
 fn response(item: Value) -> Result<Value, RpcError> {
     if let Some(err) = item.get("error") {
         return Err(RpcError::Rpc {
             code: err.get("code").and_then(Value::as_i64).unwrap_or(0),
             message: err.get("message").and_then(Value::as_str).unwrap_or("").chars().take(MESSAGE_CHARS).collect(),
-            data: err.get("data").and_then(Value::as_str).map(|d| d.chars().take(2 + 2 * DATA_BYTES).collect()),
+            data: err.get("data").and_then(Value::as_str).map(str::to_string),
         });
     }
     match item {

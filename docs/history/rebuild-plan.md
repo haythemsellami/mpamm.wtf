@@ -552,10 +552,10 @@ logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
   - [ ] `StateMirror`: `FinalizedBase` + per-proposal `ProposedOverlay` chain keyed by
         `block_id` / `parent_hash`, immutable `CodeStore` by `code_hash`, 256-block hash
         ring, and two-phase `watch_gen` hydration (always seeding `FinalizedBase` pinned to
-        `At::Hash(finalized.hash)` once `finalized.watch_gen >= since_gen`, never from a
+        the finalized block's hash once `finalized.watch_gen >= since_gen`, never from a
         `Proposed` block)
   - [ ] `EvmExecutor`: `MonadEvmFactory` + `MonadHardfork::from_chain_and_timestamp(143, ts)`
-        (`MonadTen` MIP-8/MIP-3/precompile parity), `tx.origin = Address::ZERO`,
+        (`MonadTen` MIP-8/MIP-3/precompile parity), `tx.origin == caller == spec.from.unwrap_or(Address::ZERO)`,
         `CALL_GAS = 8_000_000`, `evm.transact(&tx)?.discard()`, running on a dedicated
         `rayon` thread pool so Tokio I/O is never starved
   - [ ] Per-venue `dirty`-slot short-circuit (skip unchanged pools when `!time_sensitive` or
