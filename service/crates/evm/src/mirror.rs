@@ -306,13 +306,27 @@ pub struct StateMirror {
 impl StateMirror {
     /// `shared` (the registry's tokens) and any contract the watch set
     /// already follows by slot are followed by slot; other contracts whole.
+    /// What the watch set copies already is followed from its generation.
     pub fn new(
         watch: Arc<ArcSwap<WatchSet>>,
         fetch: Arc<dyn Fetch>,
         shared: impl IntoIterator<Item = [u8; 20]>,
     ) -> Arc<Self> {
+        let watching = watch.load_full();
+        let mut cover = Cover::default();
+        for (a, filter) in &watching.state {
+            let a = Address::from(*a);
+            let by_slot = match filter {
+                StateFilter::AllSlots => false,
+                StateFilter::Slots(slots) => {
+                    cover.slots.extend(slots.iter().map(|k| ((a, U256::from_be_bytes(*k)), watching.watch_gen)));
+                    true
+                }
+            };
+            cover.accounts.insert(a, (watching.watch_gen, !by_slot));
+        }
         Arc::new(Self {
-            inner: RwLock::new(Inner { epoch: 0, base: None, overlays: HashMap::new(), cover: Cover::default() }),
+            inner: RwLock::new(Inner { epoch: 0, base: None, overlays: HashMap::new(), cover }),
             code: RwLock::new(HashMap::new()),
             hashes: Mutex::new(Hashes(vec![(u64::MAX, B256::ZERO); 256])),
             watch,
@@ -440,16 +454,19 @@ impl StateMirror {
         let mut inner = self.inner.write();
         let cover = &mut inner.cover;
         for key in keys {
-            match *key {
-                Key::Account(a) => {
-                    cover.accounts.entry(a).or_insert((since, !shared[&a]));
-                }
-                Key::Slot(a, k) => {
-                    cover.accounts.entry(a).or_insert((since, !shared[&a]));
-                    if shared[&a] {
-                        cover.slots.entry((a, k)).or_insert(since);
-                    }
-                }
+            let (a, slot) = match *key {
+                Key::Account(a) => (a, None),
+                Key::Slot(a, k) => (a, Some(k)),
+            };
+            let whole = !shared[&a];
+            let followed = cover.accounts.entry(a).or_insert((since, whole));
+            // Followed by slot until the watch set took every slot of it (a
+            // filter only widens): from `since` the ring copies them all.
+            if whole && !followed.1 {
+                *followed = (since, true);
+            }
+            if let (Some(k), false) = (slot, whole) {
+                cover.slots.entry((a, k)).or_insert(since);
             }
         }
         keys.iter().filter_map(|k| cover.since(k)).max().unwrap_or(since)
@@ -574,8 +591,12 @@ impl View {
     }
 
     /// An account at the view's block: from its proposals, else from the
-    /// base (read at the base's hash the first time).
+    /// base (read at the base's hash the first time). Only an account the
+    /// mirror follows over the whole view is served, even one a proposal
+    /// changed: a call served that way would never find it unfollowed, and
+    /// would wait for it to warm for ever.
     pub fn account(&self, a: Address) -> Result<Option<Header>, Miss> {
+        let held = self.at_base(Key::Account(a), |b| b.accounts.get(&a).copied())?;
         for o in &self.chain {
             match o.accounts.get(&a) {
                 Some(After::Known(h)) => return Ok(*h),
@@ -585,7 +606,7 @@ impl View {
                 None => {}
             }
         }
-        let (at, number) = match self.at_base(Key::Account(a), |b| b.accounts.get(&a).copied())? {
+        let (at, number) = match held {
             Ok(h) => return Ok(h),
             Err(at) => at,
         };
@@ -597,14 +618,15 @@ impl View {
         Ok(header)
     }
 
-    /// A storage slot at the view's block.
+    /// A storage slot at the view's block (followed, as an account is).
     pub fn storage(&self, a: Address, k: U256) -> Result<U256, Miss> {
+        let held = self.at_base(Key::Slot(a, k), |b| b.storage.get(&(a, k)).copied())?;
         for o in &self.chain {
             if let Some(v) = o.storage.get(&(a, k)) {
                 return Ok(*v);
             }
         }
-        let (at, number) = match self.at_base(Key::Slot(a, k), |b| b.storage.get(&(a, k)).copied())? {
+        let (at, number) = match held {
             Ok(v) => return Ok(v),
             Err(at) => at,
         };
@@ -660,52 +682,44 @@ impl View {
         }
     }
 
-    /// What the view holds for each key, without reading the node: an
-    /// answer is reused only if every key it read still holds what it read.
-    /// A key the view would have to read is left out.
-    pub fn peek_all(&self, keys: impl IntoIterator<Item = Key>) -> HashMap<Key, Seen> {
+    /// Each key in `keys` the mirror follows over the whole view, under one
+    /// lock and without reading the node: what the view holds for it, or
+    /// `None` where the base reads it first. A key it doesn't follow yet is
+    /// left out: a call that read one is still warming, and the node answers
+    /// it. An answer is reused only if every key it read still holds what it
+    /// read.
+    pub fn peek_all(&self, keys: impl IntoIterator<Item = Key>) -> HashMap<Key, Option<Seen>> {
         let inner = self.mirror.inner.read();
         let Ok(base) = self.base(&inner) else { return HashMap::new() };
-        let mut out = HashMap::new();
-        for key in keys {
-            let mut found = None;
-            let mut unknown = false;
-            for o in &self.chain {
-                match key {
-                    Key::Account(a) => match o.accounts.get(&a) {
-                        Some(After::Known(h)) => found = Some(Seen::Account(*h)),
-                        Some(After::CodeUnknown) => unknown = true,
-                        None => continue,
-                    },
-                    Key::Slot(a, k) => match o.storage.get(&(a, k)) {
-                        Some(v) => found = Some(Seen::Slot(*v)),
-                        None => continue,
-                    },
+        keys.into_iter().filter(|k| self.covered(&inner, *k).is_ok()).map(|k| (k, self.held(base, k))).collect()
+    }
+
+    /// What the view holds for a followed key: its proposals' last change,
+    /// else the base's entry.
+    fn held(&self, base: &Base, key: Key) -> Option<Seen> {
+        for o in &self.chain {
+            match key {
+                Key::Account(a) => match o.accounts.get(&a) {
+                    Some(After::Known(h)) => return Some(Seen::Account(*h)),
+                    Some(After::CodeUnknown) => return None,
+                    None => {}
+                },
+                Key::Slot(a, k) => {
+                    if let Some(v) = o.storage.get(&(a, k)) {
+                        return Some(Seen::Slot(*v));
+                    }
                 }
-                break;
-            }
-            if found.is_none() && !unknown && self.covered(&inner, key).is_ok() {
-                found = match key {
-                    Key::Account(a) => base.accounts.get(&a).map(|h| Seen::Account(*h)),
-                    Key::Slot(a, k) => base.storage.get(&(a, k)).map(|v| Seen::Slot(*v)),
-                };
-            }
-            if let Some(seen) = found {
-                out.insert(key, seen);
             }
         }
-        out
+        match key {
+            Key::Account(a) => base.accounts.get(&a).map(|h| Seen::Account(*h)),
+            Key::Slot(a, k) => base.storage.get(&(a, k)).map(|v| Seen::Slot(*v)),
+        }
     }
 
-    /// Whether the mirror follows every key over the whole view: a call
-    /// that read one it doesn't is still warming, and the node answers it.
-    pub fn covers(&self, keys: &[Key]) -> bool {
-        let inner = self.mirror.inner.read();
-        keys.iter().all(|k| self.covered(&inner, *k).is_ok())
-    }
-
-    /// The account's code: by hash, read from the node the first time (code
-    /// is keyed by its hash, so the base's or this block's will do).
+    /// The account's code: by hash, read from the node the first time. Code
+    /// is keyed by its hash, so the base's or this block's will do, and a
+    /// read that fails at one is made at the other.
     pub fn code(&self, a: Address, h: &Header) -> Result<Bytecode, String> {
         if h.code_hash == KECCAK256_EMPTY {
             return Ok(Bytecode::new());
@@ -714,14 +728,20 @@ impl View {
             return Ok(c.clone());
         }
         let base = self.mirror.inner.read().base.as_ref().map(|b| b.hash);
-        for at in base.into_iter().chain([self.hash]) {
-            let f = self.mirror.fetch.accounts(&[a], at)?;
-            self.mirror.learn(&f[0]);
-            if let Some(c) = self.mirror.code.read().get(&h.code_hash) {
-                return Ok(c.clone());
-            }
+        let mut why = String::new();
+        for at in base.into_iter().filter(|b| *b != self.hash).chain([self.hash]) {
+            why = match self.mirror.fetch.accounts(&[a], at) {
+                Ok(f) => {
+                    self.mirror.learn(&f[0]);
+                    if let Some(c) = self.mirror.code.read().get(&h.code_hash) {
+                        return Ok(c.clone());
+                    }
+                    format!("no code of {a} hashes to {}", h.code_hash)
+                }
+                Err(e) => e,
+            };
         }
-        Err(format!("no code of {a} hashes to {}", h.code_hash))
+        Err(why)
     }
 
     pub fn code_by_hash(&self, hash: &B256) -> Option<Bytecode> {

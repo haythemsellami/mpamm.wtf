@@ -115,6 +115,8 @@ struct Chain {
     worlds: Mutex<HashMap<B256, World>>,
     /// Every read, with the block hash it was pinned to.
     reads: Mutex<Vec<(B256, Read)>>,
+    /// Blocks whose accounts the node can't read.
+    failing: Mutex<HashSet<B256>>,
 }
 
 impl Chain {
@@ -125,6 +127,9 @@ impl Chain {
 
 impl Fetch for Chain {
     fn accounts(&self, addrs: &[Address], at: B256) -> Result<Vec<Fetched>, String> {
+        if self.failing.lock().contains(&at) {
+            return Err("the node can't read that block".into());
+        }
         let w = self.worlds.lock().get(&at).cloned().ok_or("no such block")?;
         let mut reads = self.reads.lock();
         Ok(addrs
@@ -226,8 +231,21 @@ struct Net {
 impl Net {
     /// Block 1 (height 100, timestamp 1000) holds `genesis` and is final.
     fn new(genesis: World, shared: &[Address], sample: f64, answer: Answer) -> Self {
+        Self::watching(&[], genesis, shared, sample, answer)
+    }
+
+    /// As `new`, with the reader already copying `state` (another publisher
+    /// declared it) when the mirror is made.
+    fn watching(
+        state: &[(Address, StateFilter)],
+        genesis: World,
+        shared: &[Address],
+        sample: f64,
+        answer: Answer,
+    ) -> Self {
         let chain = Arc::new(Chain::default());
-        let watch = Arc::new(ArcSwap::from_pointee(WatchSet { txn_headers: true, ..WatchSet::default() }));
+        let state = state.iter().map(|(x, f)| (x.into_array(), f.clone())).collect();
+        let watch = Arc::new(ArcSwap::from_pointee(WatchSet { txn_headers: true, state, ..WatchSet::default() }));
         let mirror = StateMirror::new(watch.clone(), chain.clone(), shared.iter().map(|x| x.into_array()));
         let node = Arc::new(Node {
             chain: chain.clone(),
@@ -656,6 +674,94 @@ async fn a_code_change_is_never_served_stale() {
     // Read again at block 5: delegated to the contract, now WHO's code.
     assert_eq!(exec.call_batch(&eoa, p6).await.unwrap(), vec![returns([0u8; 64])]);
     assert_eq!(exec.call_batch(&clock, p6).await.unwrap(), vec![returns([0u8; 64])]);
+    assert_eq!(net.node_calls(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn state_the_reader_already_copies_is_followed_from_the_start() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    g.deploy(a(0x21), SLOT_OF_ARG);
+    g.storage.insert((a(0x11), U256::from(9)), U256::from(19));
+    g.storage.insert((a(0x21), U256::ZERO), U256::from(20));
+    g.storage.insert((a(0x21), U256::from(9)), U256::from(29));
+    // Declared before the mirror was made: the caller and a pool whole, one
+    // slot of a token.
+    let state = [
+        (Address::ZERO, StateFilter::AllSlots),
+        (a(0x11), StateFilter::AllSlots),
+        (a(0x21), StateFilter::Slots(HashSet::from([word(0)]))),
+    ];
+    let net = Net::watching(&state, g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    let got = exec.call_batch(&[slot_call(a(0x11), 9), slot_call(a(0x21), 0)], net.at(1)).await.unwrap();
+    assert_eq!(got, vec![returns(word(19)), returns(word(20))]);
+    assert_eq!(net.node_calls(), 0, "served from the first final block");
+    // The token's other slots aren't copied.
+    assert_eq!(exec.call_batch(&[slot_call(a(0x21), 9)], net.at(1)).await.unwrap(), vec![node_answer()]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn state_a_proposal_changed_is_served_only_once_the_mirror_follows_it() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    // The caller is followed already.
+    let net = Net::watching(&[(Address::ZERO, StateFilter::AllSlots)], g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    let slot0 = [slot_call(a(0x11), 0)];
+    // Another publisher has the reader copy the pool before any quote reads
+    // it, and the next proposal changes the account and the slot.
+    let pool =
+        WatchSet { state: HashMap::from([(a(0x11).into_array(), StateFilter::AllSlots)]), ..WatchSet::default() };
+    mpamm_ring::grow(&net.watch, &pool);
+    let p2 = net.propose(2, 1, 1001, &[W::Code(a(0x11), SLOT_OF_ARG), W::Slot(a(0x11), 0, 5)]);
+    assert_eq!(exec.call_batch(&slot0, p2).await.unwrap(), vec![node_answer()], "the base predates the copy");
+    // Once final, the base holds neither: they are read at it.
+    net.finalize(2);
+    let p3 = net.propose(3, 2, 1002, &[]);
+    let asked = net.node_calls();
+    assert_eq!(exec.call_batch(&slot0, p3).await.unwrap(), vec![returns(word(5))]);
+    assert_eq!(net.node_calls(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_contract_followed_by_slot_then_whole_serves_every_slot() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    g.storage.insert((a(0x11), U256::from(7)), U256::from(107));
+    // Another publisher copies one of its slots: the mirror follows it by
+    // slot.
+    let net = Net::watching(&[(a(0x11), StateFilter::Slots(HashSet::from([word(0)])))], g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    net.warm(&exec, &[slot_call(a(0x11), 0)], 2).await;
+    // Then widens it to every slot.
+    let whole =
+        WatchSet { state: HashMap::from([(a(0x11).into_array(), StateFilter::AllSlots)]), ..WatchSet::default() };
+    mpamm_ring::grow(&net.watch, &whole);
+    let slot7 = [slot_call(a(0x11), 7)];
+    assert_eq!(exec.call_batch(&slot7, net.at(2)).await.unwrap(), vec![node_answer()], "not followed yet");
+    net.propose(3, 2, 1002, &[]);
+    net.finalize(3);
+    let p4 = net.propose(4, 3, 1003, &[]);
+    let asked = net.node_calls();
+    assert_eq!(exec.call_batch(&slot7, p4).await.unwrap(), vec![returns(word(107))]);
+    assert_eq!(net.node_calls(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_is_read_at_the_block_when_the_base_cant_be_read() {
+    let mut g = World::default();
+    g.deploy(a(0x13), CLOCK);
+    let net = Net::new(g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    let clock = [call(a(0x13), &[])];
+    net.warm(&exec, &clock, 2).await;
+    // The base holds the caller and the clock's header.
+    assert_eq!(exec.call_batch(&clock, net.at(2)).await.unwrap(), vec![returns(word(1001))]);
+    let p3 = net.propose(3, 2, 1002, &[W::Code(a(0x13), WHO)]);
+    net.chain.failing.lock().insert(hash(2));
+    let asked = net.node_calls();
+    assert_eq!(exec.call_batch(&clock, p3).await.unwrap(), vec![returns([0u8; 64])], "the new code, read at block 3");
     assert_eq!(net.node_calls(), asked);
 }
 

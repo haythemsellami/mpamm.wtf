@@ -140,7 +140,7 @@ struct Answer {
 impl Answer {
     /// Whether the call would answer the same at `view`: every key it read
     /// holds what it read, and every block field it read is the same.
-    fn holds(&self, view: &View, spec: MonadHardfork, now: &HashMap<Key, Seen>) -> bool {
+    fn holds(&self, view: &View, spec: MonadHardfork, now: &HashMap<Key, Option<Seen>>) -> bool {
         let (was, is, used) = (&self.env, &view.env, |f: u8| self.env_use & f != 0);
         spec == self.spec
             && (!used(EnvProbe::TIMESTAMP) || was.timestamp == is.timestamp)
@@ -148,7 +148,7 @@ impl Answer {
             && (!used(EnvProbe::COINBASE) || was.beneficiary == is.beneficiary)
             && (!used(EnvProbe::PREVRANDAO) || was.prev_randao == is.prev_randao)
             && (!used(EnvProbe::GASLIMIT) || was.gas_limit == is.gas_limit)
-            && self.reads.iter().all(|(k, v)| now.get(k) == Some(v))
+            && self.reads.iter().all(|(k, v)| now.get(k) == Some(&Some(*v)))
     }
 }
 
@@ -292,11 +292,8 @@ impl Evm {
         let mut prefetch: HashSet<Key> = HashSet::new();
         {
             let mut cache = venue.cache.lock();
-            let keys = calls
-                .iter()
-                .filter_map(|c| cache.get(c)?.answer.as_ref())
-                .flat_map(|a| a.reads.iter().map(|(k, _)| *k))
-                .collect::<HashSet<Key>>();
+            let keys: HashSet<Key> =
+                calls.iter().filter_map(|c| cache.get(c)).flat_map(|e| e.keys.iter().copied()).collect();
             let now = view.peek_all(keys);
             for (i, call) in calls.iter().enumerate() {
                 let Some(e) = cache.get_mut(call) else {
@@ -307,8 +304,8 @@ impl Evm {
                 if let Some(a) = e.answer.as_ref().filter(|a| a.holds(&view, setup.spec, &now)) {
                     out[i] = Some(a.outcome.clone());
                     stats.reused.fetch_add(1, Ordering::Relaxed);
-                } else if view.covers(&e.keys) {
-                    prefetch.extend(e.keys.iter().copied());
+                } else if e.keys.iter().all(|k| now.contains_key(k)) {
+                    prefetch.extend(e.keys.iter().filter(|k| now[*k].is_none()));
                     todo.push(i);
                 } else {
                     // Still warming: its state is followed from a block the

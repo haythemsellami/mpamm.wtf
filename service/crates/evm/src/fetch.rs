@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use alloy_primitives::{hex, Address, Bytes, B256, U256};
-use mpamm_chain::{parse_quantity, Rpc, RpcExecutor, PROPOSED_RETRY_MS};
+use mpamm_chain::{Rpc, RpcExecutor, PROPOSED_RETRY_MS};
 use serde_json::{json, Value};
 
 /// One account as the node holds it at a block.
@@ -54,12 +54,7 @@ impl Fetch for RpcFetch {
                     .collect();
                 let answers = batch(&self.rpc, &params).await?;
                 for three in answers.chunks(3) {
-                    let s = |v: &Value| v.as_str().map(str::to_string).ok_or("account read: not a string");
-                    let balance = U256::from_str_radix(s(&three[0])?.trim_start_matches("0x"), 16)
-                        .map_err(|e| format!("eth_getBalance: {e}"))?;
-                    let nonce = parse_quantity(&three[1]).ok_or("eth_getTransactionCount: not a quantity")?;
-                    let code = hex::decode(s(&three[2])?).map_err(|e| format!("eth_getCode: {e}"))?;
-                    out.push(Fetched { balance, nonce, code: code.into() });
+                    out.push(fetched(three)?);
                 }
             }
             Ok::<_, String>(out)
@@ -73,18 +68,78 @@ impl Fetch for RpcFetch {
     }
 }
 
+/// An account from its three answers (balance, nonce, code), as strictly as
+/// the chain crate reads hex: `0x`, then hex digits only, and whole bytes of
+/// code.
+fn fetched(three: &[Value]) -> Result<Fetched, String> {
+    let balance =
+        digits(&three[0]).and_then(|d| U256::from_str_radix(d, 16).ok()).ok_or("eth_getBalance: not a quantity")?;
+    let nonce = digits(&three[1])
+        .and_then(|d| u64::from_str_radix(d, 16).ok())
+        .ok_or("eth_getTransactionCount: not a quantity")?;
+    let code = three[2]
+        .as_str()
+        .and_then(|s| s.strip_prefix("0x"))
+        .filter(|d| d.len().is_multiple_of(2) && d.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|d| hex::decode(d).ok())
+        .ok_or("eth_getCode: not hex data")?;
+    Ok(Fetched { balance, nonce, code: code.into() })
+}
+
+/// A quantity's hex digits: `0x` and at least one digit, nothing else (no
+/// sign, no second prefix, which `from_str_radix` and `trim` would take).
+fn digits(v: &Value) -> Option<&str> {
+    v.as_str()?.strip_prefix("0x").filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// One batch, every answer required, retried while a just-proposed block's
-/// state isn't readable yet (as the quote reads are).
+/// state isn't readable yet (as the quote reads are), whether the node says
+/// so of one read or of the whole batch.
 async fn batch(rpc: &Rpc, params: &[(&str, Value)]) -> Result<Vec<Value>, String> {
     let mut pauses = PROPOSED_RETRY_MS.into_iter();
     loop {
-        let answers = rpc.batch(params).await.map_err(|e| e.to_string())?;
-        match answers.into_iter().collect::<Result<Vec<Value>, _>>() {
-            Ok(values) => return Ok(values),
-            Err(e) => match pauses.next().filter(|_| e.to_string().contains("Block requested not found")) {
-                Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
-                None => return Err(e.to_string()),
+        let failed = match rpc.batch(params).await {
+            Ok(answers) => match answers.into_iter().collect::<Result<Vec<Value>, _>>() {
+                Ok(values) => return Ok(values),
+                Err(e) => e.to_string(),
             },
+            Err(e) => e.to_string(),
+        };
+        match pauses.next().filter(|_| failed.contains("Block requested not found")) {
+            Some(ms) => tokio::time::sleep(Duration::from_millis(ms)).await,
+            None => return Err(failed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn an_account_is_read_strictly() {
+        let got = fetched(&[json!("0x1bc16d674ec80000"), json!("0x2a"), json!("0x5f35")]).unwrap();
+        let want = Fetched {
+            balance: U256::from(2_000_000_000_000_000_000u128),
+            nonce: 42,
+            code: Bytes::from(vec![0x5f, 0x35]),
+        };
+        assert_eq!(got, want);
+        assert_eq!(fetched(&[json!("0x0"), json!("0x0"), json!("0x")]).unwrap().code, Bytes::new());
+        for bad in [
+            [json!("1bc16d"), json!("0x0"), json!("0x")],
+            [json!("0x-1"), json!("0x0"), json!("0x")],
+            [json!("0x0x1"), json!("0x0"), json!("0x")],
+            [json!("0x"), json!("0x0"), json!("0x")],
+            [json!("0x0"), json!("0x+2"), json!("0x")],
+            [json!("0x0"), json!("0x0"), json!("5f35")],
+            [json!("0x0"), json!("0x0"), json!("0x5f3")],
+            [json!("0x0"), json!("0x0"), json!("0x0x5f")],
+            [json!("0x0"), json!("0x0"), json!(null)],
+        ] {
+            assert!(fetched(&bad).is_err(), "{bad:?}");
         }
     }
 }
