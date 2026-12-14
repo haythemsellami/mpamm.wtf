@@ -56,9 +56,13 @@ export function appendQuoteSnapshot(
     if (last?.block === q.block) points[points.length - 1] = point;
     else points.push(point);
 
+    // keep the last sample before the cutoff (even an empty one): it anchors the level held across the left edge.
+    // A prefix scan tolerates a ts that steps back (block order and emission telemetry can mix) where a binary search cannot.
     const cutoff = ts - windowMs;
-    while (points.length > 1 && points[0].ts < cutoff) points.shift();
-    while (points.length > maxPoints) points.shift();
+    let drop = 0;
+    while (drop + 1 < points.length && points[drop + 1].ts < cutoff) drop++;
+    drop = Math.max(drop, points.length - maxPoints);
+    if (drop) points.splice(0, drop);
   }
 }
 

@@ -29,8 +29,8 @@ describe('quote chart series', () => {
     for (let block = 0; block <= 1200; block++) {
       appendQuoteSnapshot(series, ['a'], snapshot(block, block * 100, ['a']), 'MON/USDC', 100);
     }
-    expect(series.a.points).toHaveLength(601);
-    expect(series.a.points[0].ts).toBe(60_000);
+    expect(series.a.points).toHaveLength(602); // plus the anchor just before the window
+    expect(series.a.points[0].ts).toBe(59_900);
     expect(series.a.points.at(-1)?.ts).toBe(120_000);
   });
 
@@ -53,7 +53,10 @@ describe('quote chart series', () => {
     appendQuoteSnapshot(series, ['a'], snapshot(10, 1_200, []), 'MON/USDC', 100, 1_000);
     appendQuoteSnapshot(series, ['a'], snapshot(11, 2_201, ['a']), 'MON/USDC', 100, 1_000);
 
-    expect(series.a.points).toEqual([{ block: 11, ts: 2_201, bid: 1, ask: 2, mid: expect.closeTo(1.5, 12) }]);
+    expect(series.a.points).toEqual([ // block 10 (replaced, empty) is kept: the last sample before the cutoff stays as the anchor, empty or not
+      { block: 10, ts: 1_200, bid: null, ask: null, mid: null },
+      { block: 11, ts: 2_201, bid: 1, ask: 2, mid: expect.closeTo(1.5, 12) },
+    ]);
   });
 
   it('splits paths at skipped blocks and missing sides', () => {
