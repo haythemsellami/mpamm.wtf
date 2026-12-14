@@ -156,6 +156,9 @@ export function sparkPath(arr: number[], w: number, h: number): string {
   return 'M' + arr.map((v, i) => (i / (arr.length - 1) * w).toFixed(1) + ',' + (h - (v - mn) / rg * h).toFixed(1)).join(' L');
 }
 
+export const segs = (pts: number[][]): string => pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L');
+export const pathOf = (pts: number[][]): string => 'M' + segs(pts);
+
 export function humanAge(a: number): string {
   return a < 60 ? Math.round(a) + 's ago' : a < 3600 ? Math.round(a / 60) + 'm ago' : Math.round(a / 3600) + 'h ago';
 }

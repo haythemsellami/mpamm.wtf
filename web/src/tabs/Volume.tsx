@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { DailyVolume } from '@shared';
 import { useDashboard } from '../store';
 import { useViewport } from '../lib/viewport';
 import { defaultWindowStart } from '../lib/volume-window';
 import { C, pill, venueColor } from '../theme';
-import { fmtVolUsd, maxOf } from '../lib/format';
+import { fmtVolUsd, maxOf, pathOf, segs } from '../lib/format';
+import { useHoverSel, useHoverStore, type HoverStore } from '../lib/hover';
 
 /** MM-DD from a 'YYYY-MM-DD' UTC day. */
 const mmdd = (utcDay: string): string => utcDay.slice(5);
@@ -20,9 +21,6 @@ interface SeriesDef {
    *  omit it before this date instead of showing a misleading "$0 / 0.0%". */
   since?: string;
 }
-
-/** which chart the pointer is over + the hovered point index within THAT chart's window. */
-type HoverState = { c: 'daily' | 'burn' | 'cum' | 'ms'; i: number } | null;
 
 const MIN_WIN = 3; // brush minimum window (days), per the design
 const GRANS = ['D', 'W', 'M'] as const;
@@ -83,12 +81,65 @@ const axisOf = (arr: Bucket[], gran: string): { label: string; left: string }[] 
   return idx.map((i) => ({ label: bucketLabel(arr[i], gran), left: (i / (n - 1) * 100).toFixed(1) + '%' }));
 };
 
+const f = fmtVolUsd;
+const H = 150, W = 1000, HC = 260;
+const volScopeNote = "USD-stable quote leg of each landed swap · today's bucket is partial";
+const noTip = (): null => null;
+const dayTotal = (series: SeriesDef[], x: DailyVolume) => series.reduce((a, s) => a + s.val(x), 0);
+const bSum = (b: Bucket, fn: (x: DailyVolume) => number) => b.days.reduce((a, x) => a + fn(x), 0);
+const existsOn = (s: SeriesDef, x: DailyVolume) => !s.since || x.utcDay >= s.since;
+const tipLeft = (i: number, n: number) => Math.max(9, Math.min(88, ((i + 0.5) / n) * 100)).toFixed(1);
+const guideLeft = (i: number, n: number) => (n > 1 ? (i / (n - 1)) * 100 : 0).toFixed(1);
+const dateOf = (x: DailyVolume) => x.utcDay + (x.partial ? ' (today, partial)' : '');
+const fMON = (m: number) => (m >= 1000 ? (m / 1000).toFixed(1) + 'K' : Math.round(m).toLocaleString()) + ' MON';
+const brushOf = (days: DailyVolume[], tot: number[], max: number, s: number, e: number) => {
+  const n = days.length;
+  return {
+    bars: tot.map((t, i) => ({ h: Math.max(4, t / max * 100).toFixed(1), color: i >= s && i <= e ? 'var(--accent)' : 'var(--faint2)' })),
+    left: (n > 1 ? s / (n - 1) * 100 : 0).toFixed(2),
+    width: Math.max(1.5, n > 1 ? (e - s) / (n - 1) * 100 : 100).toFixed(2),
+    start: mmdd(days[s].utcDay),
+    end: mmdd(days[e].utcDay) + (days[e].partial ? ' · now' : ''),
+  };
+};
+
+interface Bar { op: number; segs: { h: string; color: string }[] }
+type Row = { name: string; color: string };
+type DailyTip = { left: string; date: string; total: string; rows: (Row & { val: string })[] };
+type BurnTip = DailyTip & { mon: number };
+type CumTip = { left: string; guide: string; date: string; cum: string; day: string; rows: (Row & { cum: string })[] };
+type MsTip = { left: string; guide: string; date: string; rows: (Row & { pct: string; val: string })[] };
+
+function Tip<T>({ h, chart, at, children }: { h: HoverStore; chart: string; at: (i: number) => T | null; children: (t: T) => React.ReactNode }) {
+  const i = useHoverSel(h, (get) => get(chart));
+  const t = i < 0 ? null : at(i);
+  return t ? children(t) : null;
+}
+
+const BarCol = memo(function BarCol({ h, chart, i, n, bar }: { h: HoverStore; chart: string; i: number; n: number; bar: Bar }) {
+  const on = useHoverSel(h, (get) => Math.min(get(chart), n - 1) === i);
+  return (
+    <div onMouseEnter={() => h.set({ c: chart, i })}
+      style={{ display: 'flex', flexDirection: 'column-reverse', justifyContent: 'flex-start', alignSelf: 'stretch', flex: 1, gap: 1, opacity: bar.op, background: on ? 'var(--accent-dim)' : 'transparent' }}>
+      {bar.segs.map((s, j) => <div key={j} style={{ height: `${s.h}px`, background: s.color }} />)}
+    </div>
+  );
+});
+
+const HoverBars = memo(function HoverBars({ h, chart, bars }: { h: HoverStore; chart: string; bars: Bar[] }) {
+  return (
+    <div onMouseLeave={h.leave} style={{ display: 'flex', alignItems: 'flex-end', gap: 1.5, height: 150, paddingLeft: 42, borderBottom: `1px solid ${C.line}` }}>
+      {bars.map((b, i) => <BarCol key={i} h={h} chart={chart} i={i} n={bars.length} bar={b} />)}
+    </div>
+  );
+});
+
 export function VolumeTab() {
   const d = useDashboard();
   // transient hover — local (never persisted); brush window lives in the store
   // so it survives tab switches (design keeps it in global state too).
   const { mobile } = useViewport();
-  const [hover, setHover] = useState<HoverState>(null);
+  const hv = useHoverStore();
   // legend toggles — venues hidden from a chart's stacks (per chart, keyed by
   // venue id). The tables keep EVERY venue as the toggle surface; totals stay
   // full-window so the table remains the reference while the chart filters.
@@ -158,9 +209,9 @@ export function VolumeTab() {
   // per-chart from→to inputs (design dcSet): clearing a bound re-opens it to
   // the full range; the ↺ reset clears both.
   const dcSet = (k: 'cumFrom' | 'cumTo' | 'msFrom' | 'msTo' | 'brkFrom' | 'brkTo') =>
-    (e: React.ChangeEvent<HTMLInputElement>) => { d.set(k, e.target.value || null); setHover(null); };
+    (e: React.ChangeEvent<HTMLInputElement>) => { d.set(k, e.target.value || null); hv.set(null); };
   const dcReset = (fk: 'cumFrom' | 'msFrom' | 'brkFrom', tk: 'cumTo' | 'msTo' | 'brkTo') =>
-    () => { d.set(fk, null); d.set(tk, null); setHover(null); };
+    () => { d.set(fk, null); d.set(tk, null); hv.set(null); };
 
   // ── brush interactions (design brushDrag): edge-grab resizes, inside-grab
   // pans, outside-click re-centers then pans from the NEW window. Shared by
@@ -218,412 +269,284 @@ export function VolumeTab() {
     dragCleanup.current = up;
   };
   const brushDown = (e: React.PointerEvent) =>
-    brushDrag(e, brushRef.current, winDaily(), (s, en) => { d.set('volStart', s); d.set('volEnd', en); setHover(null); });
+    brushDrag(e, brushRef.current, winDaily(), (s, en) => { d.set('volStart', s); d.set('volEnd', en); hv.set(null); });
   const burnBrushDown = (e: React.PointerEvent) =>
-    brushDrag(e, burnBrushRef.current, winBurn(), (s, en) => { d.set('burnStart', s); d.set('burnEnd', en); setHover(null); });
+    brushDrag(e, burnBrushRef.current, winBurn(), (s, en) => { d.set('burnStart', s); d.set('burnEnd', en); hv.set(null); });
 
-  const vm = useMemo(() => {
-    const nd = nAll;
-    // market-share in-chart labels: cream over the saturated bands in bright, the band color in dark.
-    const msLabelColor = (bandColor: string) => (d.theme === 'light' ? 'rgb(252,251,248)' : bandColor);
+  const series = useMemo<SeriesDef[]>(() => d.displayVenues.map((v) => ({
+    id: v.id,
+    name: v.name,
+    color: venueColor(v, d.theme),
+    val: (x) => x.byVenue[v.id]?.usd ?? 0,
+    swaps: (x) => x.byVenue[v.id]?.swaps ?? 0,
+    since: v.sinceUtc,
+  })), [d.displayVenues, d.theme]);
+  const bare = nAll === 0 || series.length === 0;
 
-    // propAMM venues from the registry — one series per role==='venue' venue.
-    // Colors, names and ids all come from state.venues (nothing hardcoded).
-    const series: SeriesDef[] = d.displayVenues.map((v) => ({
-      id: v.id,
-      name: v.name,
-      color: venueColor(v, d.theme),
-      val: (x) => x.byVenue[v.id]?.usd ?? 0,
-      swaps: (x) => x.byVenue[v.id]?.swaps ?? 0,
-      since: v.sinceUtc,
-    }));
-    // a venue belongs in a DAY-scoped row only from its first day of existence:
-    // "$0" is honest for a live-but-quiet venue, misleading for one not deployed yet.
-    const existsOn = (s: SeriesDef, x: DailyVolume) => !s.since || x.utcDay >= s.since;
-
-    const f = (m: number) => fmtVolUsd(m);
-
-    // first UTC day this venue recorded any notional (venue-agnostic; '—' if none).
-    const firstActive = (s: SeriesDef): string => {
-      for (const x of allDays) if (s.val(x) > 0) return x.utcDay;
-      return '—';
-    };
-    // earliest first-active across shown venues — the "since" / total-row anchor.
-    const earliestActive = (): string => {
-      const fs = series.map(firstActive).filter((x) => x !== '—').sort();
-      return fs[0] ?? '—';
-    };
-
-    const scopeNote = "USD-stable quote leg of each landed swap · today's bucket is partial";
-
-    // empty-state: render placeholder zeros, no crash (also the pre-registry case
-    // where displayVenues is still []).
-    if (nd === 0 || series.length === 0) {
+  const kpi = useMemo(() => {
+    if (bare) {
       return {
-        volBars: [] as { op: number; segs: { h: string; color: string }[]; bg: string; onEnter: () => void }[],
-        volMaxLabel: f(0), volMidLabel: f(0),
-        volAxis: [] as { label: string; left: string }[],
         kAll: f(0), k7: f(0), k7chg: '▲ 0%', k7css: C.green,
         kSwaps: '0', kPeak: f(0), kPeakDay: '—',
         kToday: f(0), kTodayChg: '▲ 0%', kTodaycss: C.green,
-        since: '—',
+        since: '—', aTot: [] as number[], aMax: 1,
+      };
+    }
+    const nd = nAll;
+    const aTot = allDays.map((x) => dayTotal(series, x));
+    // trailing 7 CALENDAR days anchored on the latest day, not the last 7 recorded rows (those skip dormant days)
+    const anchor = allDays[nd - 1].utcDay;
+    const dayAgo = (n: number) =>
+      new Date(new Date(anchor + 'T00:00:00Z').getTime() - n * 86_400_000).toISOString().slice(0, 10);
+    const c7 = dayAgo(7), c14 = dayAgo(14);
+    const last7 = allDays.filter((x) => x.utcDay > c7 && x.utcDay <= anchor).reduce((a, x) => a + dayTotal(series, x), 0);
+    const prev7 = allDays.filter((x) => x.utcDay > c14 && x.utcDay <= c7).reduce((a, x) => a + dayTotal(series, x), 0);
+    const chg7 = prev7 > 0 ? (last7 - prev7) / prev7 * 100 : null;
+    let peakV = -1, peakDay = '';
+    allDays.forEach((x, i) => { if (aTot[i] > peakV) { peakV = aTot[i]; peakDay = mmdd(x.utcDay); } });
+    const todayT = aTot[nd - 1], prevT = aTot[nd - 2];
+    const todayChg = prevT ? (todayT - prevT) / prevT * 100 : null;
+    const firstDays = series.flatMap((s) => allDays.find((x) => s.val(x) > 0)?.utcDay ?? []).sort();
+    return {
+      kAll: f(aTot.reduce((a, t) => a + t, 0)), k7: f(last7),
+      k7chg: chg7 == null ? (last7 > 0 ? '▲ ∞%' : '▲ 0%') : (chg7 >= 0 ? '▲ ' : '▼ ') + Math.abs(chg7).toFixed(0) + '%',
+      k7css: chg7 == null ? (last7 > 0 ? C.green : C.faint2) : (chg7 >= 0 ? C.green : C.red),
+      kSwaps: allDays.reduce((a, x) => a + series.reduce((b, s) => b + s.swaps(x), 0), 0).toLocaleString(),
+      kPeak: f(peakV), kPeakDay: peakDay,
+      kToday: f(todayT),
+      kTodayChg: todayChg == null ? (todayT > 0 ? '▲ ∞%' : '▲ 0%') : (todayChg >= 0 ? '▲ ' : '▼ ') + Math.abs(todayChg).toFixed(0) + '%',
+      kTodaycss: todayChg == null ? (todayT > 0 ? C.green : C.faint2) : (todayChg >= 0 ? C.green : C.red),
+      since: firstDays[0] ?? '—', aTot, aMax: maxOf(aTot) || 1,
+    };
+  }, [bare, allDays, series]);
+
+  const brush = useMemo(() => {
+    if (bare) return { brushBars: [] as { h: string; color: string }[], brushLeft: '0', brushWidth: '100', brushStartLbl: '—', brushEndLbl: '—' };
+    const bx = brushOf(allDays, kpi.aTot, kpi.aMax, wS, wE);
+    return { brushBars: bx.bars, brushLeft: bx.left, brushWidth: bx.width, brushStartLbl: bx.start, brushEndLbl: bx.end };
+  }, [bare, allDays, kpi, wS, wE]);
+
+  const daily = useMemo(() => {
+    if (bare) {
+      return {
+        volBars: [] as Bar[], volMaxLabel: f(0), volMidLabel: f(0),
+        volAxis: [] as { label: string; left: string }[],
         legRows: series.map((s) => ({ id: s.id, name: s.name, color: s.color, vol: f(0), share: '0.0%', hidden: false })),
-        legTotal: f(0), cumLine: '', cumArea: '', cumVenueLines: [] as { color: string; path: string }[], cumSigma: f(0),
-        rangeLabel: '—', volScopeSpan: '', brkLabel: 'ALL-TIME',
+        legTotal: f(0), rangeLabel: '—', volScopeSpan: '',
+        dailyTipAt: noTip as (i: number) => DailyTip | null,
+      };
+    }
+    const wDays = allDays.slice(wS, wE + 1);
+    const volShown = series.filter((s) => !hiddenVol.has(s.id));
+    const shownTotal = (x: DailyVolume) => volShown.reduce((a, s) => a + s.val(x), 0);
+    const dB = bucketDays(wDays, d.volGran);
+    const ndB = dB.length;
+    const maxT = maxOf(dB.map((b) => bSum(b, shownTotal))) || 1;
+    const volScope = dB[ndB - 1];
+    const winEndDay = volScope.isoEnd;
+    const totals = series.filter((s) => !s.since || s.since <= winEndDay)
+      .map((s) => ({ id: s.id, name: s.name, color: s.color, tot: bSum(volScope, s.val) }));
+    const winTot = totals.reduce((a, t) => a + t.tot, 0);
+    const share = (x: number) => (winTot ? (x / winTot * 100) : 0).toFixed(1) + '%';
+    return {
+      volBars: dB.map((b) => ({
+        op: b.partial ? 0.5 : 1,
+        segs: volShown.map((s) => ({ h: (bSum(b, s.val) / maxT * H).toFixed(1), color: s.color })),
+      })),
+      volMaxLabel: f(maxT), volMidLabel: f(maxT / 2), volAxis: axisOf(dB, d.volGran),
+      legRows: totals.map((t) => ({ id: t.id, name: t.name, color: t.color, vol: f(t.tot), share: share(t.tot), hidden: hiddenVol.has(t.id) })),
+      legTotal: f(winTot), rangeLabel: bucketScope(volScope, d.volGran), volScopeSpan: bucketDate(volScope),
+      dailyTipAt: (i: number): DailyTip => {
+        const hi = Math.min(i, ndB - 1), b = dB[hi];
+        return {
+          left: tipLeft(hi, ndB), date: bucketDate(b), total: f(bSum(b, shownTotal)),
+          rows: volShown.filter((s) => !s.since || b.isoEnd >= s.since).map((s) => ({ name: s.name, color: s.color, val: f(bSum(b, s.val)) })),
+        };
+      },
+    };
+  }, [bare, allDays, series, wS, wE, d.volGran, hiddenVol]);
+
+  const cum = useMemo(() => {
+    if (bare) return { cumLine: '', cumArea: '', cumVenueLines: [] as { color: string; path: string }[], cumSigma: f(0), ndCum: 0, cumTipAt: noTip as (i: number) => CumTip | null };
+    const cDays = allDays.slice(cS, cE + 1);
+    const ncd = cDays.length;
+    const cTot = cDays.map((x) => dayTotal(series, x));
+    const xAt = (i: number) => (ncd > 1 ? i / (ncd - 1) * W : 0);
+    let sum = 0;
+    const pts = cDays.map((_, i) => { sum += cTot[i]; return [xAt(i), sum]; });
+    const total = sum;
+    const cy = (y: number) => (total ? HC - y / total * HC : HC);
+    const cumLine = pathOf(pts.map((p) => [p[0], cy(p[1])]));
+    const cumVenueLines = series.flatMap((s) => {
+      let c2 = 0;
+      const vpts: number[][] = [];
+      cDays.forEach((x, i) => {
+        if (!existsOn(s, x)) return; // no flat fabricated-zero segment before the venue was live
+        c2 += s.val(x);
+        vpts.push([xAt(i), cy(c2)]);
+      });
+      return vpts.length > 1 && c2 > 0 ? [{ color: s.color, path: pathOf(vpts) }] : [];
+    });
+    return {
+      cumLine, cumArea: cumLine + ' L' + W + ',' + HC + ' L0,' + HC + ' Z', cumVenueLines, cumSigma: f(total), ndCum: ncd,
+      cumTipAt: (i: number): CumTip => {
+        const hi = Math.min(i, ncd - 1), x = cDays[hi];
+        let c2 = 0; for (let k = 0; k <= hi; k++) c2 += cTot[k];
+        const rows = series.filter((s) => existsOn(s, x)).map((s) => {
+          let cv = 0;
+          for (let k = 0; k <= hi; k++) if (existsOn(s, cDays[k])) cv += s.val(cDays[k]);
+          return { name: s.name, color: s.color, cum: f(cv) };
+        }).filter((r) => r.cum !== f(0));
+        return { left: tipLeft(hi, ncd), guide: guideLeft(hi, ncd), date: dateOf(x), cum: f(c2), day: f(cTot[hi]), rows };
+      },
+    };
+  }, [bare, allDays, series, cS, cE]);
+
+  const ms = useMemo(() => {
+    const msLabelColor = (bandColor: string) => (d.theme === 'light' ? 'rgb(252,251,248)' : bandColor);
+    if (bare) {
+      return {
         msBands: [] as { path: string; color: string }[],
         msTopName: '—', msTopPct: '0.0%', msTopColor: msLabelColor(C.faint2),
         msBotName: '—', msBotPct: '0.0%', msBotColor: msLabelColor(C.faint2),
-        brk: [] as { name: string; color: string; vol: string; share: string; shareW: string; swaps: string; peakV: string; peakDay: string; first: string }[],
-        brkTotalVol: f(0), brkTotalSwaps: '0',
-        volScopeNote: scopeNote,
-        ndCum: 0, ndMs: 0,
-        dailyTip: null as null | { left: string; date: string; total: string; rows: { name: string; color: string; val: string }[] },
-        cumTip: null as null | { left: string; guide: string; date: string; cum: string; day: string; rows: { name: string; color: string; cum: string }[] },
-        msTip: null as null | { left: string; guide: string; date: string; rows: { name: string; color: string; pct: string; val: string }[] },
-        brushBars: [] as { h: string; color: string }[],
-        brushLeft: '0', brushWidth: '100', brushStartLbl: '—', brushEndLbl: '—',
+        ndMs: 0, msTipAt: noTip as (i: number) => MsTip | null,
+      };
+    }
+    const mDays = allDays.slice(mS, mE + 1);
+    const nmd = mDays.length;
+    const mTot = mDays.map((x) => dayTotal(series, x));
+    const xAt = (i: number) => (nmd > 1 ? i / (nmd - 1) * W : 0);
+    const bands = series.map(() => ({ top: [] as number[][], bot: [] as number[][] }));
+    mDays.forEach((x, i) => {
+      const t = mTot[i] || 1;
+      let below = 0;
+      for (let k = 0; k < series.length; k++) {
+        const fr = series[k].val(x) / t;
+        bands[k].bot.push([xAt(i), HC * (1 - below)]);
+        bands[k].top.push([xAt(i), HC * (1 - below - fr)]);
+        below += fr;
+      }
+    });
+    const mLast = mDays[nmd - 1];
+    const lt = mTot[nmd - 1] || 1;
+    const top = series[series.length - 1], bot = series[0];
+    return {
+      msBands: series.map((s, k) => ({ path: pathOf(bands[k].top) + ' L' + segs(bands[k].bot.slice().reverse()) + ' Z', color: s.color })),
+      msTopName: top.name, msTopPct: (top.val(mLast) / lt * 100).toFixed(1) + '%', msTopColor: msLabelColor(top.color),
+      msBotName: bot.name, msBotPct: (bot.val(mLast) / lt * 100).toFixed(1) + '%', msBotColor: msLabelColor(bot.color),
+      ndMs: nmd,
+      msTipAt: (i: number): MsTip => {
+        const hi = Math.min(i, nmd - 1), x = mDays[hi], t = mTot[hi] || 1;
+        return {
+          left: tipLeft(hi, nmd), guide: guideLeft(hi, nmd), date: dateOf(x),
+          rows: series.filter((s) => existsOn(s, x)).map((s) => ({ name: s.name, color: s.color, pct: (s.val(x) / t * 100).toFixed(1) + '%', val: f(s.val(x)) })),
+        };
+      },
+    };
+  }, [bare, allDays, series, mS, mE, d.theme]);
+
+  const brk = useMemo(() => {
+    if (bare) return { brk: [] as { name: string; color: string; vol: string; share: string; shareW: string; swaps: string; peakV: string; peakDay: string; first: string }[], brkTotalVol: f(0), brkTotalSwaps: '0', brkLabel: 'ALL-TIME' };
+    const kDays = allDays.slice(kS, kE + 1);
+    const brkEndDay = kDays[kDays.length - 1]?.utcDay ?? '';
+    const brkSeries = series.filter((s) => !s.since || s.since <= brkEndDay);
+    const brkTots = brkSeries.map((s) => kDays.reduce((a, x) => a + s.val(x), 0));
+    const kTot = brkTots.reduce((a, b) => a + b, 0);
+    const brkSwaps = brkSeries.map((s) => kDays.reduce((a, x) => a + s.swaps(x), 0));
+    return {
+      brk: brkSeries.map((s, k) => {
+        const tot = brkTots[k];
+        let pv = -1, pd = '';
+        kDays.forEach((x) => { const v = s.val(x); if (v > pv) { pv = v; pd = mmdd(x.utcDay); } });
+        return {
+          name: s.name, color: s.color, vol: f(tot),
+          share: (kTot ? tot / kTot * 100 : 0).toFixed(1) + '%',
+          shareW: (kTot ? tot / kTot * 100 : 0).toFixed(1),
+          swaps: brkSwaps[k].toLocaleString(),
+          peakV: f(pv), peakDay: pd,
+          first: kDays.find((x) => s.val(x) > 0)?.utcDay ?? '—',
+        };
+      }),
+      brkTotalVol: f(kTot), brkTotalSwaps: brkSwaps.reduce((a, b) => a + b, 0).toLocaleString(),
+      brkLabel: kS === 0 && kE === nAll - 1 ? 'ALL-TIME' : 'WINDOW',
+    };
+  }, [bare, allDays, series, kS, kE]);
+
+  const gas = useMemo(() => {
+    const gasByDay = new Map((d.gas?.days ?? []).map((g) => [g.utcDay, g.byVenue]));
+    const gasVenueIds = new Set<string>();
+    for (const g of d.gas?.days ?? []) for (const vid of Object.keys(g.byVenue)) gasVenueIds.add(vid);
+    const burnSeries = series.filter((s) => gasVenueIds.has(s.id));
+    const gVal = (utc: string, vid: string) => gasByDay.get(utc)?.[vid]?.mon ?? 0;
+    const bAllTot = allDays.map((x) => burnSeries.reduce((a, s) => a + gVal(x.utcDay, s.id), 0));
+    return {
+      burnSeries, gVal, bAllTot, bAllMax: maxOf(bAllTot) || 1, approx: new Set(d.gas?.approx ?? []),
+      gTxs: (utc: string, vid: string) => gasByDay.get(utc)?.[vid]?.txs ?? 0,
+    };
+  }, [allDays, series, d.gas]);
+
+  const burn = useMemo(() => {
+    if (bare) {
+      return {
         hasBurn: false,
-        burnBars: [] as { op: number; segs: { h: string; color: string }[]; bg: string; onEnter: () => void }[],
+        burnBars: [] as Bar[],
         burnAxis: [] as { label: string; left: string }[],
         burnMaxLabel: '0 MON', burnMidLabel: '0 MON',
-        burnTip: null as null | { left: string; date: string; total: string; usd: string; rows: { name: string; color: string; val: string }[] },
+        burnTipAt: noTip as (i: number) => BurnTip | null,
         burnRows: [] as { id: string; name: string; color: string; burn: string; updates: string; hidden: boolean }[],
         burnTotal: '0 MON', burnUpdatesTotal: '0', burnColHdr: 'BURN', burnPerM: '0', burnScopeSpan: '',
         burnBrushBars: [] as { h: string; color: string }[],
         burnBrushLeft: '0', burnBrushWidth: '100', burnBrushStartLbl: '—', burnBrushEndLbl: '—',
       };
     }
-
-    const dayTotal = (x: DailyVolume) => series.reduce((a, s) => a + s.val(x), 0);
-    /** a series' sum over one bucket's member days. */
-    const bSum = (b: Bucket, fn: (x: DailyVolume) => number) => b.days.reduce((a, x) => a + fn(x), 0);
-
-    // ── windowed slices: every chart owns its window. The daily chart follows
-    // the brush (⇄ its date inputs); cum/ms/breakdown/burn each follow their
-    // own from→to pair resolved in the component body.
-    const wDays = allDays.slice(wS, wE + 1);
-    const ndW = wDays.length;
-    const cDays = allDays.slice(cS, cE + 1);
-    const ncd = cDays.length;
-    const mDays = allDays.slice(mS, mE + 1);
-    const nmd = mDays.length;
-    const kDays = allDays.slice(kS, kE + 1);
-
-    // chart-only subset: legend-hidden venues drop out of the stacks and the
-    // y-scale renormalizes; every OTHER consumer (KPIs, cum/ms, breakdown)
-    // stays full-series — the toggle is a lens, not a data filter.
-    const volShown = series.filter((s) => !hiddenVol.has(s.id));
-    const shownTotal = (x: DailyVolume) => volShown.reduce((a, s) => a + s.val(x), 0);
-    // D/W/M granularity re-buckets the WINDOWED days; bars/axis/tooltips all
-    // render buckets from here on ('D' = one-day buckets, same shape).
-    const dGran = d.volGran;
-    const dB = bucketDays(wDays, dGran);
-    const ndB = dB.length;
-    const maxT = maxOf(dB.map((b) => bSum(b, shownTotal))) || 1;
-    const H = 150;
-    const hv = hover;
-    const hiW = hv && hv.c === 'daily' ? Math.min(hv.i, ndB - 1) : -1;
-    const volBars = dB.map((b, i) => ({
-      op: b.partial ? 0.5 : 1,
-      segs: volShown.map((s) => ({ h: (bSum(b, s.val) / maxT * H).toFixed(1), color: s.color })),
-      // full-height accent wash behind the hovered bucket's stack
-      bg: hiW === i ? 'var(--accent-dim)' : 'transparent',
-      onEnter: () => setHover({ c: 'daily', i }),
-    }));
-
-    // ── KPI tiles stay FULL-history (all-time / trailing-7d / today semantics);
-    // everything below them — legend, breakdown, all three charts — follows the
-    // SELECTED window so the page reads as one coherent range.
-    const allTot = allDays.reduce((a, x) => a + dayTotal(x), 0);
-    // The summary table covers the chart's LATEST bucket at the selected
-    // granularity — D = the newest day, W = the newest week, M = the newest
-    // month — so the D/W/M pills move the numbers, not just the bars. It used
-    // to sum the whole window regardless, which read as "ALL-TIME" forever.
-    // Latest IN THE WINDOW, so panning the brush to a past range summarizes
-    // that range's last bucket rather than jumping back to today.
-    const volScope = dB[ndB - 1];
-    const winEndDay = volScope.isoEnd;
-    // totals per venue — venues that didn't EXIST by the end of the bucket are
-    // omitted (same honesty rule as the per-day tooltips). One that existed and
-    // simply didn't trade still shows, at 0.
-    const winSeries = series.filter((s) => !s.since || s.since <= winEndDay);
-    const totals = winSeries.map((s) => ({ id: s.id, name: s.name, color: s.color, tot: bSum(volScope, s.val) }));
-    const winTot = totals.reduce((a, t) => a + t.tot, 0);
-    const share = (x: number) => (winTot ? (x / winTot * 100) : 0).toFixed(1) + '%';
-
-    const aTot = allDays.map(dayTotal);
-    // real trailing 7-calendar-day windows anchored on the latest day present —
-    // NOT the last 7 *recorded* rows, which skip dormant (zero-volume) days and
-    // so silently stretch each "week" across a longer span.
-    const anchor = allDays[nd - 1].utcDay;
-    const dayAgo = (n: number) =>
-      new Date(new Date(anchor + 'T00:00:00Z').getTime() - n * 86_400_000).toISOString().slice(0, 10);
-    const c7 = dayAgo(7), c14 = dayAgo(14);
-    const last7 = allDays.filter((x) => x.utcDay > c7 && x.utcDay <= anchor).reduce((a, x) => a + dayTotal(x), 0);
-    const prev7 = allDays.filter((x) => x.utcDay > c14 && x.utcDay <= c7).reduce((a, x) => a + dayTotal(x), 0);
-    // % vs the prior week; null when the prior week had no volume (base 0 → % undefined)
-    const chg7 = prev7 > 0 ? (last7 - prev7) / prev7 * 100 : null;
-
-    let peakV = -1, peakDay = '';
-    allDays.forEach((x, i) => { if (aTot[i] > peakV) { peakV = aTot[i]; peakDay = mmdd(x.utcDay); } });
-
-    const todayT = aTot[nd - 1], prevT = aTot[nd - 2];
-    // % vs prev day; null when the base is 0/absent (▲ ∞%, matching chg7)
-    const todayChg = prevT ? (todayT - prevT) / prevT * 100 : null;
-
-    // KPI "total swaps" sums the real per-venue swap counts across shown venues
-    // (no USD proration); seeded days that carry usd but swaps:0 add nothing here.
-    const swaps = allDays.reduce((a, x) => a + series.reduce((b, s) => b + s.swaps(x), 0), 0);
-    const since = earliestActive();
-
-    // ── CUMULATIVE_VOLUME (own window): Σ and every line re-baseline to the
-    // window start.
-    const cTot = cDays.map(dayTotal);
-    const W = 1000, HC = 260;
-    let cum = 0;
-    const pts = cDays.map((_, i) => { cum += cTot[i]; return [ncd > 1 ? i / (ncd - 1) * W : 0, cum] as [number, number]; });
-    const cy = (y: number) => (cum ? HC - y / cum * HC : HC); // zero window ⇒ flat at the BOTTOM
-    const cumLine = 'M' + pts.map((p) => p[0].toFixed(1) + ',' + cy(p[1]).toFixed(1)).join(' L');
-    const cumArea = cumLine + ' L' + W + ',' + HC + ' L0,' + HC + ' Z';
-    // per-venue cumulative lines on the SAME y-scale as the total. Each line
-    // starts at the venue's first day of existence in the window (honest
-    // absence — no flat fabricated-zero segment before the venue was live).
-    const cumVenue = series.map((s2) => {
-      let c2 = 0;
-      const vpts: [number, number][] = [];
-      cDays.forEach((x, i) => {
-        if (!existsOn(s2, x)) return;
-        c2 += s2.val(x);
-        vpts.push([ncd > 1 ? i / (ncd - 1) * W : 0, c2]);
-      });
-      return { name: s2.name, color: s2.color, cum: c2, pts: vpts };
-    });
-    const cumVenueLines = cumVenue.filter((v) => v.pts.length > 1 && v.cum > 0).map((v) => ({
-      color: v.color,
-      path: 'M' + v.pts.map((pt) => pt[0].toFixed(1) + ',' + cy(pt[1]).toFixed(1)).join(' L'),
-    }));
-
-    // ── MARKET_SHARE (own window): bands + the top/bottom badges read from
-    // THIS window's last day.
-    const mTot = mDays.map(dayTotal);
-    const xs = (i: number) => (nmd > 1 ? i / (nmd - 1) * W : 0);
-    const bands = series.map(() => ({ top: [] as [number, number][], bot: [] as [number, number][] }));
-    mDays.forEach((x, i) => {
-      const t = mTot[i] || 1;
-      let below = 0;
-      for (let k = 0; k < series.length; k++) {
-        const fr = series[k].val(x) / t;
-        bands[k].bot.push([xs(i), HC * (1 - below)]);
-        bands[k].top.push([xs(i), HC * (1 - below - fr)]);
-        below += fr;
-      }
-    });
-    const band = (top: [number, number][], bot: [number, number][]) =>
-      'M' + top.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L')
-      + ' L' + bot.slice().reverse().map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L') + ' Z';
-    const msBands = series.map((s, k) => ({ path: band(bands[k].top, bands[k].bot), color: s.color }));
-    const mLast = mDays[nmd - 1];
-    const lt = mTot[nmd - 1] || 1;
-
-    // ── VENUE_BREAKDOWN (own window): every column window-scoped.
-    const brkEndDay = kDays[kDays.length - 1]?.utcDay ?? '';
-    const brkSeries = series.filter((s) => !s.since || s.since <= brkEndDay);
-    const brkTots = brkSeries.map((s) => kDays.reduce((a, x) => a + s.val(x), 0));
-    const kTot = brkTots.reduce((a, b) => a + b, 0);
-    const pPeak = (s: SeriesDef) => {
-      let pv = -1, pd = '';
-      kDays.forEach((x) => { const v = s.val(x); if (v > pv) { pv = v; pd = mmdd(x.utcDay); } });
-      return { v: f(pv), day: pd };
-    };
-    // real per-source swap counts (no USD proration): each venue counts its own takes.
-    const brkSwaps = brkSeries.map((s) => kDays.reduce((a, x) => a + s.swaps(x), 0));
-    const brkSwapTotal = brkSwaps.reduce((a, b) => a + b, 0);
-    const brk = brkSeries.map((s, k) => {
-      const tot = brkTots[k];
-      const pk = pPeak(s);
-      // first day IN THE WINDOW with any notional (the venue's true first-active
-      // still anchors the all-time tile's "since" line).
-      const firstInWin = kDays.find((x) => s.val(x) > 0)?.utcDay ?? '—';
-      return {
-        name: s.name, color: s.color, vol: f(tot),
-        share: (kTot ? tot / kTot * 100 : 0).toFixed(1) + '%',
-        shareW: (kTot ? tot / kTot * 100 : 0).toFixed(1),
-        swaps: brkSwaps[k].toLocaleString(),
-        peakV: pk.v, peakDay: pk.day,
-        first: firstInWin,
-      };
-    });
-    const brkLabel = kS === 0 && kE === nd - 1 ? 'ALL-TIME' : 'WINDOW';
-
-    const axis = axisOf(dB, dGran);
-
-    // ── hover tooltips (design: clamp x so the tip never clips the panel) ──────
-    const tipLeft = (i: number, n: number) => Math.max(9, Math.min(88, ((i + 0.5) / n) * 100)).toFixed(1);
-    const guideLeft = (i: number, n: number) => (n > 1 ? (i / (n - 1)) * 100 : 0).toFixed(1);
-    const dateOf = (x: DailyVolume) => x.utcDay + (x.partial ? ' (today, partial)' : '');
-    // a venue belongs in a BUCKET's tooltip if it existed for any part of it.
-    const existsInBucket = (s: SeriesDef, b: Bucket) => !s.since || b.isoEnd >= s.since;
-    let dailyTip = null, cumTip = null, msTip = null;
-    if (hiW >= 0) {
-      const b = dB[hiW];
-      dailyTip = {
-        left: tipLeft(hiW, ndB), date: bucketDate(b), total: f(bSum(b, shownTotal)),
-        rows: volShown.filter((s) => existsInBucket(s, b)).map((s) => ({ name: s.name, color: s.color, val: f(bSum(b, s.val)) })),
-      };
-    }
-    const hiC = hv && hv.c === 'cum' ? Math.min(hv.i, ncd - 1) : -1;
-    if (hiC >= 0) {
-      const x = cDays[hiC];
-      let c2 = 0; for (let k = 0; k <= hiC; k++) c2 += cTot[k];
-      const rows = series.filter((s2) => existsOn(s2, x)).map((s2) => {
-        let cv = 0;
-        for (let k = 0; k <= hiC; k++) if (existsOn(s2, cDays[k])) cv += s2.val(cDays[k]);
-        return { name: s2.name, color: s2.color, cum: f(cv) };
-      }).filter((r2) => r2.cum !== f(0));
-      cumTip = { left: tipLeft(hiC, ncd), guide: guideLeft(hiC, ncd), date: dateOf(x), cum: f(c2), day: f(cTot[hiC]), rows };
-    }
-    const hiM = hv && hv.c === 'ms' ? Math.min(hv.i, nmd - 1) : -1;
-    if (hiM >= 0) {
-      const x = mDays[hiM];
-      const t = mTot[hiM] || 1;
-      msTip = {
-        left: tipLeft(hiM, nmd), guide: guideLeft(hiM, nmd), date: dateOf(x),
-        rows: series.filter((s) => existsOn(s, x)).map((s) => ({ name: s.name, color: s.color, pct: (s.val(x) / t * 100).toFixed(1) + '%', val: f(s.val(x)) })),
-      };
-    }
-
-    // ── QUOTE_UPDATE_BURN (MON, not USD): the gas each venue's own keeper
-    // spends keeping quotes fresh. Owns its OWN from→to window + D/W/M
-    // granularity + x-axis — fully independent of the daily chart. Venues
-    // appear only when the server tracks a series for them — a venue that
-    // doesn't self-fund its price updates (taker-paid JIT) has no row, on
-    // purpose.
-    const gasByDay = new Map((d.gas?.days ?? []).map((g) => [g.utcDay, g.byVenue]));
-    const approx = new Set(d.gas?.approx ?? []);
-    const gasVenueIds = new Set<string>();
-    for (const g of d.gas?.days ?? []) for (const vid of Object.keys(g.byVenue)) gasVenueIds.add(vid);
-    const burnSeries = series.filter((s) => gasVenueIds.has(s.id));
-    const hasBurn = burnSeries.length > 0;
-    const gVal = (utc: string, vid: string) => gasByDay.get(utc)?.[vid]?.mon ?? 0;
-    const gTxs = (utc: string, vid: string) => gasByDay.get(utc)?.[vid]?.txs ?? 0;
-    const fMON = (m: number) => (m >= 1000 ? (m / 1000).toFixed(1) + 'K' : Math.round(m).toLocaleString()) + ' MON';
-    const bDaysW = allDays.slice(bWS, bWE + 1);
-    const bB = bucketDays(bDaysW, d.burnGran);
+    const { burnSeries, gVal, gTxs, approx } = gas;
+    const bB = bucketDays(allDays.slice(bWS, bWE + 1), d.burnGran);
     const nbB = bB.length;
     const burnShown = burnSeries.filter((s) => !hiddenBurn.has(s.id));
     const bGas = (b: Bucket, vid: string) => bSum(b, (x) => gVal(x.utcDay, vid));
     const bTot = bB.map((b) => burnShown.reduce((a, s) => a + bGas(b, s.id), 0));
     const bMax = maxOf(bTot) || 1;
-    const hiB = hv && hv.c === 'burn' ? Math.min(hv.i, nbB - 1) : -1;
-    const burnBars = bB.map((b, i) => ({
-      op: b.partial ? 0.5 : 1,
-      segs: burnShown.filter((s) => bGas(b, s.id) > 0).map((s) => ({ h: (bGas(b, s.id) / bMax * H).toFixed(1), color: s.color })),
-      bg: hiB === i ? 'var(--accent-dim)' : 'transparent',
-      onEnter: () => setHover({ c: 'burn', i }),
-    }));
-    const burnAxis = axisOf(bB, d.burnGran);
-    let burnTip = null;
-    if (hiB >= 0) {
-      const b = bB[hiB];
-      const monUsd = d.state?.monUsd ?? 0;
-      burnTip = {
-        left: tipLeft(hiB, nbB), date: bucketDate(b),
-        rows: burnShown.filter((s) => bGas(b, s.id) > 0)
-          .map((s) => ({ name: s.name, color: s.color, val: (approx.has(s.id) ? '≈' : '') + bGas(b, s.id).toFixed(1) + ' MON' })),
-        total: Math.round(bTot[hiB]).toLocaleString() + ' MON',
-        usd: monUsd > 0 ? '~$' + (bTot[hiB] * monUsd).toFixed(0) : '',
-      };
-    }
-    // summary table: the chart's LATEST bucket at this chart's own granularity,
-    // matching DAILY_VOLUME's table (it used to sum the whole burn window, so
-    // the D/W/M pills moved the bars and left the numbers alone).
     const burnScope = bB[nbB - 1];
-    const burnRows = burnSeries.map((s) => {
-      const tot = bSum(burnScope, (x) => gVal(x.utcDay, s.id));
-      const ups = bSum(burnScope, (x) => gTxs(x.utcDay, s.id));
-      return { id: s.id, name: s.name, color: s.color, burn: (approx.has(s.id) ? '≈' : '') + fMON(tot), updates: ups.toLocaleString(), hidden: hiddenBurn.has(s.id) };
-    });
     const burnTotal = burnSeries.reduce((a, s) => a + bSum(burnScope, (x) => gVal(x.utcDay, s.id)), 0);
-    const burnUpdatesTotal = burnSeries.reduce((a, s) => a + bSum(burnScope, (x) => gTxs(x.utcDay, s.id)), 0);
-    // burn per $1M of volume over the SAME bucket — the denominator MUST follow
-    // the numerator's scope, or one day's burn gets divided by a whole window's
-    // volume and the ratio reads an order of magnitude too low.
-    const bVol = bSum(burnScope, dayTotal);
-    const burnPerM = bVol > 0 ? (burnTotal / (bVol / 1e6)).toFixed(1) : '0';
-    const burnColHdr = `${bucketScope(burnScope, d.burnGran)} BURN`;
-
-    // ── brush / minimap: the FULL history as miniature total bars, window-tinted.
-    const aMax = maxOf(aTot) || 1;
-    const brushBars = allDays.map((x, i) => ({
-      h: Math.max(4, aTot[i] / aMax * 100).toFixed(1), // min height so quiet days stay visible
-      color: i >= wS && i <= wE ? 'var(--accent)' : 'var(--faint2)',
-    }));
-    const brushLeft = (nd > 1 ? wS / (nd - 1) * 100 : 0).toFixed(2);
-    const brushWidth = Math.max(1.5, nd > 1 ? (wE - wS) / (nd - 1) * 100 : 100).toFixed(2);
-    const brushStartLbl = mmdd(allDays[wS].utcDay);
-    const brushEndLbl = mmdd(allDays[wE].utcDay) + (allDays[wE].partial ? ' · now' : '');
-
-    // burn brush minimap: full-history TOTAL daily MON burn across all burn
-    // series (not just shown ones — the minimap is context, not a lens),
-    // tinted by the burn window. Same construction as the daily brush.
-    const bAllTot = allDays.map((x) => burnSeries.reduce((a, s) => a + gVal(x.utcDay, s.id), 0));
-    const bAllMax = maxOf(bAllTot) || 1;
-    const burnBrushBars = allDays.map((_, i) => ({
-      h: Math.max(4, bAllTot[i] / bAllMax * 100).toFixed(1), // min height so quiet days stay visible
-      color: i >= bWS && i <= bWE ? 'var(--accent)' : 'var(--faint2)',
-    }));
-    const burnBrushLeft = (nd > 1 ? bWS / (nd - 1) * 100 : 0).toFixed(2);
-    const burnBrushWidth = Math.max(1.5, nd > 1 ? (bWE - bWS) / (nd - 1) * 100 : 100).toFixed(2);
-    const burnBrushStartLbl = mmdd(allDays[bWS].utcDay);
-    const burnBrushEndLbl = mmdd(allDays[bWE].utcDay) + (allDays[bWE].partial ? ' · now' : '');
-
+    // the denominator MUST follow the numerator's scope, or one day's burn is divided by a whole window's volume
+    const bVol = bSum(burnScope, (x) => dayTotal(series, x));
+    const bx = brushOf(allDays, gas.bAllTot, gas.bAllMax, bWS, bWE);
     return {
-      volBars, volMaxLabel: f(maxT), volMidLabel: f(maxT / 2), volAxis: axis,
-      kAll: f(allTot), k7: f(last7),
-      k7chg: chg7 == null ? (last7 > 0 ? '▲ ∞%' : '▲ 0%') : (chg7 >= 0 ? '▲ ' : '▼ ') + Math.abs(chg7).toFixed(0) + '%',
-      k7css: chg7 == null ? (last7 > 0 ? C.green : C.faint2) : (chg7 >= 0 ? C.green : C.red),
-      kSwaps: swaps.toLocaleString(), kPeak: f(peakV), kPeakDay: peakDay,
-      kToday: f(todayT),
-      kTodayChg: todayChg == null ? (todayT > 0 ? '▲ ∞%' : '▲ 0%') : (todayChg >= 0 ? '▲ ' : '▼ ') + Math.abs(todayChg).toFixed(0) + '%',
-      kTodaycss: todayChg == null ? (todayT > 0 ? C.green : C.faint2) : (todayChg >= 0 ? C.green : C.red),
-      since,
-      legRows: totals.map((t) => ({ id: t.id, name: t.name, color: t.color, vol: f(t.tot), share: share(t.tot), hidden: hiddenVol.has(t.id) })),
-      legTotal: f(winTot), cumLine, cumArea, cumVenueLines, cumSigma: f(cum),
-      rangeLabel: bucketScope(volScope, dGran), volScopeSpan: bucketDate(volScope), brkLabel,
-      msBands,
-      msTopName: series[series.length - 1].name,
-      msTopPct: (series[series.length - 1].val(mLast) / lt * 100).toFixed(1) + '%',
-      msTopColor: msLabelColor(series[series.length - 1].color),
-      msBotName: series[0].name,
-      msBotPct: (series[0].val(mLast) / lt * 100).toFixed(1) + '%',
-      msBotColor: msLabelColor(series[0].color),
-      brk, brkTotalVol: f(kTot), brkTotalSwaps: brkSwapTotal.toLocaleString(),
-      volScopeNote: scopeNote,
-      ndCum: ncd, ndMs: nmd,
-      dailyTip, cumTip, msTip,
-      brushBars, brushLeft, brushWidth, brushStartLbl, brushEndLbl,
-      hasBurn, burnBars, burnAxis,
+      hasBurn: burnSeries.length > 0,
+      burnBars: bB.map((b) => ({
+        op: b.partial ? 0.5 : 1,
+        segs: burnShown.filter((s) => bGas(b, s.id) > 0).map((s) => ({ h: (bGas(b, s.id) / bMax * H).toFixed(1), color: s.color })),
+      })),
+      burnAxis: axisOf(bB, d.burnGran),
       burnMaxLabel: fMON(bMax), burnMidLabel: fMON(bMax / 2),
-      burnTip, burnRows,
-      burnTotal: fMON(burnTotal), burnUpdatesTotal: burnUpdatesTotal.toLocaleString(),
-      burnColHdr, burnPerM, burnScopeSpan: bucketDate(burnScope),
-      burnBrushBars, burnBrushLeft, burnBrushWidth, burnBrushStartLbl, burnBrushEndLbl,
+      burnTipAt: (i: number): BurnTip => {
+        const hi = Math.min(i, nbB - 1), b = bB[hi];
+        return {
+          left: tipLeft(hi, nbB), date: bucketDate(b),
+          rows: burnShown.filter((s) => bGas(b, s.id) > 0)
+            .map((s) => ({ name: s.name, color: s.color, val: (approx.has(s.id) ? '≈' : '') + bGas(b, s.id).toFixed(1) + ' MON' })),
+          total: Math.round(bTot[hi]).toLocaleString() + ' MON', mon: bTot[hi],
+        };
+      },
+      burnRows: burnSeries.map((s) => {
+        const tot = bSum(burnScope, (x) => gVal(x.utcDay, s.id));
+        const ups = bSum(burnScope, (x) => gTxs(x.utcDay, s.id));
+        return { id: s.id, name: s.name, color: s.color, burn: (approx.has(s.id) ? '≈' : '') + fMON(tot), updates: ups.toLocaleString(), hidden: hiddenBurn.has(s.id) };
+      }),
+      burnTotal: fMON(burnTotal),
+      burnUpdatesTotal: burnSeries.reduce((a, s) => a + bSum(burnScope, (x) => gTxs(x.utcDay, s.id)), 0).toLocaleString(),
+      burnColHdr: `${bucketScope(burnScope, d.burnGran)} BURN`,
+      burnPerM: bVol > 0 ? (burnTotal / (bVol / 1e6)).toFixed(1) : '0',
+      burnScopeSpan: bucketDate(burnScope),
+      burnBrushBars: bx.bars,
+      burnBrushLeft: bx.left, burnBrushWidth: bx.width, burnBrushStartLbl: bx.start, burnBrushEndLbl: bx.end,
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d.volume, d.gas, d.theme, d.displayVenues, wS, wE, cS, cE, mS, mE, kS, kE, bWS, bWE, d.volGran, d.burnGran, hover, hiddenVol, hiddenBurn]);
+  }, [bare, allDays, series, gas, bWS, bWE, d.burnGran, hiddenBurn]);
 
-  // svg charts: cursor-x → nearest day index (round(frac × (n−1))) using EACH
-  // chart's own point count (their windows differ in length); only re-render
-  // when the index or chart changes, not on every mousemove pixel.
-  const svgHover = (chart: 'cum' | 'ms') => (e: React.MouseEvent) => {
-    const n = chart === 'cum' ? vm.ndCum : vm.ndMs;
-    if (!n) return;
-    const r = e.currentTarget.getBoundingClientRect();
-    const fr = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-    const i = Math.round(fr * (n - 1));
-    if (!hover || hover.c !== chart || hover.i !== i) setHover({ c: chart, i });
-  };
-  const leave = () => { if (hover) setHover(null); };
+  const vm = useMemo(() => ({ ...kpi, ...brush, ...daily, ...cum, ...ms, ...brk, ...burn }), [kpi, brush, daily, cum, ms, brk, burn]);
+  const monUsd = d.state?.monUsd ?? 0;
+
+  const svgMove = (chart: 'cum' | 'ms', n: number) => (e: React.MouseEvent) => { if (n) hv.track(chart, e.currentTarget, e.clientX, n); };
 
   // shared tooltip chrome (theme overlay bg, bordered, never intercepts the mouse)
   const tipBox: React.CSSProperties = {
@@ -654,7 +577,7 @@ export function VolumeTab() {
   const granPills = (key: 'volGran' | 'burnGran') => (
     <div style={{ display: 'flex', gap: 3 }}>
       {GRANS.map((g) => (
-        <button key={g} type="button" aria-pressed={d[key] === g} onClick={() => { d.set(key, g); setHover(null); }} style={pill(d[key] === g, true)}>{g}</button>
+        <button key={g} type="button" aria-pressed={d[key] === g} onClick={() => { d.set(key, g); hv.set(null); }} style={pill(d[key] === g, true)}>{g}</button>
       ))}
     </div>
   );
@@ -706,7 +629,7 @@ export function VolumeTab() {
         <i style={{ position: 'absolute', bottom: -1, right: -1, width: 8, height: 8, borderBottom: `1px solid ${C.purple}`, borderRight: `1px solid ${C.purple}` }} />
         <div style={panelHdr}>
           <div>
-            <span style={{ color: C.purple }}>~</span> <span style={{ color: C.text, fontWeight: 600 }}>DAILY_VOLUME</span> <span style={{ color: C.faint }}>USD notional by venue · UTC buckets · {vm.volScopeNote}</span>
+            <span style={{ color: C.purple }}>~</span> <span style={{ color: C.text, fontWeight: 600 }}>DAILY_VOLUME</span> <span style={{ color: C.faint }}>USD notional by venue · UTC buckets · {volScopeNote}</span>
           </div>
           {granPills('volGran')}
         </div>
@@ -716,21 +639,11 @@ export function VolumeTab() {
           <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
             <div style={{ position: 'absolute', top: -2, left: 0, fontSize: 8.5, color: C.faint2 }}>{vm.volMaxLabel}</div>
             <div style={{ position: 'absolute', top: 72, left: 0, fontSize: 8.5, color: C.faint2 }}>{vm.volMidLabel}</div>
-            <div onMouseLeave={leave} style={{ display: 'flex', alignItems: 'flex-end', gap: 1.5, height: 150, paddingLeft: 42, borderBottom: `1px solid ${C.line}` }}>
-              {vm.volBars.map((b, i) => (
-                // stretch + column-reverse: segments anchor at the bottom while the
-                // container fills the plot height — the hover wash + hit-target span
-                // the full column, not just the stack.
-                <div key={i} onMouseEnter={b.onEnter}
-                  style={{ display: 'flex', flexDirection: 'column-reverse', justifyContent: 'flex-start', alignSelf: 'stretch', flex: 1, gap: 1, opacity: b.op, background: b.bg }}>
-                  {b.segs.map((s, j) => <div key={j} style={{ height: `${s.h}px`, background: s.color }} />)}
-                </div>
-              ))}
-            </div>
-            {vm.dailyTip && (
-              <div style={{ ...tipBox, top: 12, left: `${vm.dailyTip.left}%`, minWidth: 168 }}>
-                <div style={{ fontSize: 9, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line2}` }}>{vm.dailyTip.date}</div>
-                {vm.dailyTip.rows.map((r) => (
+            <HoverBars h={hv} chart="daily" bars={vm.volBars} />
+            <Tip h={hv} chart="daily" at={vm.dailyTipAt}>{(t) => (
+              <div style={{ ...tipBox, top: 12, left: `${t.left}%`, minWidth: 168 }}>
+                <div style={{ fontSize: 9, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line2}` }}>{t.date}</div>
+                {t.rows.map((r) => (
                   <div key={r.name} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, padding: '4px 0 0' }}>
                     <span style={{ width: 8, height: 8, borderRadius: 2, background: r.color, flex: 'none' }} />
                     <span style={{ color: C.text2 }}>{r.name}</span>
@@ -738,10 +651,10 @@ export function VolumeTab() {
                   </div>
                 ))}
                 <div style={{ display: 'flex', fontSize: 10.5, paddingTop: 5, marginTop: 5, borderTop: `1px solid ${C.line2}` }}>
-                  <span style={{ color: C.dim }}>TOTAL</span><span style={{ marginLeft: 'auto', color: C.text, fontWeight: 600 }}>{vm.dailyTip.total}</span>
+                  <span style={{ color: C.dim }}>TOTAL</span><span style={{ marginLeft: 'auto', color: C.text, fontWeight: 600 }}>{t.total}</span>
                 </div>
               </div>
-            )}
+            )}</Tip>
             <div style={{ position: 'relative', height: 14, marginTop: 4, marginLeft: 42 }}>
               {vm.volAxis.map((a, i) => (
                 <div key={i} style={{ position: 'absolute', left: a.left, transform: 'translateX(-50%)', fontSize: 8.5, color: C.faint2 }}>{a.label}</div>
@@ -808,18 +721,11 @@ export function VolumeTab() {
             <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
               <div style={{ position: 'absolute', top: -2, left: 0, fontSize: 8.5, color: C.faint2 }}>{vm.burnMaxLabel}</div>
               <div style={{ position: 'absolute', top: 72, left: 0, fontSize: 8.5, color: C.faint2 }}>{vm.burnMidLabel}</div>
-              <div onMouseLeave={leave} style={{ display: 'flex', alignItems: 'flex-end', gap: 1.5, height: 150, paddingLeft: 42, borderBottom: `1px solid ${C.line}` }}>
-                {vm.burnBars.map((b, i) => (
-                  <div key={i} onMouseEnter={b.onEnter}
-                    style={{ display: 'flex', flexDirection: 'column-reverse', justifyContent: 'flex-start', alignSelf: 'stretch', flex: 1, gap: 1, opacity: b.op, background: b.bg }}>
-                    {b.segs.map((s, j) => <div key={j} style={{ height: `${s.h}px`, background: s.color }} />)}
-                  </div>
-                ))}
-              </div>
-              {vm.burnTip && (
-                <div style={{ ...tipBox, top: 12, left: `${vm.burnTip.left}%`, minWidth: 180 }}>
-                  <div style={{ fontSize: 9, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line2}` }}>{vm.burnTip.date}</div>
-                  {vm.burnTip.rows.map((r) => (
+              <HoverBars h={hv} chart="burn" bars={vm.burnBars} />
+              <Tip h={hv} chart="burn" at={vm.burnTipAt}>{(t) => (
+                <div style={{ ...tipBox, top: 12, left: `${t.left}%`, minWidth: 180 }}>
+                  <div style={{ fontSize: 9, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line2}` }}>{t.date}</div>
+                  {t.rows.map((r) => (
                     <div key={r.name} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, padding: '4px 0 0' }}>
                       <span style={{ width: 8, height: 8, borderRadius: 2, background: r.color, flex: 'none' }} />
                       <span style={{ color: C.text2 }}>{r.name}</span>
@@ -828,11 +734,11 @@ export function VolumeTab() {
                   ))}
                   <div style={{ display: 'flex', alignItems: 'baseline', fontSize: 10.5, paddingTop: 5, marginTop: 5, borderTop: `1px solid ${C.line2}` }}>
                     <span style={{ color: C.dim }}>TOTAL</span>
-                    <span style={{ marginLeft: 'auto', color: C.text, fontWeight: 600 }}>{vm.burnTip.total}</span>
-                    {vm.burnTip.usd && <span style={{ color: C.faint, fontSize: 9, marginLeft: 6 }}>{vm.burnTip.usd}</span>}
+                    <span style={{ marginLeft: 'auto', color: C.text, fontWeight: 600 }}>{t.total}</span>
+                    {monUsd > 0 && <span style={{ color: C.faint, fontSize: 9, marginLeft: 6 }}>{'~$' + (t.mon * monUsd).toFixed(0)}</span>}
                   </div>
                 </div>
-              )}
+              )}</Tip>
               <div style={{ position: 'relative', height: 14, marginTop: 4, marginLeft: 42 }}>
                 {vm.burnAxis.map((a, i) => (
                   <div key={i} style={{ position: 'absolute', left: a.left, transform: 'translateX(-50%)', fontSize: 8.5, color: C.faint2 }}>{a.label}</div>
@@ -891,7 +797,7 @@ export function VolumeTab() {
             <div><span style={{ color: C.purple }}>■</span> <span style={{ color: C.text, fontWeight: 600 }}>CUMULATIVE_VOLUME</span></div>
             {dateRange(d.cumFrom ?? isoAt(0), d.cumTo ?? isoAt(nAll - 1), dcSet('cumFrom'), dcSet('cumTo'), dcReset('cumFrom', 'cumTo'))}
           </div>
-          <div onMouseMove={svgHover('cum')} onMouseLeave={leave} style={{ position: 'relative', padding: '14px 14px 10px' }}>
+          <div onMouseMove={svgMove('cum', vm.ndCum)} onMouseLeave={hv.leave} style={{ position: 'relative', padding: '14px 14px 10px' }}>
             <svg viewBox="0 0 1000 260" preserveAspectRatio="none" style={{ display: 'block', width: '100%', height: 230 }}>
               <defs>
                 {/* SVG presentation attrs can't use var() — theme via style instead. */}
@@ -909,14 +815,14 @@ export function VolumeTab() {
                   the bright theme, so a venue color it must never be. */}
               <path d={vm.cumLine} fill="none" style={{ stroke: 'var(--text-strong)', strokeWidth: 2 }} vectorEffect="non-scaling-stroke" />
             </svg>
-            {vm.cumTip && (
+            <Tip h={hv} chart="cum" at={vm.cumTipAt}>{(t) => (
               <>
-                <div style={{ position: 'absolute', top: 14, bottom: 20, left: `${vm.cumTip.guide}%`, width: 1, background: 'var(--accent)', opacity: 0.55, pointerEvents: 'none' }} />
-                <div style={{ ...tipBox, top: 20, left: `${vm.cumTip.left}%`, minWidth: 150 }}>
-                  <div style={{ fontSize: 9, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line2}` }}>{vm.cumTip.date}</div>
-                  <div style={{ display: 'flex', fontSize: 10.5, paddingTop: 5 }}><span style={{ color: C.dim }}>CUMULATIVE</span><span style={{ marginLeft: 'auto', color: C.text, fontWeight: 600 }}>{vm.cumTip.cum}</span></div>
-                  <div style={{ display: 'flex', fontSize: 10.5, paddingTop: 4 }}><span style={{ color: C.dim }}>DAY VOL</span><span style={{ marginLeft: 'auto', color: C.text }}>{vm.cumTip.day}</span></div>
-                  {vm.cumTip.rows.map((r) => (
+                <div style={{ position: 'absolute', top: 14, bottom: 20, left: `${t.guide}%`, width: 1, background: 'var(--accent)', opacity: 0.55, pointerEvents: 'none' }} />
+                <div style={{ ...tipBox, top: 20, left: `${t.left}%`, minWidth: 150 }}>
+                  <div style={{ fontSize: 9, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line2}` }}>{t.date}</div>
+                  <div style={{ display: 'flex', fontSize: 10.5, paddingTop: 5 }}><span style={{ color: C.dim }}>CUMULATIVE</span><span style={{ marginLeft: 'auto', color: C.text, fontWeight: 600 }}>{t.cum}</span></div>
+                  <div style={{ display: 'flex', fontSize: 10.5, paddingTop: 4 }}><span style={{ color: C.dim }}>DAY VOL</span><span style={{ marginLeft: 'auto', color: C.text }}>{t.day}</span></div>
+                  {t.rows.map((r) => (
                     <div key={r.name} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, paddingTop: 4 }}>
                       <span style={{ width: 7, height: 7, borderRadius: 2, background: r.color, flex: 'none' }} />
                       <span style={{ color: C.text2 }}>{r.name}</span>
@@ -925,7 +831,7 @@ export function VolumeTab() {
                   ))}
                 </div>
               </>
-            )}
+            )}</Tip>
             <div style={{ position: 'absolute', top: 14, right: 16, fontSize: 11, color: C.textStrong, fontWeight: 600 }}>Σ {vm.cumSigma}</div>
           </div>
         </div>
@@ -935,16 +841,16 @@ export function VolumeTab() {
             <div><span style={{ color: C.purple }}>◆</span> <span style={{ color: C.text, fontWeight: 600 }}>MARKET_SHARE</span> <span style={{ color: C.faint }}>% of daily volume</span></div>
             {dateRange(d.msFrom ?? isoAt(0), d.msTo ?? isoAt(nAll - 1), dcSet('msFrom'), dcSet('msTo'), dcReset('msFrom', 'msTo'))}
           </div>
-          <div onMouseMove={svgHover('ms')} onMouseLeave={leave} style={{ position: 'relative', padding: '14px 14px 10px' }}>
+          <div onMouseMove={svgMove('ms', vm.ndMs)} onMouseLeave={hv.leave} style={{ position: 'relative', padding: '14px 14px 10px' }}>
             <svg viewBox="0 0 1000 260" preserveAspectRatio="none" style={{ display: 'block', width: '100%', height: 230 }}>
               {vm.msBands.map((band, i) => <path key={i} d={band.path} fill={band.color} fillOpacity="0.82" />)}
             </svg>
-            {vm.msTip && (
+            <Tip h={hv} chart="ms" at={vm.msTipAt}>{(t) => (
               <>
-                <div style={{ position: 'absolute', top: 14, bottom: 14, left: `${vm.msTip.guide}%`, width: 1, background: C.panel, opacity: 0.8, pointerEvents: 'none' }} />
-                <div style={{ ...tipBox, top: 20, left: `${vm.msTip.left}%`, minWidth: 172 }}>
-                  <div style={{ fontSize: 9, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line2}` }}>{vm.msTip.date}</div>
-                  {vm.msTip.rows.map((r) => (
+                <div style={{ position: 'absolute', top: 14, bottom: 14, left: `${t.guide}%`, width: 1, background: C.panel, opacity: 0.8, pointerEvents: 'none' }} />
+                <div style={{ ...tipBox, top: 20, left: `${t.left}%`, minWidth: 172 }}>
+                  <div style={{ fontSize: 9, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line2}` }}>{t.date}</div>
+                  {t.rows.map((r) => (
                     <div key={r.name} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, padding: '4px 0 0' }}>
                       <span style={{ width: 8, height: 8, borderRadius: 2, background: r.color, flex: 'none' }} />
                       <span style={{ color: C.text2 }}>{r.name}</span>
@@ -954,7 +860,7 @@ export function VolumeTab() {
                   ))}
                 </div>
               </>
-            )}
+            )}</Tip>
             <div style={{ position: 'absolute', top: 18, right: 16, fontSize: 9, color: vm.msTopColor }}>{vm.msTopName} {vm.msTopPct}</div>
             <div style={{ position: 'absolute', bottom: 34, right: 16, fontSize: 9, color: vm.msBotColor }}>{vm.msBotName} {vm.msBotPct}</div>
           </div>

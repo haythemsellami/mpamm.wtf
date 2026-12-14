@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtAmt, fmtAmtFull, fmtLag, fmtPx, fmtUsd, fmtVolUsd, takerFeeLabel } from './format';
+import { fmtAmt, fmtAmtFull, fmtLag, fmtPx, fmtUsd, fmtVolUsd, pathOf, segs, takerFeeLabel } from './format';
 
 /**
  * With the token's decimals, an amount is rendered EXACTLY as it traded —
@@ -237,5 +237,12 @@ describe('fmtLag — the header chip for a fill tail that is behind', () => {
   });
   it('prints days from two days on', () => {
     expect(fmtLag(306_476_100)).toBe('3.5d');   // 1,021,587 blocks × 300 ms
+  });
+});
+
+describe('pathOf/segs', () => {
+  it('joins 0.1-resolution points', () => {
+    expect(pathOf([[0, 1.04], [10.06, 2]])).toBe('M0.0,1.0 L10.1,2.0');
+    expect(segs([[1, 2]])).toBe('1.0,2.0');
   });
 });
