@@ -26,6 +26,9 @@ const ASSET_PX: Record<string, number> = { MON: 0.01928, BTC: 98000, ETH: 3500, 
 };
 const BASE_MON = ASSET_PX.MON;
 
+const SIM_FILLS_MAX = 6000; // ~16 min of the live stream at ~6 swaps/s; the ~360 seeded fills age out as live fills arrive
+/** swaps per quote tick: 3 × 1000 / QUOTE_INTERVAL_MS ≈ 6 swaps/s at the 500 ms default */
+const SIM_SWAPS_PER_TICK = Math.min(3, MARKETS.length);
 interface SimFill extends Fill { bornMs: number; curveBps: number[] }
 /** `capDecades` = how many log10 decades above $100 this venue can still fill
  *  in full — its quoted depth cap, the thing BID_ASK_DEPTH draws a leg up to. */
@@ -82,7 +85,9 @@ export class SimDataSource extends BaseSource {
   private chg = 2.3;
   private block = 84_500_000;
   private days: DailyVolume[] = [];
-  private fills: SimFill[] = [];
+  private fills: Fill[] = [];
+  /** Markout curves, kept apart from `fills` so getFills never has to strip them. */
+  private curves = new Map<string, number[]>();
   private timer?: ReturnType<typeof setInterval>;
   private pools: Record<string, string> = {};
   private addrs: string[] = [];
@@ -149,7 +154,8 @@ export class SimDataSource extends BaseSource {
       },
     };
   }
-  getFills(): Fill[] { return this.fills.map(stripFill); }
+  getFills(): Fill[] { return this.fills; }
+  lastFillTs(): number | undefined { return this.fills.at(-1)?.ts; }
   async fullQuoteSnapshot(): Promise<QuoteSnapshot> {
     return this.getQuotes();
   }
@@ -371,13 +377,15 @@ export class SimDataSource extends BaseSource {
    *  sign below derives from them, so a caller must not relabel a fill made
    *  for another. */
   private makeFill(ageSec: number, big: boolean, pin?: { market: string; venueId?: string; side?: Side }): SimFill {
-    const market = pin?.market ?? MARKETS[Math.floor(Math.random() * MARKETS.length)];
+    // half of all flow lands on the first three markets, so the default charts see a steady stream
+    const n = Math.random() < 0.5 ? 3 : MARKETS.length;
+    const market = pin?.market ?? MARKETS[Math.floor(Math.random() * n)];
     const side: Side = pin?.side ?? (Math.random() < 0.5 ? 'buy' : 'sell');
     const v = this.display.find((d) => d.id === pin?.venueId)
       ?? (this.display.length ? wpick(this.display, this.weights()) : this.venues[0]);
     const cr = Math.random();
     const cat: FillCategory = cr < 0.14 ? 'ROUTER' : cr < 0.22 ? 'AGG' : cr < 0.34 ? 'CEX/DEX' : 'DIRECT';
-    const usd = big ? 60000 + Math.random() * 640000 : (Math.random() < 0.72 ? 50 + Math.random() * 9000 : 9000 + Math.random() * 90000);
+    const usd = big ? 60000 + Math.random() * 640000 : 50 * Math.exp(Math.random() * Math.log(1800));
     // execPx is quote units per base unit (the @shared Fill contract): a
     // market quoted in a crypto asset divides by that asset's USD price.
     // baseAmount is then derived from usd through the quote leg, so usd,
@@ -437,30 +445,39 @@ export class SimDataSource extends BaseSource {
   }
 
   protected override curveOf(fillId: string): number[] | null {
-    return this.fills.find((f) => f.id === fillId)?.curveBps ?? null;
+    return this.curves.get(fillId) ?? null;
+  }
+
+  /** Stores the public fill and keeps its curve aside; the cap drops the oldest. */
+  private recordFill(f: SimFill): void {
+    const { bornMs: _born, curveBps, ...fill } = f;
+    this.fills.push(fill);
+    this.curves.set(f.id, curveBps);
+    if (this.fills.length > SIM_FILLS_MAX) {
+      const old = this.fills.shift();
+      if (old) this.curves.delete(old.id);
+    }
   }
 
   private seedFills(): void {
     for (let i = 0; i < 260; i++) {
       const f = this.makeFill(Math.random() * 86400, Math.random() < 0.18);
-      this.fills.push(f);
-      if (Math.random() < 0.12) this.fills.push(this.companion(f));
+      this.recordFill(f);
+      if (Math.random() < 0.12) this.recordFill(this.companion(f));
     }
     const recent: SimFill[] = [];
     for (let i = 0; i < 48; i++) recent.push(this.makeFill(Math.random() * 85, Math.random() < 0.12));
     recent.sort((a, b) => a.bornMs - b.bornMs);
-    this.fills.push(...recent);
-    this.fills.sort((a, b) => a.bornMs - b.bornMs);
-    if (this.fills.length > 360) this.fills = this.fills.slice(-360);
+    for (const f of recent) this.recordFill(f);
+    this.fills.sort((a, b) => a.ts - b.ts);
   }
 
   private spawnFill(): void {
-    if (Math.random() < 0.55) {
-      const f = this.makeFill(0, Math.random() < 0.14);
+    for (let i = 0; i < SIM_SWAPS_PER_TICK; i++) {
+      const f = this.makeFill(0, Math.random() < 0.05);
       const legs = Math.random() < 0.1 ? [f, this.companion(f)] : [f];
       for (const leg of legs) {
-        this.fills.push(leg);
-        if (this.fills.length > 360) this.fills.shift();
+        this.recordFill(leg);
         this.emitMsg({ ch: 'fill', data: stripFill(leg) });
       }
     }
