@@ -48,7 +48,7 @@ replays read the hosted archives (their URLs in the unit's env file since 2026-1
 | M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | — | Shadow run under `mpamm.service` since 11-30; 7-day count and parity loop stopped 12-02 (the beta replaces them) |
 | M9 | Quote engine | 3 | M3, M4 | — | Built, with depth curves |
 | M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | — | All 11 ported and identical; p90 over local `monad-rpc` hit 95–120 ms (450 ms/block across 4 cores) → solved by M17 |
-| M17 | Zero-RPC quoting (`CallExecutor` + `monad-evm2` `StateMirror`) | 3 | M10 | — | In progress (promoted 2026-12-14): quotes read through `CallExecutor` (`RpcExecutor` today) and `monad-evm2` builds in the build image (12-14); next the live state-diff volume, the ring, `mpamm-evm`, then ThogAMM + Uniswap v4 behind shadow parity |
+| M17 | Zero-RPC quoting (`CallExecutor` + `monad-evm2` `StateMirror`) | 3 | M10 | — | In progress (promoted 2026-12-14): the ring copies state diffs, quote reads route per venue, and `mpamm-evm` is wired in behind `evm_venues` (empty); all 11 venues identical in process and on the node at one block (12-14). Next: ThogAMM + Uniswap v4 in process on the host under full shadow parity |
 | M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported, byte budget locked; REST parity converging (leaderboards) |
 | M12 | Frontend on the service | 4 | M11, M17 | — | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream (11-29), today's protocol kept (11-30); 200 ms latency target waits on M17 |
 | M13 | Data migration and replication | 4 | M8 | object storage bucket | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; a replay through the hosted archives identical (12-01); the bucket left |
@@ -563,22 +563,46 @@ logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
         access_index)` before emitting `Output::Executed` (unit tests for out-of-order txns,
         forks, and ring gaps). An access the block can't place makes it incomplete, and a
         gap, expired payload, reopen or record error also emits `Output::Lost` at once
-- [ ] Build `service/crates/evm/` (`mpamm-evm`):
-  - [ ] `StateMirror`: `FinalizedBase` + per-proposal `ProposedOverlay` chain keyed by
-        `block_id` / `parent_hash`, immutable `CodeStore` by `code_hash`, 256-block hash
-        ring, and two-phase `watch_gen` hydration (always seeding `FinalizedBase` pinned to
-        the finalized block's hash once `finalized.watch_gen >= since_gen`, never from a
-        `Proposed` block)
-  - [ ] `EvmExecutor`: `MonadEvmFactory` + `MonadHardfork::from_chain_and_timestamp(143, ts)`
-        (`MonadTen` MIP-8/MIP-3/precompile parity), `tx.origin == caller == spec.from.unwrap_or(Address::ZERO)`,
-        `CALL_GAS = 8_000_000`, `evm.transact(&tx)?.discard()`, running on a dedicated
-        `rayon` thread pool so Tokio I/O is never starved
-  - [ ] Per-venue `dirty`-slot short-circuit (skip unchanged pools when `!time_sensitive` or
-        `block.timestamp` did not advance)
-  - [ ] Fail-closed invalidation on ring `Gap` / `Expired` / `RecordError` / fallback switch
-        and async shadow parity sampling (`evm_shadow_sample`, `quote.evm.mismatch` note +
-        auto-demotion to `RpcExecutor`)
-- [ ] Enable `evm_venues = ["thogamm", "uniswap"]` in `mpamm.toml` with 100% shadow parity
+- [x] Build `service/crates/evm/` (`mpamm-evm`) and wire it into `mpamm` behind
+      `evm_venues` (empty by default: each venue is opted in), `evm_shadow_sample` (0 to 1)
+      and `evm_threads`. Done 2026-12-14: `mpamm-tools evm-parity` quoted all 11 venues at
+      final block 130,826,595 on the public node (monad-rpc 0.16.7), in process and on the
+      node: 1,588 calls identical byte for byte (827 returns, 761 reverts, no error), every
+      one answered in process once warm, and all 475 rows and the one storage read
+      identical. ThogAMM's 1,224 calls and Uniswap v4's 160 legs matched again at
+      130,825,176 and 130,828,526. Metric made no call (discovery found no pool with an
+      oracle price), and Clober, Crystal and Lunarbase quoted no row on either side (books
+      2,826 bps from mid, a paused pool); their calls matched. Running every call afresh
+      on 4 EVM threads in a 4-vCPU orb with nothing else running took 27 ms for Uniswap v4
+      and 136 ms for ThogAMM (0.44 ms a call a thread); how often answers are reused, and
+      so each venue's p90 on the host, is the first rollout's to measure
+  - [x] `StateMirror`: a base at the newest final block, each entry read pinned to its hash
+        (never from a proposal) when a quote first needs it; an overlay per proposal keyed by
+        `block_id`, chained by `parent_hash` and carrying its own `BlockEnv`; code by
+        `code_hash`; the last 256 block hashes; and two-phase `watch_gen` warming (a key is
+        served once the base and every proposal above it were read with a watch set holding
+        it; a new slot of a contract followed whole is read at the base at once). Registry
+        tokens are followed by slot; Uniswap v4's `PoolManager` whole (0.74 swaps a block).
+        A `code_hash` the ring reports that the base disagrees with has the base read the
+        account again; an account created in a proposal or named by an EIP-7702
+        authorization is answered by the node until a final block, never served stale
+  - [x] `EvmExecutor`: `MonadEvmFactory` + `MonadHardfork::from_chain_and_timestamp(143, ts)`,
+        `tx.origin == caller == spec.from.unwrap_or(Address::ZERO)`, each call's own gas
+        (`CALL_GAS = 8_000_000`), base fee 0 and no nonce, balance or fee checks, state
+        discarded after each call, on its own `rayon` pool bridged with `oneshot`. As probed
+        on the public node and asserted in its tests: `BASEFEE` and `GASPRICE` read 0, caller
+        and origin, out of gas as `-32603 out of gas`, other halts and empty reverts as a
+        bare `execution reverted`, revert reasons worded as the node words them, `BLOCKHASH`
+  - [x] Per-venue `dirty`-slot short-circuit, per call: a call reuses its last answer while
+        every key it read holds what it saw and every block field it read (`TIMESTAMP`,
+        `NUMBER` or `BLOCKHASH`, `COINBASE`, `PREVRANDAO`, `GASLIMIT`, seen by an inspector)
+        is unchanged, so no venue declares a `time_sensitive` hint
+  - [x] Fail-closed invalidation on a ring gap, expired payload, record error or reopen
+        (`Output::Lost`), a final block the ring couldn't deliver (`Output::Missing`) and
+        entering fallback mode, and async shadow parity sampling (`evm_shadow_sample`: a
+        `quote.evm.mismatch` note, the `evm_mismatch` alert, and the venue back on
+        `RpcExecutor` until a restart; errors on either side aren't compared)
+- [ ] Enable `evm_venues = ["thogamm", "uniswap-v4"]` in `mpamm.toml` with 100% shadow parity
       on staging/beta for 24 h; verify 0 mismatches and measure `monad-rpc` CPU drop and
       quote p90
 - [ ] Enable `EvmExecutor` for all 11 venues, lower `evm_shadow_sample` to 1%, and move
