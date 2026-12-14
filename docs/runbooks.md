@@ -35,7 +35,7 @@ during a node outage).
 | `unrepaired_gap` | A block the ring lost can't be read over RPC | Read `pipeline.held`. A block older than the node's history (it starts at its last state sync) needs the archive URL (`archive_url_env`). The pipeline holds; it never skips |
 | `no_final_commit` | Nothing committed for 3 s | With `node_behind`: the node. Alone: read `pipeline.held` and the notes (a venue `NotReady` asks for a rediscovery at once, then holds) |
 | `venue_outage` | A venue published no quote in a minute | The message counts the minute's jobs. `failed`: `quotes.<venue>.lastError` names the cause (a revert names its reason). Only `late` (past the deadline) or `busy` (its previous job still running): no error, its reads are too slow for the deadline. Time it alone with `mpamm-tools quote-at`; if the venue is running via `RpcExecutor`, `concurrent requests limit` errors mean `monad-rpc`'s `eth_call` pool is saturated (`monad-rpc` defaults: 1,000 concurrent, 2 executor threads). If running via `EvmExecutor`, check CPU contention on the EVM `rayon` pool or repeated cold-hydration stalls. Its trades still decode |
-| `evm_mismatch` | The shadow check (`evm_shadow_sample`) saw a call answered in process differ from the local node's answer (`quote.evm.mismatch`) | Never a 503: the venue already reads the node again, until a restart, so viewers see the node's quotes. Read `evm.mismatches` on health (block, call, both answers), take the venue out of `evm_venues` before the next deploy, and see *In-process quoting* |
+| `evm_mismatch` | The shadow check (`evm_shadow_sample`) saw a call or storage read answered in process differ from the local node's answer (`quote.evm.mismatch`) | Never a 503: the venue already reads the node again, until a restart, so viewers see the node's quotes. Read `evm.mismatches` on health (block, read, both answers), take the venue out of `evm_venues` before the next deploy, and see *In-process quoting* |
 | `replication_down` | The database isn't being copied off the host: replication off (no replica URL), the copier down for 30 s, a copier error in the last minute with no recovery since, or its position (or uploads) still for 2 min while the store commits | Read `replication` on health (`lastExit`, `lastError`) and the `replication.warn` notes. Never a 503: quotes and trades carry on. See *Replication and restore* |
 
 ## Deploy and roll back
@@ -137,8 +137,8 @@ To move a venue in process:
    ```
 
 2. Add it to `evm_venues` in `service/deploy/mpamm.toml` with `evm_shadow_sample = 1.0`
-   (the node answers every in-process batch too, off the quote's path, and the answers
-   are compared call by call), and deploy.
+   (every in-process batch is sampled: the node answers it too, off the quote's path, one
+   check per venue at a time, and every call and storage read is compared), and deploy.
 3. Watch `evm` on health for a day: `mismatched` stays 0, and once the venue is warm
    `byNode` grows only after the mirror loses events. Then lower `evm_shadow_sample` to
    0.01.
@@ -148,15 +148,19 @@ curl -s 127.0.0.1:8787/api/health | jq '.evm | {mirror: (.mirror | {baseBlock, p
 ```
 
 - **A difference sends the venue back to the node until a restart**: the `evm_mismatch`
-  alert (with the venue), a `quote.evm.mismatch` note, and the call (block, target,
-  selector, both answers) in `evm.mismatches`. Errors on either side (out of gas, a failed
-  read) aren't compared. Take the venue out of `evm_venues` before the next deploy,
+  alert (with the venue), a `quote.evm.mismatch` note, and the read (block, contract, call
+  selector or storage slot, both answers) in `evm.mismatches`. Running out of gas on one
+  side only is a difference; the node's other errors (a failed read, a revert it words its
+  own way) aren't compared. Take the venue out of `evm_venues` before the next deploy,
   reproduce with `evm-parity --block <n>` at the block named while the node still holds
   it, fix, and add it back.
 - `evm.mirror.invalidations` and `lastInvalidation` count and name what the mirror lost (a
   ring gap, a record error, a final block the ring couldn't deliver, fallback mode).
   Nothing to do: in-process venues read the node until the next final block seeds it.
-- `evm_threads` (default 4) sizes the EVM's own thread pool.
+- `evm_threads` (default 4) sizes the EVM's own thread pool. A pass past its deadline stops
+  at its next read, and one pass per venue at a time reads state the mirror doesn't follow
+  yet (another job's calls that need it count in `byNode` and `cold`), so warming never
+  stacks reads of the node on the pool.
 
 ## History repairs
 

@@ -599,9 +599,10 @@ logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
         is unchanged, so no venue declares a `time_sensitive` hint
   - [x] Fail-closed invalidation on a ring gap, expired payload, record error or reopen
         (`Output::Lost`), a final block the ring couldn't deliver (`Output::Missing`) and
-        entering fallback mode, and async shadow parity sampling (`evm_shadow_sample`: a
-        `quote.evm.mismatch` note, the `evm_mismatch` alert, and the venue back on
-        `RpcExecutor` until a restart; errors on either side aren't compared)
+        entering fallback mode, and async shadow parity sampling (`evm_shadow_sample`, calls
+        and storage reads, one check per venue at a time: a `quote.evm.mismatch` note, the
+        `evm_mismatch` alert, and the venue back on `RpcExecutor` until a restart; out of
+        gas on one side only is a difference, the node's other errors aren't compared)
 - [ ] Enable `evm_venues = ["thogamm", "uniswap-v4"]` in `mpamm.toml` with 100% shadow parity
       on staging/beta for 24 h; verify 0 mismatches and measure `monad-rpc` CPU drop and
       quote p90
