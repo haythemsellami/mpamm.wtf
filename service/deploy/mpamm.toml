@@ -30,3 +30,12 @@ archive_backup_url_env = "MPAMM_ARCHIVE_RPC_URL"
 # once mpamm.local.env holds MPAMM_REPLICA_URL and the bucket's keys;
 # until then health reports `replication_down` ("no replica URL").
 litestream = "/var/lib/mpamm/bin/litestream"
+# In-process quoting (M17; docs/runbooks.md → In-process quoting): the venues
+# whose quote and depth reads run on monad-evm2 over the state mirror instead
+# of the local node, by venue id. Opted into one venue at a time; empty, every
+# venue reads the node.
+evm_venues = []
+# The fraction of their batches the node answers too, compared call by call
+# (a venue that differs goes back to the node until a restart): all of them
+# while a venue bakes in, then 0.01.
+evm_shadow_sample = 1.0

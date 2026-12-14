@@ -94,6 +94,7 @@ fn health(prices: &Arc<Prices>, engine: &Arc<Engine>, depth: &Arc<Depth>) -> cra
         history: None,
         fallback: None,
         replication: None,
+        evm: None,
     }
 }
 

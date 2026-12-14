@@ -396,7 +396,8 @@ impl Evm {
                 node: describe(&theirs[i]),
                 calls: differ.len(),
             };
-            tracing::warn!(target: "evm", "{}: {}", m.venue, m.describe());
+            // The log's copy; the service raises its note on the demotion.
+            tracing::info!(target: "evm", "{}: {}", m.venue, m.describe());
             {
                 let mut kept = evm.mismatches.lock();
                 kept.push_back(m.clone());

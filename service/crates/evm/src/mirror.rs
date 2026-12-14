@@ -351,8 +351,9 @@ impl StateMirror {
         drop(inner);
         self.stats.invalidations.fetch_add(1, Ordering::Relaxed);
         *self.stats.last_invalidation.lock() = Some(why.to_string());
+        // What caused it has its own note (a ring gap, fallback mode).
         if held {
-            tracing::warn!(target: "evm", "state mirror invalidated: {why}; quotes read the node until the next final block");
+            tracing::info!(target: "evm", "state mirror invalidated: {why}; quotes read the node until the next final block");
         }
     }
 

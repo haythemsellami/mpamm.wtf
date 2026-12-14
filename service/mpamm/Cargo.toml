@@ -11,6 +11,7 @@ mpamm-analytics = { path = "../crates/analytics" }
 mpamm-api = { path = "../crates/api" }
 mpamm-chain = { path = "../crates/chain" }
 mpamm-core = { path = "../crates/core" }
+mpamm-evm = { path = "../crates/evm" }
 mpamm-history = { path = "../crates/history" }
 mpamm-markouts = { path = "../crates/markouts" }
 mpamm-pipeline = { path = "../crates/pipeline" }
@@ -38,6 +39,7 @@ libc = { workspace = true }
 reqwest = { workspace = true }
 
 [dev-dependencies]
+alloy-primitives = { workspace = true }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
 

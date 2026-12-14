@@ -11,7 +11,8 @@ use std::{
 
 use arc_swap::ArcSwap;
 use mpamm_chain::{Rpc, RpcExecutor};
-use mpamm_core::Venue;
+use mpamm_core::{CallExecutor, Venue};
+use mpamm_evm::{Evm, EvmConfig, RpcFetch, StateMirror};
 use mpamm_pipeline::{watch_of, Fetcher, Input, Pipeline, Stats};
 use mpamm_pricing::{Endpoints, Fees, Prices};
 use mpamm_registry::Registry;
@@ -20,6 +21,7 @@ use mpamm_ring::{
     Config, Output, Tracker,
 };
 use mpamm_store::{writer::Writer, Store, FINAL_CURSOR};
+use mpamm_types::NoteLevel;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::{health, settings::Settings, source::ServiceSource};
@@ -69,6 +71,10 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
     );
 
     let venues: Vec<Arc<dyn Venue>> = mpamm_venues::all();
+    if let Some(id) = s.evm_venues.iter().find(|id| !venues.iter().any(|v| v.id() == id.as_str())) {
+        tracing::error!("evm_venues names {id}, which is no venue of this build");
+        return ExitCode::FAILURE;
+    }
     let local = Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(10));
     // Discovery comes first: the reader must know what to copy from the
     // first block. A venue that can't discover holds the start (fail-closed).
@@ -90,9 +96,18 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
     let (exec_tx, mut exec_rx) = mpsc::unbounded_channel::<(mpamm_core::BlockRef, u128)>();
     let stop = Arc::new(AtomicBool::new(false));
     let ring_stats = Arc::new(FollowStats::default());
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+    // In-process quoting (M17): the state the venues in `evm_venues` read,
+    // which the reader follows. None configured, no mirror. Its reads of the
+    // node block an EVM thread on this runtime.
+    let mirror = (!s.evm_venues.is_empty()).then(|| {
+        let fetch =
+            RpcFetch::new(Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(2)), runtime.handle().clone());
+        StateMirror::new(watch.clone(), Arc::new(fetch), registry.tokens.values().map(|t| t.address_bytes()))
+    });
 
     let reader = {
-        let (watch, stop, ring_stats) = (watch.clone(), stop.clone(), ring_stats.clone());
+        let (watch, stop, ring_stats, mirror) = (watch.clone(), stop.clone(), ring_stats.clone(), mirror.clone());
         let cfg = FollowConfig { ring: s.ring.clone(), stall: Duration::from_secs(s.stall_secs.max(1)) };
         let tracker_cfg = Config { finalize_wait_ns: s.finalize_wait_ms * 1_000_000, require_headers: true };
         let cpu = s.reader_cpu;
@@ -106,22 +121,30 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                     }
                 }
                 let tracker = Tracker::new(tracker_cfg, resume);
-                follow(&cfg, tracker, &watch, &ring_stats, &stop, |o| match o {
-                    Output::Final(b) => tx.send(Input::Final(b)).is_ok(),
-                    Output::Missing { number, reason } => tx.send(Input::Missing { number, reason }).is_ok(),
-                    Output::Executed(e) => {
-                        let _ = exec_tx
-                            .send((mpamm_core::BlockRef { number: e.number, id: e.id, hash: e.hash }, e.proposal_ns));
-                        true
+                follow(&cfg, tracker, &watch, &ring_stats, &stop, |o| {
+                    // The mirror first: a proposal is in it before anything
+                    // quotes it.
+                    if let Some(m) = &mirror {
+                        m.apply(&o);
                     }
-                    _ => true,
+                    match o {
+                        Output::Final(b) => tx.send(Input::Final(b)).is_ok(),
+                        Output::Missing { number, reason } => tx.send(Input::Missing { number, reason }).is_ok(),
+                        Output::Executed(e) => {
+                            let _ = exec_tx.send((
+                                mpamm_core::BlockRef { number: e.number, id: e.id, hash: e.hash },
+                                e.proposal_ns,
+                            ));
+                            true
+                        }
+                        _ => true,
+                    }
                 });
                 tracing::info!(target: "ring", "reader stopped");
             })
             .expect("spawn reader thread")
     };
 
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     let code = runtime.block_on(async move {
         let stats = Arc::new(Stats::default());
         if let Some(c) = &cursor {
@@ -192,13 +215,42 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
             mpamm_pricing::archives::ArchiveConfig::new(s.archive_cache.clone()),
         );
 
-        // Where every venue's quote reads run: the local node; fallback mode
-        // moves them all to the hosted one and back.
-        let routes = Arc::new(mpamm_core::Routes::new(Arc::new(RpcExecutor::new(Rpc::new(
-            "local",
-            s.rpc_url.clone(),
-            Duration::from_secs(2),
-        )))));
+        // Where every venue's quote reads run: the local node, or in process
+        // for the venues in `evm_venues` (the node answering whatever the
+        // mirror can't); fallback mode moves them all to the hosted node and
+        // back.
+        let local_exec: Arc<dyn CallExecutor> =
+            Arc::new(RpcExecutor::new(Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(2))));
+        let evm = mirror.clone().map(|m| {
+            let demotions = notes.clone();
+            Evm::new(
+                m,
+                local_exec.clone(),
+                EvmConfig { threads: s.evm_threads, shadow_sample: s.evm_shadow_sample },
+                move |mismatch| {
+                    demotions.note(
+                        mpamm_ring::live::now_ms() as f64,
+                        NoteLevel::Warn,
+                        "quote.evm.mismatch",
+                        Some(&mismatch.venue),
+                        &mismatch.describe(),
+                    )
+                },
+            )
+        });
+        let mut routes = mpamm_core::Routes::new(local_exec);
+        if let Some(evm) = &evm {
+            for id in &s.evm_venues {
+                routes = routes.with_venue(id, evm.executor(id));
+            }
+            tracing::info!(
+                "in-process quoting for {} ({} EVM threads, shadow sample {})",
+                s.evm_venues.join(", "),
+                s.evm_threads,
+                s.evm_shadow_sample
+            );
+        }
+        let routes = Arc::new(routes);
         // Quotes: every proposed block that finished executing is quoted by
         // every venue, pinned to its hash. Blocks replayed from the ring after
         // a restart are history, not news: only fresh ones are quoted.
@@ -279,6 +331,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                 history: Some(crate::history::HistoryHealth { stats: history_stats.clone(), pool: pool.clone() }),
                 fallback: fallback_stats.clone(),
                 replication: replication.clone(),
+                evm: evm.clone(),
             },
             reads.clone(),
             notes,
@@ -297,6 +350,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                     hot_rates: Rpc::new("hot", url.clone(), Duration::from_secs(10)),
                     local_rates: Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(10)),
                     routes: routes.clone(),
+                    mirror: mirror.clone(),
                     engine: engine.clone(),
                     depth: depth.clone(),
                     prices: prices.clone(),

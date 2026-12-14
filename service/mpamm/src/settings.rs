@@ -81,6 +81,16 @@ pub struct Cli {
     /// Environment variable holding the replica URL (the bucket).
     #[arg(long)]
     pub replica_url_env: Option<String>,
+    /// Venues whose quote reads run in process on `monad-evm2` (M17),
+    /// comma-separated venue ids; the others read the local node.
+    #[arg(long, value_delimiter = ',')]
+    pub evm_venues: Option<Vec<String>>,
+    /// The fraction of in-process batches the node answers too (0 to 1).
+    #[arg(long)]
+    pub evm_shadow_sample: Option<f64>,
+    /// Threads of the in-process EVM's pool.
+    #[arg(long)]
+    pub evm_threads: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
@@ -107,6 +117,9 @@ pub struct ServiceFile {
     pub litestream_config: Option<PathBuf>,
     pub litestream_addr: Option<SocketAddr>,
     pub replica_url_env: Option<String>,
+    pub evm_venues: Option<Vec<String>>,
+    pub evm_shadow_sample: Option<f64>,
+    pub evm_threads: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -146,6 +159,12 @@ pub struct Settings {
     /// The replica URL, from the environment (it can name the bucket; never
     /// printed).
     pub replica_url: Option<String>,
+    /// Venues quoted in process (none by default: each is opted in).
+    pub evm_venues: Vec<String>,
+    /// The fraction of their batches the node answers too and the shadow
+    /// check compares (all of them by default, as a venue bakes in).
+    pub evm_shadow_sample: f64,
+    pub evm_threads: usize,
 }
 
 pub const DEFAULT_RING: &str = "/var/lib/hugetlbfs/user/monad/pagesize-2MB/event-rings/monad-exec-events";
@@ -169,6 +188,10 @@ impl Settings {
             .unwrap_or_else(|| "MPAMM_ARCHIVE_RPC_BACKUP_URL".into());
         let hot_url_env = cli.hot_url_env.or(f.hot_url_env).unwrap_or_else(|| "MPAMM_HOT_RPC_URL".into());
         let replica_url_env = cli.replica_url_env.or(f.replica_url_env).unwrap_or_else(|| "MPAMM_REPLICA_URL".into());
+        let evm_shadow_sample = cli.evm_shadow_sample.or(f.evm_shadow_sample).unwrap_or(1.0);
+        if !(0.0..=1.0).contains(&evm_shadow_sample) {
+            return Err(format!("evm_shadow_sample is {evm_shadow_sample}: a fraction, 0 to 1"));
+        }
         Ok(Self {
             db: cli.db.or(f.db).unwrap_or_else(|| "/var/lib/mpamm/data/mpamm.db".into()),
             ring: cli.ring.or(f.ring).unwrap_or_else(|| DEFAULT_RING.into()),
@@ -201,6 +224,9 @@ impl Settings {
                 .unwrap_or_else(|| "127.0.0.1:9091".parse().unwrap()),
             replica_url: env(&replica_url_env).filter(|u| !u.is_empty()),
             replica_url_env,
+            evm_venues: cli.evm_venues.or(f.evm_venues).unwrap_or_default(),
+            evm_shadow_sample,
+            evm_threads: cli.evm_threads.or(f.evm_threads).unwrap_or(4).max(1),
         })
     }
 }
@@ -238,6 +264,8 @@ mod tests {
             (s.litestream_addr, s.replica_url_env.as_str()),
             ("127.0.0.1:9091".parse().unwrap(), "MPAMM_REPLICA_URL")
         );
+        assert!(s.evm_venues.is_empty(), "every venue reads the node unless opted in");
+        assert_eq!((s.evm_shadow_sample, s.evm_threads), (1.0, 4));
         let backup = |k: &str| (k == "MPAMM_ARCHIVE_RPC_BACKUP_URL").then(|| "https://b.example/".to_string());
         let s = Settings::load(cli(&["--config", p.to_str().unwrap(), "--history-reset", "poe:2026-11-01"]), backup)
             .unwrap();
@@ -253,6 +281,23 @@ mod tests {
         };
         assert_eq!((chunk(&[]), chunk(&["--archive-chunk", "500"]), chunk(&["--archive-chunk", "0"])), (10000, 500, 1));
 
+        std::fs::write(&p, "[service]\nevm_venues = [\"thogamm\", \"uniswap-v4\"]\nevm_shadow_sample = 0.25\n")
+            .unwrap();
+        let evm = |args: &[&str]| {
+            let mut a = vec!["--config", p.to_str().unwrap()];
+            a.extend_from_slice(args);
+            Settings::load(cli(&a), |_| None).map(|s| (s.evm_venues, s.evm_shadow_sample))
+        };
+        assert_eq!(evm(&[]).unwrap(), (vec!["thogamm".to_string(), "uniswap-v4".to_string()], 0.25));
+        assert_eq!(
+            evm(&["--evm-venues", "hanji,clober", "--evm-shadow-sample", "0"]).unwrap(),
+            (vec!["hanji".to_string(), "clober".to_string()], 0.0)
+        );
+        for bad in ["1.5", "-0.1", "NaN"] {
+            let flag = format!("--evm-shadow-sample={bad}");
+            assert!(evm(&[&flag]).unwrap_err().contains("evm_shadow_sample"), "{bad}");
+        }
+
         std::fs::write(&p, "[service]\nreader_cpus = 3\n").unwrap();
         assert!(Settings::load(cli(&["--config", p.to_str().unwrap()]), |_| None).unwrap_err().contains("reader_cpus"));
         let s = Settings::load(cli(&["--config", dir.join("absent.toml").to_str().unwrap()]), |_| None).unwrap();
@@ -267,5 +312,6 @@ mod tests {
         let f: FileConfig = toml::from_str(include_str!("../../deploy/mpamm.toml")).unwrap();
         assert_eq!(f.service.litestream, Some(PathBuf::from("/var/lib/mpamm/bin/litestream")));
         assert_eq!(f.service.reader_cpu, Some(0));
+        assert_eq!(f.service.evm_venues, Some(Vec::new()), "in-process quoting is opted into per venue");
     }
 }

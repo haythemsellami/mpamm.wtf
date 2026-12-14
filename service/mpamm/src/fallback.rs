@@ -9,8 +9,9 @@
 //!   executed blocks are, with every venue's quote reads pinned to its hash on
 //!   the hot node (`Routes::enter_fallback`). Depth curves share the routing,
 //!   and the wrapper rates read the hot node too: the local one is down or
-//!   behind. Leaving restores the configured routing, in-process venues
-//!   included.
+//!   behind. The state mirror is invalidated (whatever the ring delivers
+//!   next seeds it again from a final block). Leaving restores the
+//!   configured routing, in-process venues included.
 //! - Trades: every height up to the hot node's `finalized` is handed to the
 //!   pipeline as a height to read over RPC (local skipped, hot, then
 //!   archive), so gas stays exact. The pipeline drops heights already
@@ -195,6 +196,8 @@ pub struct Driver {
     pub local_rates: Rpc,
     /// The quote engine's and depth's routing.
     pub routes: Arc<Routes>,
+    /// The in-process venues' state, if any: fallback mode drops it.
+    pub mirror: Option<Arc<mpamm_evm::StateMirror>>,
     pub engine: Arc<mpamm_quotes::Engine>,
     pub depth: Arc<mpamm_quotes::depth::Depth>,
     pub prices: Arc<mpamm_pricing::Prices>,
@@ -281,6 +284,9 @@ impl Driver {
                     // engine first: from here this driver alone feeds it.
                     self.skip_local.store(true, Ordering::Release);
                     self.routes.enter_fallback(self.hot_exec.clone());
+                    if let Some(m) = &self.mirror {
+                        m.invalidate("fallback mode");
+                    }
                     self.prices.use_rpc(self.hot_rates.clone());
                     next_feed = 0;
                     last_head = None;
@@ -539,12 +545,33 @@ mod tests {
         ring.last_event_unix_ms.store(now_ms() - 60_000, Ordering::Relaxed);
         let (feed, _pipeline) = mpsc::unbounded_channel();
         let stats = Arc::new(FallbackStats::default());
+        // An in-process venue's state: nothing it held may outlive the switch.
+        struct NoNode;
+        impl mpamm_evm::Fetch for NoNode {
+            fn accounts(
+                &self,
+                _: &[alloy_primitives::Address],
+                _: alloy_primitives::B256,
+            ) -> Result<Vec<mpamm_evm::Fetched>, String> {
+                Err("no node".into())
+            }
+            fn storage(
+                &self,
+                _: &[(alloy_primitives::Address, alloy_primitives::U256)],
+                _: alloy_primitives::B256,
+            ) -> Result<Vec<alloy_primitives::U256>, String> {
+                Err("no node".into())
+            }
+        }
+        let watch = Arc::new(arc_swap::ArcSwap::from_pointee(mpamm_ring::WatchSet::default()));
+        let mirror = mpamm_evm::StateMirror::new(watch, Arc::new(NoNode), []);
         let driver = Driver {
             hot: Rpc::new("hot", url.clone(), Duration::from_secs(2)),
             hot_exec: Arc::new(RpcExecutor::new(Rpc::new("hot", url.clone(), Duration::from_secs(2)))),
             hot_rates: Rpc::new("hot", url.clone(), Duration::from_secs(10)),
             local_rates: Rpc::new("local", "http://127.0.0.1:9", Duration::from_secs(10)),
             routes: routes.clone(),
+            mirror: Some(mirror.clone()),
             engine,
             depth,
             prices,
@@ -566,5 +593,7 @@ mod tests {
         let seen = venue.0.lock().clone();
         assert!(!seen.is_empty());
         assert!(seen.iter().all(|(label, hash)| label == "hot" && *hash == [0xab; 32]), "{seen:?}");
+        let m = mirror.view_stats();
+        assert_eq!((m.invalidations, m.last_invalidation.as_deref()), (1, Some("fallback mode")));
     }
 }

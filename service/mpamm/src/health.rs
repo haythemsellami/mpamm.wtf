@@ -28,6 +28,8 @@ pub struct Health {
     pub fallback: Option<Arc<crate::fallback::FallbackStats>>,
     /// The database's copy off the host, when a Litestream binary is configured.
     pub replication: Option<Arc<crate::replication::ReplicationStats>>,
+    /// In-process quoting, when venues are configured for it.
+    pub evm: Option<Arc<mpamm_evm::Evm>>,
 }
 
 #[derive(Serialize)]
@@ -56,12 +58,17 @@ pub struct HealthBody {
     /// Replication: the copier's state, position and errors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replication: Option<crate::replication::ReplicationView>,
+    /// In-process quoting: the state mirror, each venue's calls by who
+    /// answered them, and the shadow check's differences.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evm: Option<mpamm_evm::EvmView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Alert {
     /// `node_behind`, `ring_lag`, `unrepaired_gap`, `no_final_commit`,
-    /// `venue_outage` (with `venue`), `fallback_mode` or `replication_down`.
+    /// `venue_outage` (with `venue`), `fallback_mode`, `replication_down` or
+    /// `evm_mismatch` (with `venue`).
     pub code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub venue: Option<String>,
@@ -203,6 +210,12 @@ pub fn body(h: &Health) -> (HealthBody, bool) {
         // Fail-open: an alert, never a 503 (quotes and trades don't depend on it).
         alerts.push(Alert { code: "replication_down", venue: None, msg: why });
     }
+    // A venue whose in-process answers differed from the node's: the node
+    // answers it now, so its quotes are right; the difference needs a human.
+    for (venue, mismatch) in h.evm.as_ref().map(|e| e.demoted()).unwrap_or_default() {
+        let msg = mismatch.map_or_else(|| "its in-process answers differed from the node's".into(), |m| m.describe());
+        alerts.push(Alert { code: "evm_mismatch", venue: Some(venue), msg });
+    }
     let depth = h.depth.view();
     (
         HealthBody {
@@ -218,6 +231,7 @@ pub fn body(h: &Health) -> (HealthBody, bool) {
             history: h.history.as_ref().map(|x| x.view()),
             fallback,
             replication,
+            evm: h.evm.as_ref().map(|e| e.view()),
         },
         ok,
     )

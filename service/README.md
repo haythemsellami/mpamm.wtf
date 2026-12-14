@@ -92,11 +92,11 @@ Settings come from flags, then the `[service]` table of `/var/lib/mpamm/mpamm.to
 (`db`, `ring`, `rpc_url`, `archive_url_env`, `archive_backup_url_env`, `hot_url_env`,
 `archive_concurrency`, `archive_chunk`, `history_reset`, `reader_cpu`, `http`, `web_dist`,
 `finalize_wait_ms`, `stall_secs`, `quote_deadline_ms`, `depth_min_interval_ms`,
-`archive_cache`, `litestream`, `litestream_config`, `litestream_addr`, `replica_url_env`;
-M17 adds `evm_venues` and `evm_shadow_sample`),
-then defaults. Hosted URLs are read only from the environment, by the variable names those
-settings give (defaults `MPAMM_ARCHIVE_RPC_URL`, `MPAMM_ARCHIVE_RPC_BACKUP_URL`,
-`MPAMM_HOT_RPC_URL`, `MPAMM_REPLICA_URL`), and never printed. The unit loads them from
+`archive_cache`, `litestream`, `litestream_config`, `litestream_addr`, `replica_url_env`,
+`evm_venues`, `evm_shadow_sample`, `evm_threads`), then defaults. Hosted URLs are read
+only from the environment, by the variable names those settings give (defaults
+`MPAMM_ARCHIVE_RPC_URL`, `MPAMM_ARCHIVE_RPC_BACKUP_URL`, `MPAMM_HOT_RPC_URL`,
+`MPAMM_REPLICA_URL`), and never printed. The unit loads them from
 `/var/lib/mpamm/mpamm.env` (DevOps') and `/var/lib/mpamm/mpamm.local.env` (ours, loaded
 second). Litestream's pinned binary is installed by `deploy.sh` after
 `service/scripts/fetch-litestream.sh`.
