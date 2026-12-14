@@ -11,6 +11,7 @@ pub mod crystal;
 pub mod generations;
 pub mod hanji;
 pub mod logs;
+pub mod lp;
 pub mod lunarbase;
 pub mod metric;
 pub mod poe;

@@ -80,6 +80,11 @@ pub fn to_addr(a: Address) -> Addr {
     a.into_array()
 }
 
+/// `x > 0`, false for NaN (today's `!(x > 0)` guards).
+pub fn positive(x: f64) -> bool {
+    x > 0.0
+}
+
 pub fn from_addr(a: &Addr) -> Address {
     Address::from(*a)
 }

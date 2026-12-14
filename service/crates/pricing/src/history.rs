@@ -69,6 +69,14 @@ impl MidHistory {
         (t_ms - t <= stale_ms && m > 0.0).then_some(m)
     }
 
+    /// The last mid above zero at or before `t_ms`, even when a closure or
+    /// outage marker (0) follows it: a market closed at `t_ms` still settles
+    /// at its last good price.
+    pub fn last_positive_at(&self, t_ms: f64) -> Option<f64> {
+        let i = self.points.partition_point(|&(t, _)| t <= t_ms);
+        self.points.iter().take(i).rev().find(|&&(_, m)| m > 0.0).map(|&(_, m)| m)
+    }
+
     /// Whether the history reaches back to `t_ms`.
     pub fn covers(&self, t_ms: f64) -> bool {
         self.points.front().is_some_and(|&(t, _)| t <= t_ms)
@@ -105,6 +113,18 @@ mod tests {
         assert_eq!(h.at(2_000.0, 1e9), Some(11.0));
         assert_eq!(h.at(9_000.0, 5_000.0), None, "older than the cap");
         assert!(h.covers(1_000.0) && !h.covers(999.0));
+    }
+
+    #[test]
+    fn the_last_good_mid_survives_a_later_closure_marker() {
+        let mut h = MidHistory::new(10_000.0, 100);
+        h.push(1_000.0, 10.0);
+        h.push(2_000.0, 11.0);
+        h.mark_unavailable(3_000.0);
+        assert_eq!(h.at(4_000.0, 1e9), None, "no mid in effect across the closure");
+        assert_eq!(h.last_positive_at(4_000.0), Some(11.0));
+        assert_eq!(h.last_positive_at(2_500.0), Some(11.0));
+        assert_eq!(h.last_positive_at(999.0), None, "nothing before the history starts");
     }
 
     #[test]
