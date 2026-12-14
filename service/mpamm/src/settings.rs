@@ -192,6 +192,15 @@ impl Settings {
         if !(0.0..=1.0).contains(&evm_shadow_sample) {
             return Err(format!("evm_shadow_sample is {evm_shadow_sample}: a fraction, 0 to 1"));
         }
+        // Each venue once, in the order given.
+        let mut named = std::collections::HashSet::new();
+        let evm_venues: Vec<String> = cli
+            .evm_venues
+            .or(f.evm_venues)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|v| named.insert(v.clone()))
+            .collect();
         Ok(Self {
             db: cli.db.or(f.db).unwrap_or_else(|| "/var/lib/mpamm/data/mpamm.db".into()),
             ring: cli.ring.or(f.ring).unwrap_or_else(|| DEFAULT_RING.into()),
@@ -224,7 +233,7 @@ impl Settings {
                 .unwrap_or_else(|| "127.0.0.1:9091".parse().unwrap()),
             replica_url: env(&replica_url_env).filter(|u| !u.is_empty()),
             replica_url_env,
-            evm_venues: cli.evm_venues.or(f.evm_venues).unwrap_or_default(),
+            evm_venues,
             evm_shadow_sample,
             evm_threads: cli.evm_threads.or(f.evm_threads).unwrap_or(4).max(1),
         })
@@ -290,8 +299,9 @@ mod tests {
         };
         assert_eq!(evm(&[]).unwrap(), (vec!["thogamm".to_string(), "uniswap-v4".to_string()], 0.25));
         assert_eq!(
-            evm(&["--evm-venues", "hanji,clober", "--evm-shadow-sample", "0"]).unwrap(),
-            (vec!["hanji".to_string(), "clober".to_string()], 0.0)
+            evm(&["--evm-venues", "hanji,clober,hanji", "--evm-shadow-sample", "0"]).unwrap(),
+            (vec!["hanji".to_string(), "clober".to_string()], 0.0),
+            "each venue once"
         );
         for bad in ["1.5", "-0.1", "NaN"] {
             let flag = format!("--evm-shadow-sample={bad}");

@@ -10,17 +10,22 @@
 //!   followed from then on.
 //! - A call whose reads, and the block fields it read, are what they were
 //!   on its last run reuses that run's answer.
-//! - A sample of batches is answered by the node too and compared call by
-//!   call; a venue whose answers differ goes back to the node until a
-//!   restart.
+//! - A sample of batches is answered by the node too and compared read by
+//!   read, one check per venue at a time; a venue whose answers differ goes
+//!   back to the node until a restart.
+//! - The threads are shared by every venue, and a call that reads unfollowed
+//!   state waits on the node for each read: a pass whose caller stopped
+//!   waiting (a quote deadline) stops at its next call or read, and one pass
+//!   per venue at a time reads unfollowed state.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     panic::AssertUnwindSafe,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
 use alloy_consensus::{transaction::Recovered, TxLegacy};
@@ -67,6 +72,10 @@ pub struct Evm {
     node: Arc<dyn CallExecutor>,
     pool: rayon::ThreadPool,
     threads: usize,
+    /// Passes on the threads now.
+    passes: AtomicUsize,
+    /// Set at shutdown: every pass stops, and later batches read the node.
+    stopping: AtomicBool,
     shadow_sample: f64,
     shadow_seq: AtomicU64,
     venues: Mutex<Vec<Arc<VenueState>>>,
@@ -74,27 +83,29 @@ pub struct Evm {
     on_demote: Box<dyn Fn(&Mismatch) + Send + Sync>,
 }
 
-/// A call whose in-process answer differed from the node's.
+/// A read whose in-process answer differed from the node's.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Mismatch {
     pub venue: String,
     pub block: u64,
     pub block_hash: String,
+    /// The contract read.
     pub to: String,
-    pub selector: String,
+    /// What was read of it: `call` and the selector, or `slot` and the key.
+    pub read: String,
     pub evm: String,
     pub node: String,
-    /// Calls of the batch that differed.
-    pub calls: usize,
+    /// Reads of the batch that differed.
+    pub differing: usize,
 }
 
 impl Mismatch {
     pub fn describe(&self) -> String {
         format!(
-            "block {} call {} to {}: in process {}, the node {} ({} call(s) of the batch differ); quotes read the \
-             node until a restart",
-            self.block, self.selector, self.to, self.evm, self.node, self.calls
+            "block {} {} at {}: in process {}, the node {} ({} read(s) of the batch differ); quotes read the node \
+             until a restart",
+            self.block, self.read, self.to, self.evm, self.node, self.differing
         )
     }
 }
@@ -113,6 +124,10 @@ struct VenueState {
     id: String,
     /// Sent back to the node: its answers differed from the node's.
     demoted: AtomicBool,
+    /// A pass is reading state the mirror doesn't follow (`Warming`).
+    warming: AtomicBool,
+    /// A shadow check is waiting on the node.
+    shadowing: AtomicBool,
     cache: Mutex<HashMap<CallSpec, Entry>>,
     stats: VenueStats,
 }
@@ -158,14 +173,15 @@ impl Answer {
 pub struct VenueView {
     pub venue: String,
     pub demoted: bool,
-    /// Calls answered in process: run, or a run's answer reused.
+    /// Reads answered in process: calls run or their last answer reused,
+    /// and storage reads.
     pub executed: u64,
     pub reused: u64,
-    /// Calls the node answered: no view of their block, state not followed
+    /// Reads the node answered: no view of their block, state not followed
     /// yet (`cold` of them found some), or a failed read.
     pub by_node: u64,
     pub cold: u64,
-    /// Calls the shadow check compared, and those that differed.
+    /// Reads the shadow check compared, and those that differed.
     pub shadowed: u64,
     pub mismatched: u64,
 }
@@ -203,6 +219,8 @@ impl Evm {
             node,
             pool,
             threads,
+            passes: AtomicUsize::new(0),
+            stopping: AtomicBool::new(false),
             shadow_sample: config.shadow_sample.clamp(0.0, 1.0),
             shadow_seq: AtomicU64::new(0),
             venues: Mutex::new(Vec::new()),
@@ -215,16 +233,36 @@ impl Evm {
         &self.mirror
     }
 
-    /// The executor of one venue's reads.
+    /// The executor of one venue's reads (asked again, the same venue's).
     pub fn executor(self: &Arc<Self>, venue: &str) -> Arc<EvmExecutor> {
-        let state = Arc::new(VenueState {
-            id: venue.to_string(),
-            demoted: AtomicBool::new(false),
-            cache: Mutex::new(HashMap::new()),
-            stats: VenueStats::default(),
-        });
-        self.venues.lock().push(state.clone());
+        let mut venues = self.venues.lock();
+        let state = match venues.iter().find(|v| v.id == venue) {
+            Some(v) => v.clone(),
+            None => {
+                let v = Arc::new(VenueState {
+                    id: venue.to_string(),
+                    demoted: AtomicBool::new(false),
+                    warming: AtomicBool::new(false),
+                    shadowing: AtomicBool::new(false),
+                    cache: Mutex::new(HashMap::new()),
+                    stats: VenueStats::default(),
+                });
+                venues.push(v.clone());
+                v
+            }
+        };
         Arc::new(EvmExecutor { evm: self.clone(), venue: state })
+    }
+
+    /// Stops every pass at its next call or read and waits, up to `wait`,
+    /// for the threads to finish: their reads of the node block on the
+    /// runtime, which must outlive them. Later batches read the node.
+    pub async fn shutdown(&self, wait: Duration) {
+        self.stopping.store(true, Ordering::Release);
+        let until = tokio::time::Instant::now() + wait;
+        while self.passes.load(Ordering::Acquire) > 0 && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// Venues sent back to the node, with the difference that did it.
@@ -280,7 +318,7 @@ impl Evm {
 
     /// One batch on an EVM thread: each call's answer, or `None` where the
     /// node must answer.
-    fn run(&self, venue: &VenueState, calls: &[CallSpec], block: &BlockRef) -> Vec<Option<CallOutcome>> {
+    fn run(&self, venue: &VenueState, calls: &[CallSpec], block: &BlockRef, stop: Stop) -> Vec<Option<CallOutcome>> {
         let stats = &venue.stats;
         let mut out: Vec<Option<CallOutcome>> = vec![None; calls.len()];
         let Some(view) = self.mirror.view(block) else {
@@ -314,11 +352,16 @@ impl Evm {
                 }
             }
         }
-        view.prefetch(&prefetch.into_iter().collect::<Vec<_>>());
+        if !stop.now() {
+            view.prefetch(&prefetch.into_iter().collect::<Vec<_>>());
+        }
+        let warming = Warming::new(&venue.warming);
+        let pass = Pass { view: &view, setup: &setup, stop, warming: &warming };
         let ran: Vec<(usize, Ran, Log, u8)> = todo
             .par_iter()
+            .filter(|_| !stop.now())
             .map(|&i| {
-                let (ran, log, env_use) = execute(&view, &setup, &calls[i]);
+                let (ran, log, env_use) = execute(&pass, &calls[i]);
                 (i, ran, log, env_use)
             })
             .collect();
@@ -328,7 +371,7 @@ impl Evm {
             let mut seen = HashSet::new();
             let keys: Vec<Key> = log.reads.iter().map(|(k, _)| *k).filter(|k| seen.insert(*k)).collect();
             // Whatever ended the run, what it found unfollowed is followed
-            // from now on.
+            // from now on: warming goes on across deadlines.
             if !log.cold.is_empty() {
                 stats.cold.fetch_add(1, Ordering::Relaxed);
                 cold.extend(log.cold);
@@ -355,6 +398,9 @@ impl Evm {
                     stats.by_node.fetch_add(1, Ordering::Relaxed);
                     None
                 }
+                // Stopped midway: its next run starts over, from what it
+                // found unfollowed followed meanwhile.
+                Ran::Stopped => continue,
             };
             cache.insert(calls[i].clone(), Entry { keys, answer, used: view.number });
         }
@@ -366,32 +412,81 @@ impl Evm {
         out
     }
 
-    /// The node answers `calls` at `block` too; a difference sends the venue
-    /// back to the node.
-    fn shadow(
-        self: &Arc<Self>,
-        venue: &Arc<VenueState>,
-        calls: Vec<CallSpec>,
-        ours: Vec<CallOutcome>,
-        block: BlockRef,
-    ) {
+    /// Storage reads on an EVM thread: each word, or `None` where the node
+    /// must answer.
+    fn slots(
+        &self,
+        venue: &VenueState,
+        reads: &[([u8; 20], [u8; 32])],
+        block: &BlockRef,
+        stop: Stop,
+    ) -> Vec<Option<[u8; 32]>> {
+        let stats = &venue.stats;
+        let Some(view) = self.mirror.view(block) else {
+            stats.by_node.fetch_add(reads.len() as u64, Ordering::Relaxed);
+            return vec![None; reads.len()];
+        };
+        let keys: Vec<(Address, U256)> =
+            reads.iter().map(|(a, k)| (Address::from(*a), U256::from_be_bytes(*k))).collect();
+        if !stop.now() {
+            view.prefetch(&keys.iter().map(|&(a, k)| Key::Slot(a, k)).collect::<Vec<_>>());
+        }
+        let mut cold = Vec::new();
+        let words = keys
+            .iter()
+            .map(|&(a, k)| {
+                if stop.now() {
+                    return None;
+                }
+                let read = view.storage(a, k);
+                match &read {
+                    Ok(_) => stats.executed.fetch_add(1, Ordering::Relaxed),
+                    Err(_) => stats.by_node.fetch_add(1, Ordering::Relaxed),
+                };
+                match read {
+                    Ok(v) => Some(v.to_be_bytes::<32>()),
+                    Err(Miss::Cold(key)) => {
+                        stats.cold.fetch_add(1, Ordering::Relaxed);
+                        cold.push(key);
+                        None
+                    }
+                    Err(Miss::Failed(_)) => None,
+                }
+            })
+            .collect();
+        if !cold.is_empty() {
+            self.mirror.follow(&cold);
+        }
+        words
+    }
+
+    /// The node answers the same reads at `block` too; a difference sends
+    /// the venue back to the node. One check per venue at a time: a sample
+    /// taken while one waits on the node is dropped, so even a full sample
+    /// never stacks batches on it.
+    fn shadow(self: &Arc<Self>, venue: &Arc<VenueState>, reads: Shadow, block: BlockRef) {
+        if venue.shadowing.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let (evm, venue) = (self.clone(), venue.clone());
         tokio::spawn(async move {
-            let Ok(theirs) = evm.node.call_batch(&calls, block).await else { return };
-            venue.stats.shadowed.fetch_add(calls.len() as u64, Ordering::Relaxed);
-            let differ: Vec<usize> =
-                (0..calls.len()).filter(|&i| theirs.get(i).is_some_and(|t| differs(&ours[i], t))).collect();
-            let Some(&i) = differ.first() else { return };
+            let answered = {
+                let _shadowing = OnDrop(&venue.shadowing, false);
+                reads.compare(&*evm.node, block).await
+            };
+            let Some((compared, differ)) = answered else { return };
+            venue.stats.shadowed.fetch_add(compared as u64, Ordering::Relaxed);
+            let Some(first) = differ.first() else { return };
             venue.stats.mismatched.fetch_add(differ.len() as u64, Ordering::Relaxed);
             let m = Mismatch {
                 venue: venue.id.clone(),
                 block: block.number,
                 block_hash: hex::encode_prefixed(block.hash),
-                to: hex::encode_prefixed(calls[i].to),
-                selector: hex::encode_prefixed(&calls[i].data[..calls[i].data.len().min(4)]),
-                evm: describe(&ours[i]),
-                node: describe(&theirs[i]),
-                calls: differ.len(),
+                to: hex::encode_prefixed(first.to),
+                read: first.read.clone(),
+                evm: first.ours.clone(),
+                node: first.theirs.clone(),
+                differing: differ.len(),
             };
             // The log's copy; the service raises its note on the demotion.
             tracing::info!(target: "evm", "{}: {}", m.venue, m.describe());
@@ -409,11 +504,70 @@ impl Evm {
     }
 }
 
-/// Whether two answers to one call differ in what a quote is made of. An
-/// error on either side (out of gas, a revert the node words its own way, a
-/// read that failed) carries no data to compare.
+/// Reads answered in process that a shadow check asks the node too, with
+/// our answers.
+enum Shadow {
+    Calls(Vec<CallSpec>, Vec<CallOutcome>),
+    Slots(Vec<([u8; 20], [u8; 32])>, Vec<[u8; 32]>),
+}
+
+/// One read the node answered otherwise.
+struct Difference {
+    to: [u8; 20],
+    read: String,
+    ours: String,
+    theirs: String,
+}
+
+impl Shadow {
+    /// How many reads the node answered too, and those it answered
+    /// otherwise; `None` if it failed the batch.
+    async fn compare(self, node: &dyn CallExecutor, block: BlockRef) -> Option<(usize, Vec<Difference>)> {
+        match self {
+            Shadow::Calls(calls, ours) => {
+                let theirs = node.call_batch(&calls, block).await.ok()?;
+                let differ = calls
+                    .iter()
+                    .zip(ours.iter().zip(&theirs))
+                    .filter(|(_, (o, t))| differs(o, t))
+                    .map(|(c, (o, t))| Difference {
+                        to: c.to,
+                        read: format!("call {}", hex::encode_prefixed(&c.data[..c.data.len().min(4)])),
+                        ours: describe(o),
+                        theirs: describe(t),
+                    })
+                    .collect();
+                Some((calls.len(), differ))
+            }
+            Shadow::Slots(reads, ours) => {
+                let theirs = node.storage_batch(&reads, block).await.ok()?;
+                // A read the node failed has nothing to compare.
+                let differ = reads
+                    .iter()
+                    .zip(ours.iter().zip(&theirs))
+                    .filter_map(|((to, slot), (o, t))| Some((to, slot, o, t.as_ref().ok()?)))
+                    .filter(|(_, _, o, t)| o != t)
+                    .map(|(to, slot, o, t)| Difference {
+                        to: *to,
+                        read: format!("slot {:#x}", U256::from_be_bytes(*slot)),
+                        ours: format!("held {}", hex::encode_prefixed(o)),
+                        theirs: format!("held {}", hex::encode_prefixed(t)),
+                    })
+                    .collect();
+                Some((reads.len(), differ))
+            }
+        }
+    }
+}
+
+/// Whether two answers to one call differ in what a quote is made of. Ours
+/// are all compared: a failed read or EVM error is the node's to answer, so
+/// the only error answered in process is running out of gas. The node's
+/// errors carry no data to compare (a revert it words its own way, a read
+/// it failed), except running out of gas, which is an answer too.
 fn differs(ours: &CallOutcome, theirs: &CallOutcome) -> bool {
-    !matches!(ours, CallOutcome::Error(_)) && !matches!(theirs, CallOutcome::Error(_)) && ours != theirs
+    let unanswered = matches!(theirs, CallOutcome::Error(e) if !e.contains("out of gas"));
+    !unanswered && ours != theirs
 }
 
 fn describe(o: &CallOutcome) -> String {
@@ -443,11 +597,23 @@ impl EvmExecutor {
         self.venue.demoted.load(Ordering::Acquire)
     }
 
-    /// Runs `job` on an EVM thread. A panic there is the node's to answer.
-    async fn on_pool<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    /// Runs `job` on an EVM thread; `None`, the node's to answer, if it
+    /// panicked or the service is stopping. Dropping the future (a quote
+    /// deadline) tells the job to stop.
+    async fn on_pool<T: Send + 'static>(&self, job: impl FnOnce(Stop<'_>) -> T + Send + 'static) -> Option<T> {
+        if self.evm.stopping.load(Ordering::Acquire) {
+            return None;
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        let _tell = OnDrop(&dropped, true);
+        let (evm, told) = (self.evm.clone(), dropped.clone());
         let (tx, rx) = tokio::sync::oneshot::channel();
+        evm.passes.fetch_add(1, Ordering::AcqRel);
         self.evm.pool.spawn(move || {
-            let _ = tx.send(std::panic::catch_unwind(AssertUnwindSafe(job)));
+            let stop = Stop { dropped: &told, stopping: &evm.stopping };
+            let done = std::panic::catch_unwind(AssertUnwindSafe(|| job(stop)));
+            evm.passes.fetch_sub(1, Ordering::AcqRel);
+            let _ = tx.send(done);
         });
         match rx.await {
             Ok(Ok(v)) => Some(v),
@@ -470,14 +636,16 @@ impl CallExecutor for EvmExecutor {
             return self.evm.node.call_batch(calls, block).await;
         }
         let (evm, venue, owned) = (self.evm.clone(), self.venue.clone(), calls.to_vec());
-        let mut out =
-            self.on_pool(move || evm.run(&venue, &owned, &block)).await.unwrap_or_else(|| vec![None; calls.len()]);
+        let mut out = self
+            .on_pool(move |stop| evm.run(&venue, &owned, &block, stop))
+            .await
+            .unwrap_or_else(|| vec![None; calls.len()]);
         let served: Vec<usize> = (0..calls.len()).filter(|&i| out[i].is_some()).collect();
         let asked: Vec<usize> = (0..calls.len()).filter(|&i| out[i].is_none()).collect();
         if !served.is_empty() && self.evm.sampled() {
             let ours = served.iter().filter_map(|&i| out[i].clone()).collect();
             let specs = served.iter().map(|&i| calls[i].clone()).collect();
-            self.evm.shadow(&self.venue, specs, ours, block);
+            self.evm.shadow(&self.venue, Shadow::Calls(specs, ours), block);
         }
         if !asked.is_empty() {
             let specs: Vec<CallSpec> = asked.iter().map(|&i| calls[i].clone()).collect();
@@ -500,27 +668,17 @@ impl CallExecutor for EvmExecutor {
         if self.demoted() {
             return self.evm.node.storage_batch(reads, block).await;
         }
-        let (mirror, owned) = (self.evm.mirror.clone(), reads.to_vec());
-        let read = move || {
-            let Some(view) = mirror.view(&block) else { return vec![None; owned.len()] };
-            let mut cold = Vec::new();
-            let words = owned
-                .iter()
-                .map(|(a, k)| match view.storage(Address::from(*a), U256::from_be_bytes(*k)) {
-                    Ok(v) => Some(v.to_be_bytes::<32>()),
-                    Err(Miss::Cold(key)) => {
-                        cold.push(key);
-                        None
-                    }
-                    Err(Miss::Failed(_)) => None,
-                })
-                .collect();
-            if !cold.is_empty() {
-                mirror.follow(&cold);
-            }
-            words
-        };
-        let mut out = self.on_pool(read).await.unwrap_or_else(|| vec![None; reads.len()]);
+        let (evm, venue, owned) = (self.evm.clone(), self.venue.clone(), reads.to_vec());
+        let mut out = self
+            .on_pool(move |stop| evm.slots(&venue, &owned, &block, stop))
+            .await
+            .unwrap_or_else(|| vec![None; reads.len()]);
+        let served: Vec<usize> = (0..reads.len()).filter(|&i| out[i].is_some()).collect();
+        if !served.is_empty() && self.evm.sampled() {
+            let ours = served.iter().filter_map(|&i| out[i]).collect();
+            let specs = served.iter().map(|&i| reads[i]).collect();
+            self.evm.shadow(&self.venue, Shadow::Slots(specs, ours), block);
+        }
         let asked: Vec<usize> = (0..reads.len()).filter(|&i| out[i].is_none()).collect();
         let mut node: HashMap<usize, Result<[u8; 32], String>> = HashMap::new();
         if !asked.is_empty() {
@@ -596,12 +754,78 @@ enum Ran {
     Cold,
     /// A read failed, or the EVM couldn't run it: the node answers.
     Failed(String),
+    /// Its pass was told to stop (`Stop`) before it ended.
+    Stopped,
+}
+
+/// Whether a pass should stop: nobody waits for its answers any more (a
+/// quote deadline dropped the future), or the service is stopping. Checked
+/// before each call and each read of state, so such a pass frees its thread
+/// within one read of the node.
+#[derive(Clone, Copy)]
+struct Stop<'a> {
+    dropped: &'a AtomicBool,
+    stopping: &'a AtomicBool,
+}
+
+impl Stop<'_> {
+    fn now(self) -> bool {
+        self.dropped.load(Ordering::Relaxed) || self.stopping.load(Ordering::Relaxed)
+    }
+}
+
+/// Stores a value in a flag when dropped, whatever ends its scope.
+struct OnDrop<'a>(&'a AtomicBool, bool);
+
+impl Drop for OnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(self.1, Ordering::Release);
+    }
+}
+
+/// A venue's right to read state the mirror doesn't follow, each read a
+/// wait on the node: a pass takes it at its first such read and holds it to
+/// its end. A call of another pass that reads such state meanwhile (a quote
+/// job and a depth pass at one block, or a pass past its deadline) ends
+/// there and the node answers it, so two passes never wait on the same
+/// reads; it finds the rest on a later run.
+struct Warming<'a> {
+    venue: &'a AtomicBool,
+    held: Mutex<Option<bool>>,
+}
+
+impl<'a> Warming<'a> {
+    fn new(venue: &'a AtomicBool) -> Self {
+        Self { venue, held: Mutex::new(None) }
+    }
+
+    /// Whether the pass holds the right, taking it if no pass does.
+    fn take(&self) -> bool {
+        *self.held.lock().get_or_insert_with(|| !self.venue.swap(true, Ordering::AcqRel))
+    }
+}
+
+impl Drop for Warming<'_> {
+    fn drop(&mut self) {
+        if *self.held.get_mut() == Some(true) {
+            self.venue.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// What every call of one pass runs with.
+struct Pass<'p> {
+    view: &'p View,
+    setup: &'p Setup,
+    stop: Stop<'p>,
+    warming: &'p Warming<'p>,
 }
 
 /// One call, as `eth_call` runs it: from `spec.from` (origin and caller,
 /// the zero address by default) with its own gas limit, on a host of its
 /// own, so every key it reads reaches the log.
-fn execute(view: &View, setup: &Setup, spec: &CallSpec) -> (Ran, Log, u8) {
+fn execute(pass: &Pass, spec: &CallSpec) -> (Ran, Log, u8) {
+    let setup = pass.setup;
     let mut log = Log::default();
     let mut probe = EnvProbe::default();
     let tx = Recovered::new_unchecked(
@@ -615,11 +839,12 @@ fn execute(view: &View, setup: &Setup, spec: &CallSpec) -> (Ran, Log, u8) {
         Address::from(spec.from.unwrap_or_default()),
     );
     let result = {
-        let db = Db::new(Reads { view, log: &mut log });
+        let db = Db::new(Reads { pass, log: &mut log });
         let mut evm = MonadEvmFactory.create_evm(setup.spec, setup.version, setup.block, db);
         evm.transact_with_inspector(&tx, &mut probe).map(|executed| executed.discard())
     };
     let ran = match (&log.failed, log.cold.is_empty(), result) {
+        _ if log.stopped => Ran::Stopped,
         (Some(why), _, _) => Ran::Failed(why.clone()),
         (None, false, _) => Ran::Cold,
         (None, true, Ok(r)) => outcome(r.stop, r.output),
@@ -690,6 +915,8 @@ struct Log {
     /// Why a read failed, if one did: the call's answer isn't used then,
     /// even if the contract caught the failure.
     failed: Option<String>,
+    /// A read was refused because the pass was told to stop.
+    stopped: bool,
 }
 
 #[derive(Debug)]
@@ -703,9 +930,9 @@ impl std::fmt::Display for ReadFailed {
 
 impl std::error::Error for ReadFailed {}
 
-/// The EVM's state: the view, every read logged.
+/// The EVM's state: the pass's view, every read logged.
 struct Reads<'v> {
-    view: &'v View,
+    pass: &'v Pass<'v>,
     log: &'v mut Log,
 }
 
@@ -714,17 +941,39 @@ impl Reads<'_> {
         self.log.failed.get_or_insert_with(|| why.clone());
         ReadFailed(why)
     }
+
+    /// Before each read that may wait on the node.
+    fn go_on(&mut self) -> Result<(), ReadFailed> {
+        if self.pass.stop.now() {
+            self.log.stopped = true;
+            return Err(ReadFailed("stopped".into()));
+        }
+        Ok(())
+    }
+
+    /// A key the mirror doesn't follow: logged, and read at the block if the
+    /// pass may wait on such reads (`Warming`); else the call ends here,
+    /// cold, and the node answers it.
+    fn cold(&mut self, key: Key) -> Result<(), ReadFailed> {
+        self.log.cold.push(key);
+        if self.pass.warming.take() {
+            Ok(())
+        } else {
+            Err(ReadFailed("another pass of the venue reads unfollowed state".into()))
+        }
+    }
 }
 
 impl Database for Reads<'_> {
     type Error = ReadFailed;
 
     fn get_account(&mut self, address: &Address) -> Result<Option<AccountInfo>, ReadFailed> {
-        let view = self.view;
+        self.go_on()?;
+        let view = self.pass.view;
         let header = match view.account(*address) {
             Ok(h) => h,
             Err(Miss::Cold(key)) => {
-                self.log.cold.push(key);
+                self.cold(key)?;
                 view.unfollowed_account(*address).map_err(|e| self.fail(e))?
             }
             Err(Miss::Failed(e)) => return Err(self.fail(e)),
@@ -736,16 +985,17 @@ impl Database for Reads<'_> {
     }
 
     fn get_code_by_hash(&mut self, code_hash: &B256) -> Result<Bytecode, ReadFailed> {
-        let view = self.view;
+        let view = self.pass.view;
         view.code_by_hash(code_hash).ok_or_else(|| self.fail(format!("no code known by hash {code_hash}")))
     }
 
     fn get_storage(&mut self, address: &Address, key: &U256) -> Result<U256, ReadFailed> {
-        let view = self.view;
+        self.go_on()?;
+        let view = self.pass.view;
         let value = match view.storage(*address, *key) {
             Ok(v) => v,
             Err(Miss::Cold(k)) => {
-                self.log.cold.push(k);
+                self.cold(k)?;
                 view.unfollowed_storage(*address, *key).map_err(|e| self.fail(e))?
             }
             Err(Miss::Failed(e)) => return Err(self.fail(e)),
@@ -755,7 +1005,7 @@ impl Database for Reads<'_> {
     }
 
     fn get_block_hash(&mut self, number: &U256) -> Result<B256, ReadFailed> {
-        let view = self.view;
+        let view = self.pass.view;
         let n = u64::try_from(*number).map_err(|_| self.fail(format!("block {number}")))?;
         view.block_hash(n).map_err(|e| self.fail(e))
     }

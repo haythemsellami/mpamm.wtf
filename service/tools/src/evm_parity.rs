@@ -250,8 +250,9 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
         let v = discovered(id, &rpc, registry).await?;
         let _ = v.quote(&QuoteCx { exec: &warm, registry, pricer: &pricer, block }, sizes).await;
         let specs: Vec<CallSpec> = warm.calls.lock().iter().map(|(s, _)| s.clone()).collect();
+        let slots: Vec<([u8; 20], [u8; 32])> = warm.slots.lock().iter().map(|(r, _)| *r).collect();
         // Seeded again at the block with the grown set, until every call
-        // runs in process.
+        // and storage read is answered in process.
         let mut rounds = 0;
         let run_ms = loop {
             seed();
@@ -260,6 +261,7 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
             let t = Instant::now();
             exec.call_batch(&specs, block).await.map_err(|e| format!("{id}: {e}"))?;
             let ms = t.elapsed().as_secs_f64() * 1e3;
+            exec.storage_batch(&slots, block).await.map_err(|e| format!("{id}: {e}"))?;
             if stat(id).map_or(0, |s| s.by_node) == before || rounds == 5 {
                 break ms;
             }
@@ -286,11 +288,14 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
                 "error": n(|o| matches!(o, CallOutcome::Error(_))),
             })
         };
-        // Rows: one fresh instance quoted in process, another on the node.
+        // Rows: one fresh instance quoted in process, every read of it
+        // answered there, another on the node.
         let in_evm = Recording::new(exec.clone());
         let on_node = Recording::new(node.clone());
         let c = discovered(id, &rpc, registry).await?;
+        let by_node_before = stat(id).map_or(0, |s| s.by_node);
         let evm_rows = rows(c.as_ref(), &QuoteCx { exec: &in_evm, registry, pricer: &pricer, block }, sizes).await;
+        let quote_in_process = stat(id).map_or(0, |s| s.by_node) == by_node_before;
         let b = discovered(id, &rpc, registry).await?;
         let node_rows = rows(b.as_ref(), &QuoteCx { exec: &on_node, registry, pricer: &pricer, block }, sizes).await;
         let slots_equal = *in_evm.slots.lock() == *on_node.slots.lock();
@@ -308,6 +313,7 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
             "storageReads": in_evm.slots.lock().len(),
             "storageEqual": slots_equal,
             "quoteCallsEqual": calls_equal,
+            "quoteInProcess": quote_in_process,
             "rows": evm_rows.as_array().map_or(0, Vec::len),
             "rowsEqual": evm_rows == node_rows,
             "executed": s.as_ref().map_or(0, |s| s.executed),
@@ -315,7 +321,7 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
             "byNode": s.as_ref().map_or(0, |s| s.by_node),
         });
         println!("{report}");
-        if differing > 0 || !in_process || !slots_equal || !calls_equal || evm_rows != node_rows {
+        if differing > 0 || !in_process || !quote_in_process || !slots_equal || !calls_equal || evm_rows != node_rows {
             if evm_rows != node_rows {
                 eprintln!("{id}: rows differ\n  evm:  {evm_rows}\n  node: {node_rows}");
             }

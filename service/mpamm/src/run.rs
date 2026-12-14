@@ -534,6 +534,11 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         tracing::info!("stopping: reader first, then the in-flight block");
         stop.store(true, Ordering::Relaxed);
         let _ = tokio::task::spawn_blocking(move || reader.join()).await;
+        // In-process quote passes read the node on this runtime: they stop
+        // and drain while it still runs.
+        if let Some(evm) = &evm {
+            evm.shutdown(Duration::from_secs(2)).await;
+        }
         // Fallback mode's driver holds the pipeline's other sender.
         if let Some(t) = fallback_task {
             t.abort();
