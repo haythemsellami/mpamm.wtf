@@ -34,9 +34,9 @@ pub enum StateFilter {
     /// writes are few, and a slot nobody read before (a newly crossed tick
     /// or bin) is already followed when a quote first reads it.
     AllSlots,
-    /// Only these slots: contracts shared with the whole chain (`USDC`,
-    /// `USDT0`, `WMON`, Uniswap v4's `PoolManager`), whose other writes
-    /// (every transfer on Monad) the reader would otherwise copy.
+    /// Only these slots: tokens shared with the whole chain (`USDC`,
+    /// `USDT0`, `WMON`), whose other writes (every transfer on Monad) the
+    /// reader would otherwise copy.
     Slots(HashSet<B32>),
 }
 

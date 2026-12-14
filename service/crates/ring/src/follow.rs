@@ -122,13 +122,13 @@ pub fn follow(
                     stalled = false;
                 }
                 Polled::Gap => {
-                    tracker.gap();
+                    alive &= lost(&mut tracker, &mut sink);
                     stats.gaps.fetch_add(1, Ordering::Relaxed);
                     tracing::warn!(target: "ring", "sequence gap after seqno {last_seqno}; the lost heights will be read over RPC");
                     last_seqno = 0;
                 }
                 Polled::Expired { seqno } => {
-                    tracker.gap();
+                    alive &= lost(&mut tracker, &mut sink);
                     stats.expired.fetch_add(1, Ordering::Relaxed);
                     tracing::warn!(target: "ring", "payload of seqno {seqno} expired while read");
                     last_seqno = 0;
@@ -163,11 +163,63 @@ pub fn follow(
                 let restarted = header.is_some_and(|h| last_seqno != 0 && h.last_seqno < last_seqno);
                 if stalled && (ring.replaced() || restarted) {
                     tracing::warn!(target: "ring", "the ring was recreated (node restart); reopening");
-                    tracker.gap();
+                    // A sink that is done ends the loop here, not after a reopen.
+                    alive &= lost(&mut tracker, &mut sink);
                     continue 'outer;
                 }
             }
         }
     }
     stats.ring_open.store(false, Ordering::Relaxed);
+}
+
+/// Events were lost: the tracker marks what was in flight, and `Output::Lost`
+/// goes out at once, so the state mirror stops serving before the reader
+/// does anything else (a reopen's retries included). Returns whether the sink
+/// still wants outputs.
+fn lost(tracker: &mut Tracker, sink: &mut impl FnMut(Output) -> bool) -> bool {
+    tracker.gap();
+    let mut alive = true;
+    for o in tracker.take() {
+        alive &= sink(o);
+    }
+    alive
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BlockStart, Config, Event};
+
+    #[test]
+    fn lost_events_reach_the_sink_before_the_next_read() {
+        let mut tracker = Tracker::new(Config { finalize_wait_ns: 1, require_headers: false }, None);
+        let start = BlockStart {
+            id: [1; 32],
+            number: 10,
+            round: 10,
+            epoch: 1,
+            proposal_ns: 0,
+            author: [2; 33],
+            parent_hash: [9; 32],
+            timestamp: 1_700_000_000,
+            base_fee: 100,
+            gas_limit: 30_000_000,
+            txn_count: 1,
+            beneficiary: [5; 20],
+            prev_randao: [6; 32],
+            watch_gen: 0,
+        };
+        tracker.handle(Event::BlockStart(Box::new(start)), 0);
+        assert!(tracker.take().is_empty());
+        let mut got = Vec::new();
+        assert!(lost(&mut tracker, &mut |o| {
+            got.push(o);
+            true
+        }));
+        assert!(matches!(got.as_slice(), [Output::Lost]), "{got:?}");
+        assert!(tracker.take().is_empty(), "nothing left for the next poll to deliver");
+        // A sink that is done stops the reader, even on a loss.
+        assert!(!lost(&mut tracker, &mut |_| false));
+    }
 }
