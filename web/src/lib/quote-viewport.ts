@@ -85,3 +85,24 @@ export function dashesOf(t0: number, t1: number, cell: number, out: number[], le
   for (let c = c0; c * cell < t1; c++) if (c % 2 === 0 || (lead && c === c0)) out.push(Math.max(t0, c * cell), Math.min(t1, (c + 1) * cell));
   return out;
 }
+
+/** Seed->history fill window: while a key is this young every span snaps, because the first data arriving late shrinks the
+ *  range and easing that shrink slides lines in from the edge. */
+export const SPAN_SETTLE_MS = 1_500;
+
+/** Per-chart value-axis state, keyed by market. A key's first span (mount, pair/size switch) SNAPS to its target, as does any
+ *  span during the settle window above; once settled, live spans ease through `easeSpan`. */
+export class SpanTracker {
+  private key: string | null = null;
+  private span: Span | null = null;
+  private since = 0;
+  private at = 0;
+
+  step(key: string, target: Span, nowMs: number): Span {
+    if (key !== this.key) { this.key = key; this.since = nowMs; }
+    const snap = nowMs - this.since < SPAN_SETTLE_MS;
+    this.span = snap ? target : easeSpan(this.span, target, nowMs - this.at);
+    this.at = nowMs;
+    return this.span;
+  }
+}
