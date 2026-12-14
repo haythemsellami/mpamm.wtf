@@ -65,7 +65,11 @@ fn engine(venues: Vec<Arc<dyn Venue>>) -> Arc<Engine> {
     let reg = Registry::get();
     Engine::new(
         venues,
-        RpcExecutor::new(Rpc::new("none", "http://127.0.0.1:9", Duration::from_secs(1))),
+        Arc::new(Routes::new(Arc::new(RpcExecutor::new(Rpc::new(
+            "none",
+            "http://127.0.0.1:9",
+            Duration::from_secs(1),
+        ))))),
         Prices::new(reg, Fees::default()),
         reg,
         Duration::from_millis(150),

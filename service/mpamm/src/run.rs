@@ -192,22 +192,29 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
             mpamm_pricing::archives::ArchiveConfig::new(s.archive_cache.clone()),
         );
 
+        // Where every venue's quote reads run: the local node; fallback mode
+        // moves them all to the hosted one and back.
+        let routes = Arc::new(mpamm_core::Routes::new(Arc::new(RpcExecutor::new(Rpc::new(
+            "local",
+            s.rpc_url.clone(),
+            Duration::from_secs(2),
+        )))));
         // Quotes: every proposed block that finished executing is quoted by
         // every venue, pinned to its hash. Blocks replayed from the ring after
         // a restart are history, not news: only fresh ones are quoted.
         let engine = mpamm_quotes::Engine::new(
             quote_venues,
-            RpcExecutor::new(Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(2))),
+            routes.clone(),
             prices.clone(),
             registry,
             Duration::from_millis(s.quote_deadline_ms),
         );
         // Depth curves: the same venues over a 25-size grid, for the markets
-        // someone watches, following the same executed blocks, on a client
-        // of their own (today's depth runs in its own process and connection).
+        // someone watches, following the same executed blocks, each venue's
+        // reads routed as its quotes are.
         let depth = mpamm_quotes::depth::Depth::new(
             depth_venues,
-            RpcExecutor::new(Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(2))),
+            routes.clone(),
             prices.clone(),
             registry,
             Duration::from_millis(s.quote_deadline_ms),
@@ -286,8 +293,10 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
             (Some(url), Some(fstats)) => Some(tokio::spawn(
                 crate::fallback::Driver {
                     hot: Rpc::new("hot", url.clone(), Duration::from_secs(2)),
-                    hot_clients: crate::fallback::Clients::new("hot", url),
-                    local_clients: crate::fallback::Clients::new("local", &s.rpc_url),
+                    hot_exec: Arc::new(RpcExecutor::new(Rpc::new("hot", url.clone(), Duration::from_secs(2)))),
+                    hot_rates: Rpc::new("hot", url.clone(), Duration::from_secs(10)),
+                    local_rates: Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(10)),
+                    routes: routes.clone(),
                     engine: engine.clone(),
                     depth: depth.clone(),
                     prices: prices.clone(),

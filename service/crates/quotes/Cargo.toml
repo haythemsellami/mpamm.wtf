@@ -7,7 +7,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-arc-swap = { workspace = true }
 mpamm-core = { path = "../core" }
 mpamm-pricing = { path = "../pricing" }
 mpamm-registry = { path = "../registry" }

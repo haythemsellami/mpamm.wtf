@@ -140,7 +140,11 @@ fn depth(venues: Vec<Arc<Stub>>, deadline_ms: u64) -> Arc<Depth> {
 fn depth_every(venues: Vec<Arc<Stub>>, deadline_ms: u64, min_interval_ms: u64) -> Arc<Depth> {
     let d = Depth::new(
         venues.into_iter().map(|v| v as Arc<dyn Venue>).collect(),
-        RpcExecutor::new(Rpc::new("none", "http://127.0.0.1:9", Duration::from_secs(1))),
+        Arc::new(Routes::new(Arc::new(RpcExecutor::new(Rpc::new(
+            "none",
+            "http://127.0.0.1:9",
+            Duration::from_secs(1),
+        ))))),
         prices(),
         Registry::get(),
         Duration::from_millis(deadline_ms),

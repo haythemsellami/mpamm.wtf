@@ -6,9 +6,11 @@
 //!
 //! - Heads: the hot node's `latest` block, polled (its `monadNewHeads`
 //!   WebSocket can replace the poll), each new one quoted as the ring's
-//!   executed blocks are, with quote reads pinned to its hash on the hot node.
-//!   Depth curves and the wrapper rates read the hot node too: the local one
-//!   is down or behind.
+//!   executed blocks are, with every venue's quote reads pinned to its hash on
+//!   the hot node (`Routes::enter_fallback`). Depth curves share the routing,
+//!   and the wrapper rates read the hot node too: the local one is down or
+//!   behind. Leaving restores the configured routing, in-process venues
+//!   included.
 //! - Trades: every height up to the hot node's `finalized` is handed to the
 //!   pipeline as a height to read over RPC (local skipped, hot, then
 //!   archive), so gas stays exact. The pipeline drops heights already
@@ -28,7 +30,8 @@ use std::{
     time::Duration,
 };
 
-use mpamm_chain::{parse_b32, parse_quantity, Rpc, RpcExecutor};
+use mpamm_chain::{parse_b32, parse_quantity, Rpc};
+use mpamm_core::{CallExecutor, Routes};
 use mpamm_pipeline::{Input, Stats};
 use mpamm_ring::{live::FollowStats, MissingReason};
 use mpamm_types::NoteLevel;
@@ -181,28 +184,17 @@ impl FallbackStats {
     }
 }
 
-/// The clients of what reads the chain beside the pipeline, on one node:
-/// fallback mode moves them to the hosted node and back together.
-pub struct Clients {
-    pub quotes: Rpc,
-    pub depth: Rpc,
-    pub rates: Rpc,
-}
-
-impl Clients {
-    /// Each its own client (today's depth has its own connection), with the
-    /// timeouts each runs on locally.
-    pub fn new(label: &str, url: &str) -> Self {
-        let rpc = |t| Rpc::new(label, url.to_string(), Duration::from_secs(t));
-        Self { quotes: rpc(2), depth: rpc(2), rates: rpc(10) }
-    }
-}
-
 pub struct Driver {
     /// The hosted hot node: heads and finality.
     pub hot: Rpc,
-    pub hot_clients: Clients,
-    pub local_clients: Clients,
+    /// Every venue's quote and depth reads in fallback mode.
+    pub hot_exec: Arc<dyn CallExecutor>,
+    /// The wrapper rates' client in fallback mode, and the local one they
+    /// return to.
+    pub hot_rates: Rpc,
+    pub local_rates: Rpc,
+    /// The quote engine's and depth's routing.
+    pub routes: Arc<Routes>,
     pub engine: Arc<mpamm_quotes::Engine>,
     pub depth: Arc<mpamm_quotes::depth::Depth>,
     pub prices: Arc<mpamm_pricing::Prices>,
@@ -242,15 +234,9 @@ fn feed_range(next: u64, cursor: u64, finalized: u64) -> Option<RangeInclusive<u
 }
 
 impl Driver {
-    fn route(&self, c: &Clients) {
-        self.engine.use_exec(RpcExecutor::new(c.quotes.clone()));
-        self.depth.use_exec(RpcExecutor::new(c.depth.clone()));
-        self.prices.use_rpc(c.rates.clone());
-    }
-
     pub async fn run(self) {
         let mut d = Detector::default();
-        let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
         let mut last_head: Option<(u64, [u8; 32])> = None;
         let mut next_feed = 0u64;
         let mut polls = 0u64;
@@ -294,7 +280,8 @@ impl Driver {
                     // The ring's executed blocks stop reaching the quote
                     // engine first: from here this driver alone feeds it.
                     self.skip_local.store(true, Ordering::Release);
-                    self.route(&self.hot_clients);
+                    self.routes.enter_fallback(self.hot_exec.clone());
+                    self.prices.use_rpc(self.hot_rates.clone());
                     next_feed = 0;
                     last_head = None;
                 }
@@ -311,7 +298,8 @@ impl Driver {
                     self.stats.active.store(false, Ordering::Relaxed);
                     // Local reads are back before the ring's blocks are
                     // quoted again: a local hash never goes to the hosted node.
-                    self.route(&self.local_clients);
+                    self.routes.exit_fallback();
+                    self.prices.use_rpc(self.local_rates.clone());
                     self.skip_local.store(false, Ordering::Release);
                 }
                 None => {}
@@ -509,6 +497,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn depth_follows_the_hosted_heads_in_fallback_mode() {
         use axum::{routing::post, Json, Router};
+        use mpamm_chain::RpcExecutor;
         use mpamm_pricing::{Fees, Prices};
         use mpamm_quotes::{depth::Depth, Engine};
         use serde_json::Value;
@@ -536,11 +525,12 @@ mod tests {
 
         let registry = mpamm_registry::Registry::get();
         let prices = Prices::new(registry, Fees::default());
-        let local = || RpcExecutor::new(Rpc::new("local", "http://127.0.0.1:9", Duration::from_secs(1)));
+        let local = Arc::new(RpcExecutor::new(Rpc::new("local", "http://127.0.0.1:9", Duration::from_secs(1))));
+        let routes = Arc::new(Routes::new(local));
         let deadline = Duration::from_millis(150);
-        let engine = Engine::new(vec![], local(), prices.clone(), registry, deadline);
+        let engine = Engine::new(vec![], routes.clone(), prices.clone(), registry, deadline);
         let venue = Arc::new(Recording(Mutex::new(Vec::new())));
-        let depth = Depth::new(vec![venue.clone()], local(), prices.clone(), registry, deadline, Duration::ZERO);
+        let depth = Depth::new(vec![venue.clone()], routes.clone(), prices.clone(), registry, deadline, Duration::ZERO);
         tokio::spawn(depth.clone().run());
         let mut curves = depth.watch("MON/USDC");
         // The ring's last event a minute ago: fallback from the first tick.
@@ -551,8 +541,10 @@ mod tests {
         let stats = Arc::new(FallbackStats::default());
         let driver = Driver {
             hot: Rpc::new("hot", url.clone(), Duration::from_secs(2)),
-            hot_clients: Clients::new("hot", &url),
-            local_clients: Clients::new("local", "http://127.0.0.1:9"),
+            hot_exec: Arc::new(RpcExecutor::new(Rpc::new("hot", url.clone(), Duration::from_secs(2)))),
+            hot_rates: Rpc::new("hot", url.clone(), Duration::from_secs(10)),
+            local_rates: Rpc::new("local", "http://127.0.0.1:9", Duration::from_secs(10)),
+            routes: routes.clone(),
             engine,
             depth,
             prices,

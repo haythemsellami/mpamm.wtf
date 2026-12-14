@@ -74,8 +74,12 @@ fn answer(venue: &str, block: u64, rows: Vec<QuoteRow>) -> Arc<VenueQuote> {
     })
 }
 
-fn none() -> RpcExecutor {
-    RpcExecutor::new(Rpc::new("none", "http://127.0.0.1:9", Duration::from_secs(1)))
+fn none() -> Arc<mpamm_core::Routes> {
+    Arc::new(mpamm_core::Routes::new(Arc::new(RpcExecutor::new(Rpc::new(
+        "none",
+        "http://127.0.0.1:9",
+        Duration::from_secs(1),
+    )))))
 }
 
 fn health(prices: &Arc<Prices>, engine: &Arc<Engine>, depth: &Arc<Depth>) -> crate::health::Health {

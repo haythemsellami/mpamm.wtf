@@ -68,7 +68,8 @@ pub async fn depth_at(a: Args<'_>) -> Result<(), String> {
     // No deadline by default: parity wants every venue's answer.
     let deadline = if a.deadline_ms == 0 { Duration::from_secs(60) } else { Duration::from_millis(a.deadline_ms) };
     let prices = Prices::new(registry, Fees::default());
-    let depth = Depth::new(venues, RpcExecutor::new(rpc.clone()), prices, registry, deadline, Duration::ZERO);
+    let routes = Arc::new(mpamm_core::Routes::new(Arc::new(RpcExecutor::new(rpc.clone()))));
+    let depth = Depth::new(venues, routes, prices, registry, deadline, Duration::ZERO);
     if a.follow_secs > 0 {
         return follow(&depth, &rpc, &markets, frame, a.follow_secs).await;
     }

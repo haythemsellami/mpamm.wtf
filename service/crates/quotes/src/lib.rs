@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mpamm_core::{BlockRef, CallExecutor, QuoteCx, Venue};
+use mpamm_core::{BlockRef, QuoteCx, Routes, Venue};
 use mpamm_pricing::Prices;
 use mpamm_registry::Registry;
 use mpamm_types::QuoteRow;
@@ -134,9 +134,8 @@ impl Board {
 
 pub struct Engine {
     pub venues: Vec<Arc<dyn Venue>>,
-    /// What runs quote reads: the local node, or the hosted one in fallback
-    /// mode (`use_exec`).
-    exec: arc_swap::ArcSwap<Box<dyn CallExecutor>>,
+    /// What runs each venue's quote reads (shared with depth).
+    pub routes: Arc<Routes>,
     pub prices: Arc<Prices>,
     pub registry: &'static Registry,
     pub sizes: Vec<f64>,
@@ -153,7 +152,7 @@ const TIMING_WINDOW: Duration = Duration::from_secs(60);
 impl Engine {
     pub fn new(
         venues: Vec<Arc<dyn Venue>>,
-        exec: impl CallExecutor + 'static,
+        routes: Arc<Routes>,
         prices: Arc<Prices>,
         registry: &'static Registry,
         deadline: Duration,
@@ -161,7 +160,7 @@ impl Engine {
         let (published, _) = broadcast::channel(4096);
         Arc::new(Self {
             venues,
-            exec: arc_swap::ArcSwap::from_pointee(Box::new(exec)),
+            routes,
             prices,
             registry,
             sizes: registry.sizes_usd.clone(),
@@ -172,17 +171,6 @@ impl Engine {
             timings: Mutex::new(HashMap::new()),
             last_error: Mutex::new(HashMap::new()),
         })
-    }
-
-    /// Runs quote reads on another executor from the next job on (fallback
-    /// mode and back); jobs in flight finish on the one they started on.
-    pub fn use_exec(&self, exec: impl CallExecutor + 'static) {
-        self.exec.store(Arc::new(Box::new(exec)));
-    }
-
-    /// The label of what quote reads go to.
-    pub fn rpc_label(&self) -> String {
-        self.exec.load().label().to_string()
     }
 
     fn record(&self, venue: &str, ms: f64, outcome: Outcome) {
@@ -245,9 +233,6 @@ impl Engine {
                 outcome: Outcome::Published,
             });
         }
-        // One executor for the whole block, even if fallback mode switches
-        // it while the jobs start.
-        let exec = self.exec.load_full();
         for v in &self.venues {
             let id = v.id().to_string();
             if !self.in_flight.lock().insert(id.clone()) {
@@ -255,11 +240,13 @@ impl Engine {
                 self.missed(id, block, proposal_ms, started, Outcome::Busy);
                 continue;
             }
-            let (me, v, frame, cex_rows, exec) =
-                (self.clone(), v.clone(), frame.clone(), cex_rows.clone(), exec.clone());
+            // A job runs on the executor its venue had when it started, even
+            // if fallback mode moves the venue meanwhile.
+            let exec = self.routes.exec_for(&id);
+            let (me, v, frame, cex_rows) = (self.clone(), v.clone(), frame.clone(), cex_rows.clone());
             tokio::spawn(async move {
                 let t0 = Instant::now();
-                let cx = QuoteCx { exec: &**exec, registry: me.registry, pricer: &*frame, block };
+                let cx = QuoteCx { exec: &*exec, registry: me.registry, pricer: &*frame, block };
                 let r = tokio::time::timeout(me.deadline, v.quote(&cx, &me.sizes)).await;
                 // A dropped (timed-out) job is cancelled: the slot frees now.
                 me.in_flight.lock().remove(&id);

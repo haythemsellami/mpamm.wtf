@@ -7,7 +7,7 @@ pub mod exec;
 pub mod venue;
 
 pub use block::{FinalBlock, FinalLog, FinalTxn, Origin};
-pub use exec::{CallExecutor, CallOutcome, CallSpec};
+pub use exec::{CallExecutor, CallOutcome, CallSpec, Routes};
 pub use venue::{
     BlockRef, ChainCx, DecodeCx, EntryPoint, GasRelay, GasRevision, GasSources, HistoryRevision, NoPrices, Pricer,
     QuoteCx, RevisionSource, Venue, VenueError, VenueState,

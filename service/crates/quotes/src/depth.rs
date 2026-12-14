@@ -33,8 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use arc_swap::ArcSwap;
-use mpamm_core::{BlockRef, CallExecutor, Pricer, QuoteCx, Venue};
+use mpamm_core::{BlockRef, Pricer, QuoteCx, Routes, Venue};
 use mpamm_pricing::Prices;
 use mpamm_registry::Registry;
 use mpamm_types::{DepthCurve, DepthPoint, DepthSnapshot, QuoteRow};
@@ -207,7 +206,8 @@ pub struct DepthView {
 
 pub struct Depth {
     venues: Vec<Arc<dyn Venue>>,
-    exec: ArcSwap<Box<dyn CallExecutor>>,
+    /// The quote engine's: depth reads go where the venue's quotes do.
+    routes: Arc<Routes>,
     prices: Arc<Prices>,
     registry: &'static Registry,
     grid: Arc<[f64]>,
@@ -228,7 +228,7 @@ impl Depth {
     /// between pass starts (zero follows every block).
     pub fn new(
         venues: Vec<Arc<dyn Venue>>,
-        exec: impl CallExecutor + 'static,
+        routes: Arc<Routes>,
         prices: Arc<Prices>,
         registry: &'static Registry,
         deadline: Duration,
@@ -236,7 +236,7 @@ impl Depth {
     ) -> Arc<Self> {
         Arc::new(Self {
             venues,
-            exec: ArcSwap::from_pointee(Box::new(exec)),
+            routes,
             prices,
             registry,
             grid: depth_sizes(DEPTH_SAMPLES).into(),
@@ -277,12 +277,6 @@ impl Depth {
             .filter(|m| self.channels.get(*m).is_some_and(|tx| tx.receiver_count() > 0))
             .map(str::to_string)
             .collect()
-    }
-
-    /// Runs depth reads on another executor from the next pass on (fallback
-    /// mode and back); a pass in flight finishes on the one it started on.
-    pub fn use_exec(&self, exec: impl CallExecutor + 'static) {
-        self.exec.store(Arc::new(Box::new(exec)));
     }
 
     /// A block finished executing: the newest head. A second proposal at a
@@ -397,14 +391,13 @@ impl Depth {
             .filter(|q| q.markets.iter().any(|m| wanted(m)))
             .collect();
         let mut jobs = tokio::task::JoinSet::new();
-        // One executor for the whole pass.
-        let exec = self.exec.load_full();
         for (i, q) in quoting.iter().enumerate() {
-            let (v, exec, registry, grid, frame, deadline) =
-                (q.venue.clone(), exec.clone(), self.registry, self.grid.clone(), frame.clone(), self.deadline);
+            let exec = self.routes.exec_for(q.venue.id());
+            let (v, registry, grid, frame, deadline) =
+                (q.venue.clone(), self.registry, self.grid.clone(), frame.clone(), self.deadline);
             jobs.spawn(async move {
                 let t = Instant::now();
-                let cx = QuoteCx { exec: &**exec, registry, pricer: &*frame, block };
+                let cx = QuoteCx { exec: &*exec, registry, pricer: &*frame, block };
                 let r = tokio::time::timeout(deadline, v.quote(&cx, &grid)).await;
                 (i, r, t.elapsed().as_secs_f64() * 1000.0)
             });
