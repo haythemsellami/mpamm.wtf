@@ -64,3 +64,24 @@ export function easeSpan(prev: Span | null, target: Span, dtMs: number, tauMs = 
     mx: target.mx > prev.mx ? target.mx : prev.mx + (target.mx - prev.mx) * k,
   };
 }
+
+/** One data epoch: a sim quote frame (500 ms), about a Monad block (400 ms). */
+export const EPOCH_MS = 500;
+
+/** Dash cell (ms) for a chart at `pxPerMs`: whole epochs, as many as keep a dash 4 px or more; a fraction of an epoch
+ *  (an exact divisor, so the grid stays on epoch boundaries) when one epoch is wider than 8 px. Dash and gap are one cell each. */
+export function dashCell(pxPerMs: number): number {
+  const epochPx = EPOCH_MS * pxPerMs;
+  return epochPx >= 8 ? EPOCH_MS / Math.ceil(epochPx / 8) : EPOCH_MS * Math.ceil(4 / epochPx);
+}
+
+/** The dashes of a level held over [t0, t1] as flat [from, to, ...] pairs in the reused `out`: they sit on a grid of absolute time (even cells),
+ *  so they stay on the same times however the chart scrolls, zooms or rescales. A run that really starts at `t0` (`lead`) in a gap cell
+ *  paints that cell's remainder too, so any run with width shows; a run clipped at t0 keeps to the grid. */
+export function dashesOf(t0: number, t1: number, cell: number, out: number[], lead = true): number[] {
+  out.length = 0;
+  if (!(cell > 0)) return out;
+  const c0 = Math.floor(t0 / cell);
+  for (let c = c0; c * cell < t1; c++) if (c % 2 === 0 || (lead && c === c0)) out.push(Math.max(t0, c * cell), Math.min(t1, (c + 1) * cell));
+  return out;
+}
