@@ -533,7 +533,9 @@ logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
       slot, `CallSpec.from` its whitelisted route); `discover()`, `prepare()` and the
       wrapper rates stay on `Rpc`. A revert reads as the node's error for it did, whoever ran
       the call, so cooldowns and revert classifiers can't tell the executors apart. `quote-at`
-      on the public node matched the base build's rows at the same block for all 11
+      on the public node matched the base build's rows at the same block for all 11. Fallback
+      mode now also starts depth passes on the hosted heads (a watched curve used to freeze
+      until the ring came back)
 - [ ] Extend `mpamm-ring`:
   - [ ] Add `StateFilter` (`AllSlots` for propAMM pools/oracles/vaults, `Slots(HashSet<B32>)`
         for shared mega-contracts like `USDC`, `WMON`, and Uniswap v4 `PoolManager`) plus

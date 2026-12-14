@@ -323,6 +323,7 @@ impl Driver {
                     self.stats.last_head_ms.store(now_ms(), Ordering::Relaxed);
                     let block = mpamm_core::BlockRef { number: head.0, id: head.1, hash: head.1 };
                     self.engine.on_executed(block, u128::from(now_ms()) * 1_000_000);
+                    self.depth.on_executed(block);
                 }
             }
             // Final heights, handed to the pipeline in order.
@@ -430,5 +431,71 @@ mod tests {
         assert_eq!(d.step(obs(16_000, true, Some(100), 240, Some(241))), None);
         assert_eq!(d.step(obs(17_000, true, Some(100), 243, Some(243))), Some(Transition::Exit));
         assert!(!d.active());
+    }
+
+    /// A watched market's depth follows the hosted heads in fallback mode,
+    /// as it follows the ring's executed blocks otherwise.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn depth_follows_the_hosted_heads_in_fallback_mode() {
+        use axum::{routing::post, Json, Router};
+        use mpamm_pricing::{Fees, Prices};
+        use mpamm_quotes::{depth::Depth, Engine};
+        use serde_json::Value;
+
+        // The hosted node: head 100, final 96.
+        let head_hash = format!("0x{}", "ab".repeat(32));
+        let hash = head_hash.clone();
+        let node = move |Json(call): Json<Value>| {
+            let hash = hash.clone();
+            async move {
+                let result = match (call["method"].as_str(), call["params"][0].as_str()) {
+                    (Some("eth_blockNumber"), _) => json!("0x64"),
+                    (Some("eth_getBlockByNumber"), Some("latest")) => json!({ "number": "0x64", "hash": hash }),
+                    (Some("eth_getBlockByNumber"), _) => {
+                        json!({ "number": "0x60", "hash": format!("0x{}", "cd".repeat(32)) })
+                    }
+                    _ => Value::Null,
+                };
+                Json(json!({ "jsonrpc": "2.0", "id": call["id"], "result": result }))
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, Router::new().route("/", post(node))).await.unwrap() });
+
+        let registry = mpamm_registry::Registry::get();
+        let prices = Prices::new(registry, Fees::default());
+        let local = || RpcExecutor::new(Rpc::new("local", "http://127.0.0.1:9", Duration::from_secs(1)));
+        let deadline = Duration::from_millis(150);
+        let engine = Engine::new(vec![], local(), prices.clone(), registry, deadline);
+        let depth = Depth::new(vec![], local(), prices.clone(), registry, deadline, Duration::ZERO);
+        tokio::spawn(depth.clone().run());
+        let mut curves = depth.watch("MON/USDC");
+        // The ring's last event a minute ago: fallback from the first tick.
+        let ring = Arc::new(FollowStats::default());
+        ring.ring_open.store(true, Ordering::Relaxed);
+        ring.last_event_unix_ms.store(now_ms() - 60_000, Ordering::Relaxed);
+        let (feed, _pipeline) = mpsc::unbounded_channel();
+        let stats = Arc::new(FallbackStats::default());
+        let driver = Driver {
+            hot: Rpc::new("hot", url.clone(), Duration::from_secs(2)),
+            hot_clients: Clients::new("hot", &url),
+            local_clients: Clients::new("local", "http://127.0.0.1:9"),
+            engine,
+            depth,
+            prices,
+            ring,
+            pipeline: Arc::new(Stats::default()),
+            feed,
+            skip_local: Arc::new(AtomicBool::new(false)),
+            stats: stats.clone(),
+            notes: NoteBuffer::new(),
+        };
+        tokio::spawn(driver.run());
+
+        tokio::time::timeout(Duration::from_secs(5), curves.changed()).await.expect("a depth snapshot").unwrap();
+        let snapshot: Value = serde_json::from_str(curves.borrow().as_deref().unwrap()).unwrap();
+        assert!(stats.active.load(Ordering::Relaxed));
+        assert_eq!((&snapshot["asOfBlock"], &snapshot["blockHash"]), (&json!(100), &json!(head_hash)));
     }
 }
