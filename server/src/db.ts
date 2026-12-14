@@ -1,8 +1,13 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { MARKOUT_HORIZONS, type DailyVolume, type Fill, type GasDay } from '@shared';
+import { MARKOUT_HORIZONS, fillLogIndex, type DailyVolume, type Fill, type FillCursor, type GasDay } from '@shared';
 import type { CurveRow } from './markout-curves.js';
+
+/** `fillLogIndex` (@shared) in SQL: the id's trailing digits, 0 when none. */
+const FILL_LOG_INDEX_SQL = `CAST(substr(id, length(rtrim(id, '0123456789')) + 1) AS INTEGER)`;
+/** `compareFillsDesc` (@shared) in SQL — ts alone ties every block of a second. */
+const FILL_ORDER_DESC = `ts DESC, block_number DESC, ${FILL_LOG_INDEX_SQL} DESC, id DESC`;
 
 type Stmt = ReturnType<DatabaseSync['prepare']>;
 /** One fill's derived markout curve (server/src/markout-curves.ts). */
@@ -233,6 +238,7 @@ export class VolumeStore {
         markouts_bps TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS fills_ts ON fills (ts);
+      CREATE INDEX IF NOT EXISTS fills_order ON fills (ts, block_number, ${FILL_LOG_INDEX_SQL}, id);
       CREATE INDEX IF NOT EXISTS fills_venue_block ON fills (venue_id, block_number);
       CREATE INDEX IF NOT EXISTS fills_venue_ts ON fills (venue_id, ts);
       -- QUOTE_UPDATE_BURN: per-venue quote-update gas per UTC day. mon is the
@@ -578,13 +584,23 @@ export class VolumeStore {
 
   /** Most recent fills, oldest-first (ready to use as an in-memory ring). */
   recentFills(limit: number): Fill[] {
-    const rows = this.db.prepare(`SELECT * FROM fills ORDER BY ts DESC LIMIT ?`).all(limit) as Array<Record<string, any>>;
+    const rows = this.db.prepare(`SELECT * FROM fills ORDER BY ${FILL_ORDER_DESC} LIMIT ?`).all(limit) as Array<Record<string, any>>;
     return rows.map(rowToFill).reverse();
   }
 
-  /** Fills since `sinceMs` (epoch ms), newest-first, capped at `limit`. */
-  fillsSince(sinceMs: number, limit: number): Fill[] {
-    const rows = this.db.prepare(`SELECT * FROM fills WHERE ts >= ? ORDER BY ts DESC LIMIT ?`).all(sinceMs, limit) as Array<Record<string, any>>;
+  /** Fills since `sinceMs` (epoch ms), newest-first (`compareFillsDesc`),
+   *  capped at `limit`. `before` is a keyset cursor: only fills strictly
+   *  older than that position (the row itself need not exist). */
+  fillsSince(sinceMs: number, limit: number, before?: FillCursor): Fill[] {
+    if (before === undefined) {
+      const rows = this.db.prepare(`SELECT * FROM fills WHERE ts >= ? ORDER BY ${FILL_ORDER_DESC} LIMIT ?`).all(sinceMs, limit) as Array<Record<string, any>>;
+      return rows.map(rowToFill);
+    }
+    const rows = this.db.prepare(`
+      SELECT * FROM fills
+      WHERE ts >= ? AND ts <= ? AND (ts, block_number, ${FILL_LOG_INDEX_SQL}, id) < (?, ?, ?, ?)
+      ORDER BY ${FILL_ORDER_DESC} LIMIT ?
+    `).all(sinceMs, before.ts, before.ts, before.blockNumber, fillLogIndex(before.id), before.id, limit) as Array<Record<string, any>>;
     return rows.map(rowToFill);
   }
 

@@ -394,7 +394,7 @@ export class SimDataSource extends BaseSource {
     const to = (cat === 'ROUTER' || cat === 'AGG')
       ? this.routers[Math.floor(Math.random() * this.routers.length)]
       : (Math.random() < 0.85 ? this.addrs[Math.floor(Math.random() * this.addrs.length)] : txS());
-    const bornMs = Date.now() - ageSec * 1000;
+    const bornMs = Math.round(Date.now() - ageSec * 1000); // integer: the fills keyset cursor rejects a fractional ts
     return {
       id: nextId('sim'), bornMs,
       venueId: v.id, market, side, category: cat,
