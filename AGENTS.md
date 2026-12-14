@@ -46,8 +46,10 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   written) and it is read again. Never swallow an error that would silently undercount
   trades; never fail a block for one malformed log (skip it).
 - `decode` is pure (no chain reads). Discovery MERGES into the venue's state, never
-  replaces it (it re-runs every 10 minutes). Every quote read is pinned to the block hash,
-  with explicit gas.
+  replaces it (it re-runs every 10 minutes). Every quote read goes through `QuoteCx.exec`
+  (`CallExecutor`, pinned to the block hash with explicit `CALL_GAS = 8_000_000`) — never
+  make raw `cx.rpc.*` calls inside `quote()`. Live quoting runs in-process on `monad-evm2`
+  over `StateMirror` (M17) and falls back transparently to `RpcExecutor`.
 - A protocol that **redeploys** keeps its venue id (renaming deletes its history): add a
   generation and compose both (`generations.rs`; Metric is the reference).
 - A change to what a venue decodes ships its own `HistoryRevision`; a change to its gas
@@ -92,8 +94,10 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   multiplied by tabs × blocks × forever. The registry ships once on the hello frame,
   maintainer telemetry never ships, snapshots belong on REST (compressed by the service).
   `service/crates/api/tests/stream.rs` holds a recorded Execution tab to its byte budget.
-- **Three kinds of RPC, and the choice matters.** The local node (the ring, and JSON-RPC
-  at `127.0.0.1:8080`) serves everything live but keeps only about 17 hours of blocks.
+- **Three kinds of RPC, and the choice matters.** Live quotes run in-process via
+  `monad-evm2` over a ring-fed `StateMirror` (M17); the local node (the ring, and JSON-RPC
+  at `127.0.0.1:8080`) handles discovery, cold slot/code hydration pinned to
+  `finalized.hash`, gap repairs, and shadow parity, keeping about 17 hours of blocks.
   The archive pool (`MPAMM_ARCHIVE_RPC_URL`, then `MPAMM_ARCHIVE_RPC_BACKUP_URL`) serves
   anything older: history repairs, backfill, a catch-up after a long outage. The hosted
   hot node (`MPAMM_HOT_RPC_URL`) is only for fallback mode, when the local node goes quiet

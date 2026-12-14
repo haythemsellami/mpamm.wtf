@@ -5,12 +5,14 @@ the tasks in each, what "done" means, and what waits on DevOps. The spec says *w
 and *why*; this file says *how* and *in what order*. Tick a box when its work is on
 `v2` (PR #176); a milestone is done only when its **Done when** checks pass.
 
-Status as of 2026-12-02: the service runs on the node host under `mpamm.service` with
+Status as of 2026-12-14: the service runs on the node host under `mpamm.service` with
 all 11 venues, on production's migrated database, deployed and rolled back with the
 script, with history repairs proven through the hosted archives. **Decided 2026-12-02:**
 the time-gated runs stop (M1's 7-day reader run, M8's 7 identical parity days); instead
 the service goes public at `beta.mpamm.wtf` and runs beside today's production for a
-while before `mpamm.wtf` moves to it (M15).
+while before `mpamm.wtf` moves to it (M15). **Decided 2026-12-14:** promote M17
+(in-process EVM quoting via `monad-evm2` over a ring-fed `StateMirror` behind
+`CallExecutor`) ahead of M15 instead of waiting on more `monad-rpc` cores.
 
 **The node keeps about 17 hours of history** (it served blocks from 125,604,242 when the
 head was 125,811,220). Repairs beyond that, a catch-up after a long outage, and history
@@ -45,14 +47,14 @@ replays read the hosted archives (their URLs in the unit's env file since 2026-1
 | M7 | Markouts and analytics | 2 | M4, M5 | — | Built, archives included |
 | M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | — | Shadow run under `mpamm.service` since 11-30; 7-day count and parity loop stopped 12-02 (the beta replaces them) |
 | M9 | Quote engine | 3 | M3, M4 | — | Built, with depth curves |
-| M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | CPU set | All 11 ported and identical; p90 gate blocked on RPC cores |
+| M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | — | All 11 ported and identical; p90 over local `monad-rpc` hit 95–120 ms (450 ms/block across 4 cores) → solved by M17 |
+| M17 | Zero-RPC quoting (`CallExecutor` + `monad-evm2` `StateMirror`) | 3 | M10 | — | Planned (promoted 2026-12-14): ThogAMM + Uniswap v4 first behind shadow parity, then all 11 |
 | M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported, byte budget locked; REST parity converging (leaderboards) |
-| M12 | Frontend on the service | 4 | M11 | CPU set (latency target) | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream (11-29), today's protocol kept (11-30) |
+| M12 | Frontend on the service | 4 | M11, M17 | — | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream (11-29), today's protocol kept (11-30); 200 ms latency target waits on M17 |
 | M13 | Data migration and replication | 4 | M8 | object storage bucket | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; a replay through the hosted archives identical (12-01); the bucket left |
-| M14 | Operations readiness | 4 | M11, M13 | hot node key and WebSocket, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven, armed on the host (12-02); the service on the unit since 11-30; TLS left |
-| M15 | Beta, switch-over and merge (phase-4 gate) | 4 | M12–M14 | TLS and firewall for `beta.mpamm.wtf` | Not started |
+| M14 | Operations readiness | 4 | M11, M13 | hot node key and WebSocket, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven, armed on the host (12-02); the service on the unit since 11-30; TLS + pre-beta fixes left |
+| M15 | Beta, switch-over and merge (phase-4 gate) | 4 | M12–M14, M17 | TLS and firewall for `beta.mpamm.wtf` | Not started |
 | M16 | Edge relays (optional) | 5 | M15 | relay hosting | Only if chosen |
-| M17 | In-process EVM (optional) | 6 | M10 | — | Only if needed |
 
 ```mermaid
 flowchart LR
@@ -70,14 +72,17 @@ flowchart LR
   M4 --> M9
   M5 --> M10[M10 venue quotes]
   M9 --> M10
+  M10 --> M17[M17 monad-evm2 mirror]
   M8 --> M11[M11 stream + REST]
   M10 --> M11
   M11 --> M12[M12 frontend]
+  M17 --> M12
   M8 --> M13[M13 migration]
   M11 --> M14[M14 ops]
   M13 --> M14
   M12 --> M15[M15 switch-over]
   M14 --> M15
+  M17 --> M15
 ```
 
 M1's gate run, M2, M3–M7 and M9 can proceed in parallel once M3's skeleton exists.
@@ -93,8 +98,9 @@ service/
   crates/
     types/              shared types (Fill, QuoteRow, block refs) in today's JSON shapes
     registry/           tokens, assets, pairs, markets, sizes, references (data file loader)
-    ring/               event-ring reader library: watch set, block assembly, gaps
-    chain/              RPC clients: local node, hosted hot, archive; availability gate
+    ring/               event-ring reader library: watch set, state diffs, block assembly, gaps
+    chain/              RPC clients: local node, hosted hot, archive; availability gate; RpcExecutor
+    evm/                in-process monad-evm2 StateMirror, EvmExecutor, cold hydration, shadow parity
     store/              SQLite schema, migrations, commit batches, revisions
     pricing/            exchange feeds, pair-terms reference, wrapper rates, late pricing
     venues/             Venue trait + one module per venue (+ generations)
@@ -495,11 +501,62 @@ pace with every block for 24 h without a missed job.
       95–120 ms, under the 150 ms deadline but over 60: `monad-rpc` (pinned to 4 of the
       host's 16 cores; execution has 7, consensus 4, the reader 1) spends ~450 ms of CPU
       per block on the eth_calls, mostly ThogAMM's ~345 legs at ~0.4M gas and Uniswap's.
-      Today's production frame takes ~205 ms. Meeting 60 ms needs more RPC cores, fewer
-      legs (resting ThogAMM's "side off" legs too), or M17's in-process EVM
+      Today's production frame takes ~205 ms. Decided 2026-12-14: rather than asking DevOps
+      for more `monad-rpc` cores, move hot quoting into M17's in-process `monad-evm2`
+      state mirror fed by the ring's `STORAGE_ACCESS` / `ACCOUNT_ACCESS` events
 
-**Done when:** every venue's rows match today's at the same block, and per-venue p90 is at
-most 60 ms. *(DevOps: CPU set for the service.)*
+**Done when:** every venue's rows match today's at the same block; per-venue p90 ≤ 60 ms
+is achieved by M17.
+
+### M17 · Zero-RPC quoting (`CallExecutor` + `monad-evm2` `StateMirror`)
+
+Promoted from Phase 6 (optional) to Phase 3 on 2026-12-14. Removes local `monad-rpc` from
+the per-block quoting and depth critical path with zero changes to the 11 venues' pricing
+logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
+`alloy-rs/evm2`).
+
+- [ ] Verify `monad-evm2` builds inside `service/build/Dockerfile` (`alloy-primitives = "1.7"`,
+      Rust ≥ 1.96, `edition = "2024"` dep) and measure `STORAGE_ACCESS` / `ACCOUNT_ACCESS`
+      event volume on the live host with `mpamm-reader`
+- [ ] Introduce `CallExecutor` in `mpamm-core` (`call_batch(&[CallSpec], BlockRef)`) and
+      `RpcExecutor` in `mpamm-chain`; switch `QuoteCx.rpc` → `QuoteCx.exec`,
+      `venues/src/chain.rs`, `quotes::Engine`, and `quotes::Depth` with zero behavior change
+- [ ] Extend `mpamm-ring`:
+  - [ ] Add `StateFilter` (`AllSlots` for propAMM pools/oracles/vaults, `Slots(HashSet<B32>)`
+        for shared mega-contracts like `USDC`, `WMON`, and Uniswap v4 `PoolManager`) plus
+        monotonic `watch_gen` on `WatchSet`
+  - [ ] Swap `WATCH` strictly at `BLOCK_START` (removing `follow.rs`'s 10 ms mid-block swap)
+        and stamp `watch_gen` on `Block` and `Output::Executed`
+  - [ ] Forward `desc.info().flow_info.txn_idx` into `sdk::pick`, filter out
+        `!modified || transient` storage events, watch `TXN_AUTH_LIST_ENTRY` for EIP-7702
+        changes, and capture `beneficiary` + `prev_randao` in `BlockStart`
+  - [ ] Sort per-block state diffs in `Tracker::seal` by `(access_context, txn_idx,
+        access_index)` before emitting `Output::Executed` (unit tests for out-of-order txns,
+        forks, and ring gaps)
+- [ ] Build `service/crates/evm/` (`mpamm-evm`):
+  - [ ] `StateMirror`: `FinalizedBase` + per-proposal `ProposedOverlay` chain keyed by
+        `block_id` / `parent_hash`, immutable `CodeStore` by `code_hash`, 256-block hash
+        ring, and two-phase `watch_gen` hydration (always seeding `FinalizedBase` pinned to
+        `At::Hash(finalized.hash)` once `finalized.watch_gen >= since_gen`, never from a
+        `Proposed` block)
+  - [ ] `EvmExecutor`: `MonadEvmFactory` + `MonadHardfork::from_chain_and_timestamp(143, ts)`
+        (`MonadTen` MIP-8/MIP-3/precompile parity), `tx.origin = Address::ZERO`,
+        `CALL_GAS = 8_000_000`, `evm.transact(&tx)?.discard()`, running on a dedicated
+        `rayon` thread pool so Tokio I/O is never starved
+  - [ ] Per-venue `dirty`-slot short-circuit (skip unchanged pools when `!time_sensitive` or
+        `block.timestamp` did not advance)
+  - [ ] Fail-closed invalidation on ring `Gap` / `Expired` / `RecordError` / fallback switch
+        and async shadow parity sampling (`evm_shadow_sample`, `quote.evm.mismatch` note +
+        auto-demotion to `RpcExecutor`)
+- [ ] Enable `evm_venues = ["thogamm", "uniswap"]` in `mpamm.toml` with 100% shadow parity
+      on staging/beta for 24 h; verify 0 mismatches and measure `monad-rpc` CPU drop and
+      quote p90
+- [ ] Enable `EvmExecutor` for all 11 venues, lower `evm_shadow_sample` to 1%, and move
+      freed `monad-rpc` CPU cores into `mpamm`'s `rayon` pool
+
+**Done when:** all 11 venues quote via `monad-evm2` with 0 shadow parity mismatches over
+24 h, per-venue quote p90 ≤ 60 ms (target single-digit ms), and local `monad-rpc` is idle
+between discovery passes.
 
 ---
 
@@ -562,7 +619,7 @@ REST endpoint returns the same data as today's for the same window.
       365 ms, of which ~190 ms is server side: a frame waits for its slowest venue (quote
       p90 95–135 ms, bound by the node's 4 RPC cores). The stream stays one shared frame
       per block for all venues (decided 2026-11-29: every venue at the same block, one
-      redraw), so the 200 ms target rests on the venues' quote time: M10's CPU set
+      redraw), so the 200 ms target rests on moving hot quoting in-process (M17)
 
 **Done when:** today's four tabs work unchanged on the new backend, verified in the
 browser, with proposal → paint p50 at most 200 ms near the host.
@@ -705,6 +762,21 @@ served live traffic during a planned node restart.
 Decided 2026-12-02: the service goes public at `beta.mpamm.wtf` and runs beside today's
 production for a while; `mpamm.wtf` moves to it after.
 
+- [ ] Pre-beta hardening (from 2026-12-14 architecture review):
+  - [ ] Port BTR pool v14 (`Swap14` decoding + v14 implementation address in `IMPLEMENTATIONS`)
+        and re-sync `attribution.json` / PR #184 chart smoothing from `main`
+  - [ ] Cancel `fallback::Driver` on SIGTERM so `pipeline` and the SQLite writer join cleanly
+        before Litestream's final sync (fixes 10 s shutdown hang when `MPAMM_HOT_RPC_URL` is set)
+  - [ ] Return 200 (degraded/fallback) on `/api/health` while fallback mode is actively
+        committing/quoting so `deploy.sh` does not auto-rollback deploys during node outages
+  - [ ] Switch `Depth` and ERC-4626 wrapper-rate refresh to `hot` RPC during fallback mode,
+        guard `cursor == 0`, and bound fallback feed backpressure
+  - [ ] Fix `replace_history_day` to clear stale `markouts_bps`/`curve_bps` when decoded
+        price/side/market changed, re-fetch in `history::Executor` if `venue.watch()` grows
+        mid-day, and advance migrated `history_trades_from` past v1's partial retention day
+  - [ ] Replace outer `CompressionLayer::new()` (Brotli-11 on `/api/*`), add singleflight +
+        read pool on leaderboard/curves/fills, and move `marks.rs`'s 10-min `trades_unmarked`
+        scan off the SQLite writer thread
 - [ ] `beta.mpamm.wtf` served by the host: ports 80 and 443 open and a TLS proxy in front
       of `127.0.0.1:8787` that passes the stream's WebSocket upgrade *(DevOps)*; the DNS
       record at the registrar (in place 2026-12-08). Neither can be done from our side: the
@@ -730,8 +802,6 @@ p50 at most 200 ms near the host, and the rollback drill passed.
 
 - **M16 · Edge relays** — only if viewers far from Amsterdam matter: relays holding one
   upstream per topic and passing bytes through unchanged.
-- **M17 · In-process EVM** — only if a venue misses M10's timing: a mirror of its storage
-  from `STORAGE_ACCESS` plus revm running the venue's deployed quoter.
 
 ## DevOps tracker
 
@@ -748,7 +818,7 @@ a deploy replaces the binary at its path and restarts the unit, with no DevOps s
 | Archive `eth_getLogs` limit raised from 1,000 blocks | Backfill speed | Done 2026-11-30: 10,000 blocks on both archives |
 | Hot-fallback node URL in the env file | M14 fallback mode | Armed 2026-12-02 with production's backup hot node key, in `mpamm.local.env`; a key of our own asked |
 | An env file the `mpamm` user can write (a second, optional `EnvironmentFile=-…`), so adding a secret needs no DevOps change | M13 bucket keys | Done 2026-12-01: `/var/lib/mpamm/mpamm.local.env`, `mpamm:mpamm`, loaded after `mpamm.env` (set to 600 by us: only `mpamm` reads it) |
-| CPU set for the service | M10 | Asked |
+| CPU set for the service (reader + EVM `rayon` pool) | M14, M17 | Asked |
 | Registry credentials for CI publishing | M2 (publishing) | Asked |
 | Bigger event ring at the next node restart | Not blocking | Asked |
 | Hot-fallback node WebSocket (`monadNewHeads`) | M14 | Asked |
@@ -762,6 +832,10 @@ a deploy replaces the binary at its path and restarts the unit, with no DevOps s
 - Decided 2026-12-02: a beta at `beta.mpamm.wtf` beside today's production replaces the
   time gates (M1's 7-day reader run, M8's 7 identical parity days); the docs are rewritten
   in PR #176 before it merges.
+- Decided 2026-12-14: move hot quoting off local `monad-rpc` into an in-process
+  `monad-evm2` (`alloy-rs/evm2`) state mirror fed by the ring's `STORAGE_ACCESS` and
+  `ACCOUNT_ACCESS` events behind `CallExecutor` (M17, promoted ahead of M15), rolling out
+  ThogAMM and Uniswap v4 first under shadow parity.
 
 - Exact recount of past days' gas before the cutover (M6) — open.
 - Re-indexing trades older than 31 days (M13) — open.

@@ -15,14 +15,14 @@ quotes every venue at each proposed block, counts each trade when its block is f
 exact gas, and serves the API, the live stream and the dashboard:
 
 ```
-┌──────────────────────┐  Execution Events ring   ┌──────────────┐   REST + WS    ┌────────────┐
-│ Monad node (local)   │─────────────────────────▶│   service/   │───────────────▶│    web/    │
-│ + JSON-RPC           │  eth_call, pinned/block  │    (Rust)    │  /api /stream  │ React tabs │
-├──────────────────────┤                          │    SQLite    │                └────────────┘
-│ Exchange feeds       │── reference books ──────▶│              │
-├──────────────────────┤                          │              │
-│ Hosted RPC           │── archive (history),  ──▶│              │
-│                      │   hot node (fallback)    └──────────────┘
+┌──────────────────────┐  Execution Events ring   ┌──────────────────┐   REST + WS    ┌────────────┐
+│ Monad node (local)   │─────────────────────────▶│     service/     │───────────────▶│    web/    │
+│ + JSON-RPC           │  discovery / cold seed   │ Rust · monad-evm2│  /api /stream  │ React tabs │
+├──────────────────────┤                          │      SQLite      │                └────────────┘
+│ Exchange feeds       │── reference books ──────▶│                  │
+├──────────────────────┤                          │                  │
+│ Hosted RPC           │── archive (history),  ──▶│                  │
+│                      │   hot node (fallback)    └──────────────────┘
 └──────────────────────┘
 ```
 

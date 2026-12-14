@@ -44,12 +44,12 @@ Thirteen choices are settled; the open ones are under Open questions. Each secti
 
 | Area | Decision | Why |
 | --- | --- | --- |
-| Backend language | Rust for the whole backend: event reader, venue modules, quotes, trades, gas, markouts, store, stream and REST. The frontend stays TypeScript. | One language, no garbage-collector pauses, direct access to the event ring, and an in-process EVM when needed. |
+| Backend language | Rust for the whole backend: event reader, state mirror, in-process EVM, venue modules, quotes, trades, gas, markouts, store, stream and REST. The frontend stays TypeScript. | One language, no garbage-collector pauses, direct access to the event ring, and an in-process EVM (`monad-evm2`). |
 | Trades | Shown and counted only when their block is final | No retractions and no speculative decoding, and still about 3.5× faster than today. |
 | Late quotes | A venue that misses a block stays on screen, greyed and labelled with its age, for up to 3 blocks (\~1 s). It is never used in comparisons. | One miss doesn't make a venue flicker, and no stale price lingers. |
 | Gas | Exact per transaction, from a marked cutover date | The event feed sees every transaction; this ends a ±5–10% estimate. |
 | Time | Trades and markouts use the block's proposal time (`proposal_epoch_nanos`), not the 1-second block timestamp | Markouts anchor on when the trade happened, not up to a second earlier. |
-| Quote computation | `eth_call` to the local node first. An in-process EVM (revm) over a mirror of venue storage for any venue still too slow. Never a native re-implementation of a venue's pricing. | The venue's deployed contract stays the source of truth. |
+| Quote computation | In-process `monad-evm2` (`alloy-rs/evm2`) over a ring-fed `StateMirror` behind a `CallExecutor` trait, with `RpcExecutor` kept for cold hydration, fallback mode and shadow parity (decided 2026-12-14; originally `eth_call` to the local node first, `revm` optional). Never a native re-implementation of a venue's pricing. | The venue's deployed contract stays the source of truth while removing per-block `monad-rpc` load (450 ms/block across 4 cores in M10). |
 | Venue model | The same shape as today (discover, sources, decode, quote, gas), as a Rust trait | The venues differ too much for a declarative format. |
 | Store | SQLite, with its primary copy on the node host, a new schema, and every trade kept | One writer; about 14 MB of trades a day. |
 | History | Copy everything from today's database, verify it against the chain, archive the old file | Stored markouts cannot be recomputed. |
@@ -70,8 +70,8 @@ Monad publishes every block's data at the Proposed state, a few hundred ms befor
 | Speculative execution | Execution runs on proposed blocks before consensus decides. `latest` = Proposed, `safe` = Voted, `finalized` = Finalized. The state root trails by D = 3 blocks. | Quotes read Proposed state, pinned to the block hash. |
 | Execution Events | A shared-memory ring written by the execution daemon, readable only on the same host. SDKs in C (`libmonad_event`) and Rust (`monad-event-ring`, `monad-exec-events`). | The service reads the ring directly, in Rust. |
 | Event timing | `BLOCK_START` comes as execution begins, the first `TXN_HEADER_START` about 1 ms later, and most transaction events less than 1 µs after the transaction completes. | A block's logs and state changes are known within its execution time. |
-| Event order | Different transactions' events can interleave. Within one transaction: logs, then call frames, then state accesses, each in index order. A log's `index` counts within its transaction. | The block-level log index used in trade ids is computed from earlier transactions' `log_count`. |
-| State changes | `STORAGE_ACCESS` carries address, slot key, `start_value`, `end_value` and a `modified` flag; `ACCOUNT_ACCESS` carries balance and nonce changes. | The service knows which venue contracts changed in each block. |
+| Event order | Different transactions' events can interleave. Within one transaction: logs, then call frames, then state accesses, each in index order. A log's `index` counts within its transaction; `ACCOUNT_ACCESS` / `STORAGE_ACCESS` carry `txn_idx` on descriptor `flow_info` and `access_context` (`BLOCK_PROLOGUE`, `TRANSACTION`, `BLOCK_EPILOGUE`). | Block-level log indexes sum earlier transactions' `log_count`; state diffs sort by `(access_context, txn_idx, access_index)` at `BLOCK_END`. |
+| State changes | `STORAGE_ACCESS` carries address, slot key, `start_value`, `end_value`, `modified` and `transient` flags (`monad-execution` diffs `original` vs `current`, so reverted storage writes never set `modified`); `ACCOUNT_ACCESS` carries prestate `code_hash` plus balance and nonce changes. | Feeds the in-process `StateMirror` directly off the ring and detects which venues changed in each block. |
 | Ring overwrite | The ring never waits for readers. A slow reader loses events, detected by a sequence-number gap or an expired payload. The default size holds "several minutes" of blocks at 10k TPS. | Gaps are repaired from the node's RPC, then from hosted archives. |
 | Schema hash | The ring header carries a hash of the event layouts; a reader built for another node version must not read it. | The service build is pinned to the node version; both upgrade together. |
 | `eth_call` pools | Calls at or under 8,100,000 gas run in a pool of 1,000; larger ones in a pool of 20. A call with no gas limit that runs out in the small pool is retried in the large one. Our own node caps `eth_call` at 30M gas by default. | Every quote call sets its gas and stays under 8.1M. |
@@ -91,10 +91,11 @@ One Rust service on the node's host does everything time-critical: it reads the 
 
 | Part | Runs on | Owns |
 | --- | --- | --- |
-| Monad full node | Node host | Receiving and executing blocks, the event ring, local RPC |
-| Event reader | The service, on its own core | Reading the ring, the watch set, block assembly, gap detection |
+| Monad full node | Node host | Receiving and executing blocks, the event ring, local RPC (discovery, cold hydration, gap repair) |
+| Event reader | The service, on its own core | Reading the ring, the watch set (`watch_gen` swapped at `BLOCK_START`), block assembly, sorted state diffs, gap detection |
+| State mirror & EVM | The service (`mpamm-evm`, dedicated CPU pool) | `FinalizedBase` + `ProposedOverlay` chain fed by `STORAGE_ACCESS`/`ACCOUNT_ACCESS`, running `monad-evm2` behind `CallExecutor` |
 | Venue modules | The service | Each venue's discovery, sources, decoding, quoting and gas destinations |
-| Quote engine | The service | Per-block quote jobs, deadlines, late venues |
+| Quote engine | The service | Per-block quote jobs and depth passes over `CallExecutor`, deadlines, late venues, shadow parity |
 | Trade pipeline | The service | Decoding at Finalized, pricing, attribution, exact gas, markouts |
 | Store | The service, with SQLite on the host | Trades, totals, cursors and revisions; a continuous copy to Railway |
 | Stream and REST | The service (`axum`) | Today's v2 stream and REST: subscriptions, snapshots, compression |
@@ -102,7 +103,7 @@ One Rust service on the node's host does everything time-critical: it reads the 
 | Hosted RPC pools | Providers | Fallback mode, history, gap repair beyond the node |
 | Railway | Railway | Page files, the database replica, the standby |
 
-**One process, separated by threads.** The event reader owns a pinned core and never waits on anything. Quote jobs and the trade pipeline run on an async runtime, and SQLite writes go through one writer thread. A crash restarts the whole service, which resumes from its cursor in seconds (see Failure modes).
+**One process, separated by threads.** The event reader owns a pinned core and never waits on anything. CPU-bound `monad-evm2` quote batches run on a dedicated `rayon` pool so EVM execution never starves the Tokio async runtime (HTTP/WS gateway, feeds, trade pipeline), and SQLite writes go through one writer thread. A crash restarts the whole service, which resumes from its cursor in seconds (see Failure modes).
 
 ## Hosting and the node host
 
@@ -168,11 +169,12 @@ The reader uses `ExecEventRing` and `EventReader` from `monad-event-ring` and `m
 
 | Event | Used for |
 | --- | --- |
-| `BLOCK_START` | Opens a block: block id, proposed number, round, epoch, parent hash, execution inputs (timestamp, base fee, transaction count), and `proposal_epoch_nanos`. |
+| `BLOCK_START` | Opens a block: block id, proposed number, round, epoch, parent hash, execution inputs (`beneficiary`, `prev_randao`, timestamp, base fee, gas limit, transaction count), and `proposal_epoch_nanos`. |
 | `TXN_HEADER_START` | Transaction hash, sender, `to`, type, gas limit, gas price or fee caps, and calldata: for gas and attribution. |
+| `TXN_AUTH_LIST_ENTRY` | EIP-7702 delegation changes on watched accounts (invalidates cached account code in `StateMirror`). |
 | `TXN_EVM_OUTPUT` | The receipt: status, `log_count` (for block-level log indexes) and gas used. |
 | `TXN_LOG` | Address, topics and data of each log from a watched address. |
-| `ACCOUNT_ACCESS` / `STORAGE_ACCESS` | Which watched contracts changed, with slot keys and start and end values. |
+| `ACCOUNT_ACCESS` / `STORAGE_ACCESS` | Committed state diffs for watched contracts (`modified && !transient`, balance/nonce/code-hash changes), tagged with `flow_info.txn_idx` and `access_context` and sorted at `BLOCK_END` for `StateMirror`. |
 | `BLOCK_END` | Closes the block: Ethereum block hash and execution outputs. |
 | `BLOCK_QC` / `BLOCK_FINALIZED` / `BLOCK_VERIFIED` | Commit-state changes. |
 | `BLOCK_REJECT`, `TXN_REJECT` | A proposal, or a transaction, that produced nothing. |
@@ -181,19 +183,19 @@ Call frames, access-list entries and perf events are skipped.
 
 ### The watch set
 
-The venue modules declare what to watch. The set is rebuilt after each discovery (every 10 minutes), applied from the next `BLOCK_START`, and only ever grows by merging.
+The venue modules and `StateMirror` declare what to watch. Each change increments a monotonic `watch_gen`, is applied strictly at the next `BLOCK_START` (never mid-block), and only ever grows by merging. Every assembled block and `Executed` output carries the `watch_gen` active when its `BLOCK_START` was read.
 
 - **Logs:** (address, topic0) pairs from every module's sources: trades, state and attribution, plus log-based gas sources.
 - **Transactions:** every transaction whose `to` is a venue's gas destination, or a relay whose calldata names one (FastLane's handler, for example), for exact gas. Also every transaction that emitted a watched log, for attribution.
-- **State:** contracts whose storage changes should move a venue to the front of the block's quote job.
+- **State (`StateFilter`):** contracts mirrored for `monad-evm2`, split into `AllSlots` (propAMM pools, oracles, vaults and factories — low write volume, captures dynamic tick/bin writes immediately) and `Slots(HashSet<B32>)` (high-traffic shared contracts like `USDC`, `USDT0`, `WMON` and Uniswap v4 `PoolManager`, filtering out unrelated transfers in the zero-copy ring filter).
 
-A log's address and topics sit in its payload, so the reader reads the head of every `TXN_LOG` and `TXN_EVM_OUTPUT` payload and copies only matches. It uses the zero-copy `try_filter_map` API, which discards results whose payload expired mid-read. The descriptor's flow tags (block, transaction and account index) let it skip unwatched event types and accounts without touching payloads.
+A log's address and topics sit in its payload, so the reader reads the head of every `TXN_LOG`, `TXN_EVM_OUTPUT`, `ACCOUNT_ACCESS` and `STORAGE_ACCESS` payload and copies only matches (skipping `!modified` and `transient` storage accesses before allocation). It uses the zero-copy `try_filter_map` API, which discards results whose payload expired mid-read. The descriptor's flow tags (`block_seqno`, `txn_idx`, `account_idx`) supply the transaction context for state diffs and let the reader skip unwatched event types without touching payloads.
 
 ### What it produces
 
 | Output | When | Contents |
 | --- | --- | --- |
-| Block executed | At `BLOCK_END` (Proposed) | Block id, number, hash, proposal time, base fee, and the watched contracts that changed. The quote engine starts from this. |
+| Block executed | At `BLOCK_END` (Proposed) | Block id, number, hash, proposal time, `BlockEnv` inputs (`beneficiary`, `prev_randao`, timestamp, base fee, gas limit), `watch_gen`, and sorted state diffs for `StateMirror`. The quote engine starts from this. |
 | Block data | Held in memory until the block's fate is known | Watched logs (with transaction hash, transaction index and block-level log index) and watched transactions. |
 | Block final | `BLOCK_FINALIZED` | The finalized block id. The trade pipeline takes that block's data, and any other proposal at the same height is dropped. |
 | Gap | Sequence gap or expired payload | The sequence range lost and the block numbers it touched. |
@@ -220,43 +222,74 @@ The service acts twice per block: it quotes at Proposed, and it decodes and coun
 
 ## Quote engine
 
-The quote engine quotes every venue at every block, pinned to that block, reading from the node next door. It publishes each venue as soon as that venue is done. A quote is not in the event stream: it only exists by running the venue's own pricing code against the block's state, so the engine runs that code for every venue as soon as the block has executed.
+The quote engine quotes every venue at every block, pinned to that block, executing each venue's deployed quoter bytecode in-process via `monad-evm2` over a ring-fed `StateMirror` (decided 2026-12-14). A quote is not in the event stream: it only exists by running the venue's own pricing code against the block's state, so the engine runs that code for every venue the moment `BLOCK_END` arrives, with zero per-block RPC calls once warm.
 
 ### Trigger and order
 
-- The reader's "block executed" output starts a quote job for that block id, with the block hash already known.
+- The reader's "block executed" output updates `StateMirror` with that proposal's sorted state diffs and starts a quote job for that block id, with the block hash and `BlockEnv` inputs already known.
 - Every venue is quoted at every block, so every row describes one explicit block.
 - Every venue's job starts at once. The order would only matter with a message per venue; with one frame per block (*Publishing*) the frame waits for its slowest venue either way.
 - Each venue has at most one job in flight. A venue still quoting block B skips B+1, and its row is late for that block. Other venues never wait.
 
-### Reads
+### Reads (`CallExecutor`)
 
-- Venue modules read through an `alloy` provider pointed at the node's RPC on localhost. Every state read is pinned to the block hash, so all reads in a job see one proposal.
-- Every quote `eth_call` carries an explicit gas limit of at most 8,100,000. A read that needs more fails loudly instead of being retried in the 20-slot pool. The heavy reads found today are split during the port: Hanji's helper call (today's first Multicall3 aggregate of 15 books measured 11.3M on 2026-11-27; one book per call is 0.22–0.90M) and Uniswap v4's 22M and 150M calls (one leg per call is 38k–2.8M; legs that walk past 8M fail and sit out).
-- Independent calls go out as one JSON-RPC batch, which the node runs in parallel; the local node has no provider batch limits.
+- Venue modules issue contract reads through `QuoteCx.exec: &dyn CallExecutor` (`call` / `call_many`), pinned to `block.hash`. None of the 11 venues know whether a call ran in-process or over RPC:
+
+```rust
+pub struct CallSpec {
+    pub to: [u8; 20],
+    pub data: Vec<u8>,
+    pub gas_limit: u64, // CALL_GAS = 8_000_000
+}
+
+pub enum CallOutcome {
+    Return(Vec<u8>),
+    /// Contract reverted cleanly (revert bytes preserved for venue reason parsing).
+    Revert(Vec<u8>),
+    /// Out-of-gas, transport failure, or unreadable block.
+    Error(String),
+}
+
+#[async_trait]
+pub trait CallExecutor: Send + Sync {
+    async fn call_batch(&self, calls: &[CallSpec], block: BlockRef) -> Result<Vec<CallOutcome>, VenueError>;
+}
+```
+
+- Preserving raw revert bytes in `CallOutcome::Revert` keeps venue cooldowns and revert classifiers (Uniswap `cold`, ThogAMM `"maker: balance"`, Metric `PoolPaused`) identical across `EvmExecutor` and `RpcExecutor`.
+- Every quote call carries an explicit gas limit of at most 8,100,000 (`CALL_GAS = 8_000_000`). Heavy reads stay split (Hanji one book per call, 0.22–0.90M gas; Uniswap v4 one leg per call, 38k–2.8M gas, with legs that walk past 8M reverting and sitting out). Because `monad-evm2` enforces Monad's exact gas schedule (`MonadTen`: 8,100 gas per 128-slot page, 10,100 cold account, 8 MiB linear memory, repriced precompiles, staking and reserve-balance precompiles), heavy walkers hit the 8M cap at the same tick as `monad-rpc`.
+- On the live ring path, `EvmExecutor` runs batches across a dedicated `rayon` thread pool via `MonadEvmFactory` (reserve-balance rejection off for read-only simulation; hardfork resolved with `MonadHardfork::from_chain_and_timestamp(143, block.timestamp)`; `MonadBlockEnv` populated from `BlockStart`; `Recovered::new_unchecked(MonadTxEnvelope::Legacy(...), Address::ZERO)` so `caller == origin == Address::ZERO` for Metric v1's oracles; base-fee, balance, nonce and EIP-3607 checks disabled; `evm.transact(&tx)?.discard()` so each leg rolls back without mutating or cloning `BlockView`).
+- `monad-evm2` (`category-labs/monad-alloy-evm2` on `alloy-rs/evm2`) is pinned by commit/tag in `service/Cargo.toml` alongside `monad-exec-events` (with `alloy-primitives` / `alloy-sol-types` aligned to `1.7` and `@stable` Rust ≥ 1.96). Its default feature set (`std`, `c-kzg`, `secp256k1`, `portable`, `blst`) builds inside `service/build/Dockerfile` with no extra system libraries.
+- `RpcExecutor` (localhost or hosted hot `eth_call` batches of 25) stays behind the same trait for cold warming, ring gaps, fallback mode, `verify-venue` / `quote-at`, and shadow parity sampling.
 - The pair-terms reference (exchange mid, wrapper rate, stablecoin cross) is captured once at the start of each job. A stable/stable market (USDC/AUSD) has no exchange book of its own: its reference is the ratio of its legs' USDT prices (USDC from Binance USDCUSDT, USDT0 = 1, AUSD from Kraken AUSD/USD over USDT/USD), and it has no exchange rows. A leg book that is down leaves the market unmarked rather than pegged at 1.
+
+### State mirror and `monad-evm2`
+
+`mpamm-evm` maintains `StateMirror` in memory with two strict invariants: `FinalizedBase` is never populated from a `Proposed` block, and no newly watched address or slot is promoted to `Hot` until a finalized block confirms the ring was watching it.
+
+- **Layered state:** `FinalizedBase` holds committed accounts and storage as of the last finalized block; `ProposedOverlay` maps each speculative `block_id` (linked by `parent_hash`) to its sorted `(access_context, txn_idx, access_index)` state diffs; `CodeStore` caches immutable bytecode by `code_hash`; a 256-entry ring supplies `evm.ext_mut().chain` for `BLOCKHASH`. On `Output::Final(block)`, the winning overlay folds into `FinalizedBase` and overlays with `number <= finalized.number` are dropped; on `Output::Abandoned(block)`, that overlay is dropped.
+- **Two-phase cold hydration:** When a venue runs for the first time (or a `StateFilter::Slots` contract like `PoolManager` enters an unseen tick slot), a tracing host database records the touched targets, adds them to `WatchSet` (bumping `watch_gen` to `G`), and marks them `Warming { since_gen: G }`. Until `finalized.watch_gen >= G` (~2 blocks, ~600 ms), that venue answers through `RpcExecutor`; once finalized at `watch_gen >= G`, `StateMirror` hydrates the pending targets in one localhost `eth_getStorageAt` / `eth_getCode` / `eth_getBalance` / `eth_getTransactionCount` batch pinned to `At::Hash(finalized.hash)` and promotes them to `Hot`. Any `ProposedOverlay` already buffered above `finalized.number` has `watch_gen >= G`, so its writes automatically shadow `FinalizedBase`. Cold slots on an already-watched `AllSlots` contract hydrate instantaneously at `finalized.hash` (~0.2 ms on localhost) with zero warming delay because every speculative write since finalization is already in `overlays`.
+- **Skip unchanged pools:** For each venue, `StateMirror` tracks the `(addr, slot)` and account keys read on its last quote plus a `time_sensitive` hint (true when a quoter reads `block.timestamp` or `block.number`, such as ThogAMM's age spread or staleness-checking oracles; false for pure reserve/tick/orderbook venues like Uniswap v4, Hanji, Clober). When a block writes none of a venue's read keys and either `!time_sensitive` or `block.timestamp` did not advance (~2 of every 3 blocks at 300 ms), the engine reuses the cached raw outputs and only recomputes `vs CEX` against the new reference.
+- **Fail-closed invalidation and shadow parity:** Any ring `Gap`, `Expired`, `RecordError`, node restart, or fallback transition calls `mirror.invalidate()` (clearing `FinalizedBase`, `overlays` and `Hot` status while keeping immutable `code`) and routes through `RpcExecutor` until re-warmed. Proxy upgrades update an EIP-1967 storage slot (triggering a one-time `eth_getCode` miss); `ACCOUNT_ACCESS` `prestate.code_hash` mismatches and `TXN_AUTH_LIST_ENTRY` catch EIP-7702 delegation changes. An `evm_shadow_sample` option runs `RpcExecutor` alongside `EvmExecutor` asynchronously and logs any return-byte or revert difference (`quote.evm.mismatch`), with optional auto-demotion back to `RpcExecutor`.
+- **Why `monad-evm2` over `monad-revm`:** `evm2` runs up to 2× faster on read-heavy workloads, `MonadEvmFactory` disables reserve rejection by default for read-only simulation, and `CallExecutor` confines the engine to `crates/evm/`.
 
 ### Deadlines and late venues
 
 - Each venue gets a deadline per block: 150 ms by default, configurable. A venue that misses it is late only for itself.
 - A late venue stays on screen with its last rows, greyed and labelled with their age, for up to 3 blocks (about 1 s). After that it is hidden until it quotes again.
 - Late rows never take part in same-block comparisons (best price, spread chart, rankings, the CEX columns).
-- With local reads, misses should be rare. Expected causes are a saturated host, a hung call, or a service restart.
+- With in-process `monad-evm2` execution, misses should be rare. Expected causes are cold warming during a spike, a saturated host, fallback over hosted RPC, or a service restart.
 
 ### Publishing
 
 - One shared frame per block for all venues, as today (decided 2026-11-29): it goes out when every venue has answered, or at the deadline with the silent ones marked late. It carries the block number and block id, and the CEX comparison columns computed for each venue against the job's reference.
-- Why one frame and not a message per venue: a frame shows every venue at the same block, so the best price, the spread chart, the rankings and the CEX columns are settled once, and the page redraws once per block. The cost is that a frame waits for its slowest venue, which puts the latency target on the venues' quote time (the CPU set, M10).
+- Why one frame and not a message per venue: a frame shows every venue at the same block, so the best price, the spread chart, the rankings and the CEX columns are settled once, and the page redraws once per block. The cost is that a frame waits for its slowest venue, which is why hot quoting moved off `monad-rpc`'s 4 cores into `monad-evm2` (M17).
 - If the proposal is abandoned, the next block's rows replace its rows.
 - REST returns each venue's latest rows with their block and age. One missing venue never blanks a snapshot.
 
 ### Depth curves
 
-Depth curves keep today's cadence: they follow each head and coalesce while a pass runs, reading from the local node.
-
-### Later: in-process EVM
-
-For any venue still too slow after local reads, the service can keep a mirror of that venue's storage, fed by `STORAGE_ACCESS` end values plus cold slots fetched from the node. It then runs the venue's own quoter bytecode in an embedded EVM (revm), without any RPC. The deployed contract stays the source of truth; nothing is re-implemented natively. This is the last rollout phase, used only where measurements call for it.
+Depth curves keep today's cadence: they follow each head and coalesce while a pass runs, executing through the same `CallExecutor` (`monad-evm2` on `StateMirror` live, `RpcExecutor` in fallback mode).
 
 ## Venue modules in Rust and the port
 
@@ -282,7 +315,8 @@ pub trait Venue: Send + Sync {
     /// An Err holds the cursor; a single malformed log is skipped and noted instead.
     fn decode(&self, cx: &DecodeCx, block: &FinalBlock) -> Result<Vec<Fill>>;
 
-    /// Quote every market and size at one block, through a client pinned to that block.
+    /// Quote every market and size at one block, through `cx.exec` (`CallExecutor`:
+    /// in-process `monad-evm2` over `StateMirror` live, `RpcExecutor` in fallback/tools).
     async fn quote(&self, cx: &QuoteCx, block: &BlockRef, sizes: &[f64]) -> Result<Vec<QuoteRow>>;
 
     /// One-shot, dated history repairs shipped with a decode or gas change.
@@ -317,7 +351,7 @@ Today's backend is about 19,600 lines of TypeScript plus 18,300 lines of tests. 
 | Shared registry | 1,058 | Becomes data plus generated types |
 | Tests (90 files) and recorded fixtures (13) | 18,278 | Fixtures reused as they are (they are chain data); expectations re-derived and checked |
 
-Suggested building blocks: `tokio`, `axum`, `alloy` (ABI and RPC), `rusqlite`, `monad-event-ring` / `monad-exec-events`, `tokio-tungstenite` (exchange feeds), `flate2` (gzip, once per topic), `serde`, `tracing`, and later `revm`.
+Building blocks: `tokio`, `axum`, `alloy` (ABI and RPC), `monad-evm2` (`alloy-rs/evm2`, in-process Monad EVM), `rayon` (dedicated quote execution pool), `rusqlite`, `monad-event-ring` / `monad-exec-events`, `tokio-tungstenite` (exchange feeds), `flate2` (gzip, once per topic), `serde`, and `tracing`.
 
 ### How the port is proven
 
@@ -491,7 +525,7 @@ The budget takes a quote from about 530 ms to a target of 200 ms at p50. Most of
 | Proposal reaches our node | Not visible (hosted RPC) | Unknown; measured in phase 1 | `BLOCK_START` record time minus `proposal_epoch_nanos` (the proposer's clock, so offsets need checking) |
 | Block executes | Not visible | Unknown; the docs give no figure | `BLOCK_START` to `BLOCK_END` record times |
 | Pipeline sees the block | \~120–145 ms after Proposed (HTTP poll every 75 ms) | ≤ 1 ms after `BLOCK_END` | In-process timestamps |
-| Quote a venue | Head → full frame 224 ms p50, 291 ms p90; the fastest adapters take \~50 ms | ≤ 30 ms p50, ≤ 60 ms p90 per venue | Per-venue timings on the health endpoint |
+| Quote a venue | Head → full frame 224 ms p50, 291 ms p90; the fastest adapters take \~50 ms | ≤ 10 ms p50 (in-process `monad-evm2`), ≤ 60 ms p90 per venue | Per-venue timings on the health endpoint |
 | Encode and send | — | ≤ 2 ms | Service timestamps |
 | Host → viewer | \~158 ms from Virginia to a distant laptop | Network distance (edge relays are open) | `?timing=1` |
 | Browser receive → paint | 10 ms p50, 18 ms p90 | ≤ 20 ms p90 | `?timing=1` |
@@ -545,7 +579,8 @@ Every failure falls back to a slower path, never to wrong numbers. The worst cas
 | Failure | Detected by | What viewers see | Recovery |
 | --- | --- | --- | --- |
 | Node stops or falls behind | The reader goes quiet, or our head trails the hosted head by more than 10 blocks for 30 s | Quotes keep flowing, a few hundred ms slower | Fallback mode: heads from the hosted pool's `monadNewHeads`, quotes over hosted RPC, trades from finalized range reads. After a node reset, the skipped range is backfilled from the archive pool. |
-| Ring gap (reader too slow) | Sequence gap or expired payload | Trades for those blocks arrive late; nothing is miscounted | The service fetches the blocks from local RPC before committing them. |
+| Ring gap (reader too slow) | Sequence gap or expired payload | Trades for those blocks arrive late; quotes fall back to local RPC for ~2 blocks while `StateMirror` re-warms | The service fetches missing blocks from local RPC before committing them and calls `mirror.invalidate()` until `finalized.watch_gen` catches up. |
+| `StateMirror` / EVM parity mismatch | Async shadow check (`quote.evm.mismatch`) | None; venue answers from `RpcExecutor` | Auto-demotes that venue from `EvmExecutor` to `RpcExecutor` and raises a warning note until inspected. |
 | Service crashes | systemd | Stall banner for a few seconds | Restart; resume from the last committed final block, rewinding in the ring or reading RPC. |
 | Schema hash mismatch after a node upgrade | The reader refuses the ring | Same as "node stops" | Fallback mode until the matching service build ships. Node and service always upgrade together. |
 | Proposal abandoned | Another block id finalizes at its height | Its quote points are replaced | None needed: its trades were never shown. |
@@ -563,13 +598,13 @@ The port runs in phases beside today's system, and each phase ends only when its
 
 - **Phase 1** sets up the host and proves the event feed: no unrepaired gaps, and measured delays.
 - **Phase 2** ports discovery and decoding for every venue, plus pricing, attribution, markouts and exact gas, writing a shadow database. Parity is checked with the weekly-audit recount.
-- **Phase 3** ports every venue's quoting and compares rows with today's at the same blocks. The heavy calls are split under 8.1M gas here.
+- **Phase 3** ports every venue's quoting and compares rows with today's at the same blocks. Heavy calls are split under 8.1M gas, and hot quoting moves in-process to `monad-evm2` over a ring-fed `StateMirror` behind `CallExecutor` (M17, promoted ahead of cutover on 2026-12-14 after M10 showed `monad-rpc` burning 450 ms/block across 4 cores).
 - **Phase 4** is the switch:
   - today's database is copied and verified,
   - the service's stream and REST go live and today's UI moves onto them,
   - DNS points at the host,
   - Railway keeps the page files, the replica and today's system as the standby.
-- **Phases 5 and 6** are optional: edge relays if distance matters, and the in-process EVM for venues still too slow.
+- **Phase 5** is optional: edge relays if viewer distance from the host matters.
 - **Rollback:** before phase 4 it costs nothing. After it, DNS points back at the standby, and the copied database stays valid.
 
 ## Open questions and risks
@@ -612,7 +647,8 @@ Monad docs, read 2026-11-24 to 2026-11-26:
 
 - [Execution Events](https://docs.monad.xyz/execution-events/index.md), [overview](https://docs.monad.xyz/execution-events/overview.md), [event rings in detail](https://docs.monad.xyz/execution-events/event-ring.md), [advanced topics](https://docs.monad.xyz/execution-events/advanced.md) (publication timing, ordering, sequence numbers), [snapshot data](https://docs.monad.xyz/execution-events/getting-started/snapshot.md)
 - [Consensus events](https://docs.monad.xyz/execution-events/consensus-events.md) and the [Rust API](https://docs.monad.xyz/execution-events/rust-api.md)
-- [`exec_event_ctypes.h`](https://github.com/category-labs/monad/blob/main/category/execution/ethereum/event/exec_event_ctypes.h) and [`eth_ctypes.h`](https://github.com/category-labs/monad/blob/main/category/execution/ethereum/core/eth_ctypes.h): event types and payload layouts
+- [`exec_event_ctypes.h`](https://github.com/category-labs/monad/blob/v0.16.5/category/execution/ethereum/event/exec_event_ctypes.h), [`eth_ctypes.h`](https://github.com/category-labs/monad/blob/v0.16.5/category/execution/ethereum/core/eth_ctypes.h) and [`record_txn_events.cpp`](https://github.com/category-labs/monad/blob/v0.16.5/category/execution/ethereum/event/record_txn_events.cpp): event types, payload layouts and committed-diff semantics
+- [`category-labs/monad-alloy-evm2`](https://github.com/category-labs/monad-alloy-evm2) and [`alloy-rs/evm2`](https://github.com/alloy-rs/evm2): `monad-evm2` in-process Monad EVM (`MonadEight`–`MonadNext`, MIP-8 storage pages, MIP-3 linear memory)
 - [Speculative real-time data](https://docs.monad.xyz/monad-arch/realtime-data/spec-realtime.md) and [real-time data sources](https://docs.monad.xyz/monad-arch/realtime-data/data-sources.md)
 - [Block states](https://docs.monad.xyz/monad-arch/consensus/block-states.md), [MonadBFT](https://docs.monad.xyz/monad-arch/consensus/monad-bft.md), [asynchronous execution](https://docs.monad.xyz/monad-arch/consensus/asynchronous-execution.md)
 - [JSON-RPC overview](https://docs.monad.xyz/reference/json-rpc/overview.md): block tags, `eth_call` pools and gas caps, `monadNewHeads` / `monadLogs`

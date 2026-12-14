@@ -27,11 +27,12 @@ for `stall_secs`: 503); `no_ring` (the ring can't be opened: 503).
 
 | Alert | Means | Do |
 | --- | --- | --- |
-| `node_behind` | No execution event for 2 s | Check the node (`monad-execution`, `monad-bft`); quotes and trades wait on it. Fallback mode is not built yet |
+| `node_behind` | No execution event for 2 s | Check the node (`monad-execution`, `monad-bft`). With `MPAMM_HOT_RPC_URL` set, fallback mode takes over after 5 s (see *Fallback mode*); without it, quotes and trades wait on the node |
 | `ring_lag` | The reader trails the ring by 500k events (the ring holds ~2^21) | The reader's core is starved: check the CPU pin (`reader_cpu`) and what else runs there |
 | `unrepaired_gap` | A block the ring lost can't be read over RPC | Read `pipeline.held`. A block older than the node's history (it starts at its last state sync) needs the archive URL (`archive_url_env`). The pipeline holds; it never skips |
 | `no_final_commit` | Nothing committed for 3 s | With `node_behind`: the node. Alone: read `pipeline.held` and the notes (a venue `NotReady` asks for a rediscovery at once, then holds) |
-| `venue_outage` | A venue published no quote in a minute | The message counts the minute's jobs. `failed`: `quotes.<venue>.lastError` names the cause (a revert names its reason). Only `late` (past the deadline) or `busy` (its previous job still running): no error, its reads are too slow for the deadline. Time it alone with `mpamm-tools quote-at`; `concurrent requests limit` errors on other venues mean the node's `eth_call` capacity is the limit (`monad-rpc` defaults: 1,000 concurrent, 2 executor threads). Its trades still decode |
+| `venue_outage` | A venue published no quote in a minute | The message counts the minute's jobs. `failed`: `quotes.<venue>.lastError` names the cause (a revert names its reason). Only `late` (past the deadline) or `busy` (its previous job still running): no error, its reads are too slow for the deadline. Time it alone with `mpamm-tools quote-at`; if the venue is running via `RpcExecutor`, `concurrent requests limit` errors mean `monad-rpc`'s `eth_call` pool is saturated (`monad-rpc` defaults: 1,000 concurrent, 2 executor threads). If running via `EvmExecutor`, check CPU contention on the EVM `rayon` pool or repeated cold-hydration stalls. Its trades still decode |
+| `evm_mismatch` | Async shadow parity (`evm_shadow_sample`) saw a `monad-evm2` quote differ from `RpcExecutor` (`quote.evm.mismatch`) | The affected venue auto-demotes to `RpcExecutor` so viewers never see bad quotes. Check `state.notes` for the block, call target and revert/return diff (usually an unwatched transitive contract, EIP-7702 code change, or hardfork/spec mismatch). Remove the venue from `evm_venues` in `mpamm.toml` to keep it on RPC while fixing, then re-enable |
 | `replication_down` | The database isn't being copied off the host: replication off (no replica URL), the copier down for 30 s, a copier error in the last minute with no recovery since, or its position (or uploads) still for 2 min while the store commits | Read `replication` on health (`lastExit`, `lastError`) and the `replication.warn` notes. Never a 503: quotes and trades carry on. See *Replication and restore* |
 
 ## Deploy and roll back
@@ -95,11 +96,12 @@ whose history starts after the cursor needs the archive URL.
 
 With `MPAMM_HOT_RPC_URL` in `mpamm.local.env`, the service switches to the hosted hot node by
 itself when the local node goes quiet for 5 s, its ring can't be read (a node upgrade this
-build doesn't know), or it trails the hosted head by more than 10 blocks for 30 s: quotes
-read the hosted node, final blocks are read over RPC (gas stays exact), discovery asks it.
-It switches back after 10 healthy seconds on the ring. `/api/health` → `fallback` (and the
-`fallback_mode` alert) while it's on; notes `fallback.enter` / `fallback.exit`. Armed on
-the host since 2026-12-02: `fallback` on health is present (null means no URL), and
+build doesn't know), or it trails the hosted head by more than 10 blocks for 30 s: `StateMirror`
+is invalidated, quotes and depth curves switch to `RpcExecutor` on the hosted node, final
+blocks are read over RPC (gas stays exact), and discovery asks it. It switches back after 10
+healthy seconds on the ring (and `StateMirror` re-warms at the next finalized block). `/api/health`
+→ `fallback` (and the `fallback_mode` alert) while it's on; notes `fallback.enter` / `fallback.exit`.
+Armed on the host since 2026-12-02: `fallback` on health is present (null means no URL), and
 `hotHead` follows the hosted node's head, a block or so behind the local ring's.
 
 - Nothing to do while it runs; fix the node. Viewers see quotes a few hundred ms later.

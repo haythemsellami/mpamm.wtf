@@ -18,7 +18,7 @@ One file (or directory) under `service/crates/venues/src/`, implementing
 | `discover` | Reads the chain (`ChainCx`: the local node, the registry) | Runs at boot (retried until it succeeds) and every 10 min, and at once when a block holds on `NotReady` (5 s debounce). It MERGES into the venue's state, never replaces it |
 | `watch` | What the reader copies out of each block: log addresses with topic filters, and addresses whose calldata is kept | Must cover every log `decode` and the gas rules read. `NotReady` while discovery hasn't resolved it |
 | `decode` | One final block → trades (`DecodeCx`: registry, a pricer as of the block's time, the venue's durable state) | Pure: no chain reads. Emit only registered pairs (`registry.pair_of`). Ids `venue-txHash-logIndex` with the block-level log index. Skip one malformed log; return `Err` only when the block as a whole can't be decoded |
-| `quote` | One proposed block → quote rows (`QuoteCx`: rpc, registry, a frozen reference, the block) | Every read pinned to `cx.block.hash` (`At::Hash`), explicit `CALL_GAS` (8M) on every `eth_call`, independent calls as one JSON-RPC batch; every leg failing is `Err` (`quote_health::check_outage`) |
+| `quote` | One proposed block → quote rows (`QuoteCx`: `exec` [`CallExecutor`], registry, a frozen reference, the block) | Route every read through `call()` / `call_many()` pinned to `cx.block.hash` (`At::Hash`) with explicit `CALL_GAS` (8M). Live quoting executes in-process via `monad-evm2` over `StateMirror` (M17) and transparently falls back to `RpcExecutor` during warming, gaps, fallback mode, and CLI tools; every leg failing is `Err` (`quote_health::check_outage`). Never make raw `cx.rpc.*` calls inside `quote()` |
 | `markets` | Markets it quotes | Merge-only like discovery |
 | `entry_points` | Contracts takers enter through (attribution) | `router: None` = the venue itself |
 | `gas_sources` | Which transactions are its quote updates | See *Gas* |
@@ -41,6 +41,12 @@ One file (or directory) under `service/crates/venues/src/`, implementing
 - A source learned while decoding (a pool created in this very block) is admitted
   before the block's swaps; the pipeline sees the watch set grow and reads the block
   (and the next few) again with it.
+- In-process quoting (`monad-evm2` over `StateMirror`, M17) discovers storage slots
+  automatically via a tracing host DB; venues do not hand-maintain storage layouts. If a
+  venue's quoter inspects `block.timestamp` or `block.number` (e.g. staleness checks or
+  age spreads), mark it `time_sensitive` so the dirty-slot cache only skips re-execution
+  when the block timestamp is unchanged. High-traffic shared contracts (ERC-20 tokens,
+  Uniswap v4 `PoolManager`) use `StateFilter::Slots` rather than `AllSlots`.
 
 ## Prices
 

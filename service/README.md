@@ -8,12 +8,13 @@ workspace.
 | Crate | What it does |
 | --- | --- |
 | `mpamm` | The service binary: the ring reader on a pinned core, the commit pipeline, the quote engine, markout aging and rediscovery on the async runtime, one SQLite writer thread, and today's REST and stream (plus the built dashboard with `--web-dist`) through `mpamm/src/source`. |
-| `crates/ring` (`mpamm-ring`) | The event model, the watch set (what to copy out of the ring), and the block tracker: block assembly, block-level log indexes, commit states, abandoned proposals, and heights the ring lost (`Missing`), reported strictly in order. `sdk.rs` reads the node's ring and `follow.rs` is the reader thread's loop (Linux only); everything else builds and tests anywhere. |
-| `crates/core` (`mpamm-core`) | `FinalBlock`, identical whether read from the ring or over RPC, and the `Venue` trait. |
+| `crates/ring` (`mpamm-ring`) | The event model, the watch set (logs, calldata, and `StateFilter` + `watch_gen` swapped at `BLOCK_START`), and the block tracker: block assembly, block-level log indexes, canonically sorted state diffs, commit states, abandoned proposals, and heights the ring lost (`Missing`), reported strictly in order. `sdk.rs` reads the node's ring and `follow.rs` is the reader thread's loop (Linux only); everything else builds and tests anywhere. |
+| `crates/core` (`mpamm-core`) | `FinalBlock`, identical whether read from the ring or over RPC, the `CallExecutor` trait (M17), and the `Venue` trait. |
+| `crates/evm` (`mpamm-evm`, planned M17) | In-process `monad-evm2` (`alloy-rs/evm2`) execution behind `CallExecutor`: `StateMirror` (`FinalizedBase` + `ProposedOverlay` chain, two-phase `watch_gen` hydration at `finalized.hash`), dedicated `rayon` pool, dirty-slot skip, and async shadow parity against `RpcExecutor`. |
 | `crates/pipeline` (`mpamm-pipeline`) | Final blocks in strict order: RPC repair (local node, then archive), venue decode, exact gas and attribution, one commit per block; holds instead of skipping. |
 | `crates/venues` (`mpamm-venues`) | The 11 venue modules (discovery, watch set, decode, gas sources, quotes), each checked against today's adapter on live blocks. How to write one: [docs/venues.md](../docs/venues.md). |
 | `crates/pricing` (`mpamm-pricing`) | Bybit, Binance and Kraken feeds, the pair-terms reference, the price history marks and late decodes read, wrapper rates, and the exchanges' archives (Bybit book dumps, Binance klines; cached per day on disk) with the closed-day pricer history replays use. |
-| `crates/quotes` (`mpamm-quotes`) | One quote job per proposed block, every read pinned to its hash, a deadline per venue; each answer announced as it finishes. Depth curves (`depth`): the same quotes over a 25-size grid, for the markets someone watches, a pass per block. |
+| `crates/quotes` (`mpamm-quotes`) | One quote job per proposed block over `CallExecutor` (`monad-evm2` live, `RpcExecutor` in fallback), every read pinned to its hash, a deadline per venue; each answer announced as it finishes. Depth curves (`depth`): the same quotes over a 25-size grid, for the markets someone watches, a pass per block. |
 | `crates/markouts` (`mpamm-markouts`) | Markouts at each horizon and the −5…+15 s curve, marked at the proposal time from the price history; after the fact from the exchanges' archives for marks the history couldn't give (trades repaired after an outage, from before a restart). |
 | `crates/analytics` (`mpamm-analytics`) | The leaderboard and markout-curve aggregations, bit-identical to today's. |
 | `crates/store` (`mpamm-store`) | SQLite: every trade, daily volume and gas, the cursor, revisions, venue state; one transaction per final block; what history repairs write, a day per transaction with their cursor. |
@@ -91,7 +92,8 @@ Settings come from flags, then the `[service]` table of `/var/lib/mpamm/mpamm.to
 (`db`, `ring`, `rpc_url`, `archive_url_env`, `archive_backup_url_env`, `hot_url_env`,
 `archive_concurrency`, `archive_chunk`, `history_reset`, `reader_cpu`, `http`, `web_dist`,
 `finalize_wait_ms`, `stall_secs`, `quote_deadline_ms`, `depth_min_interval_ms`,
-`archive_cache`, `litestream`, `litestream_config`, `litestream_addr`, `replica_url_env`),
+`archive_cache`, `litestream`, `litestream_config`, `litestream_addr`, `replica_url_env`;
+M17 adds `evm_venues` and `evm_shadow_sample`),
 then defaults. Hosted URLs are read only from the environment, by the variable names those
 settings give (defaults `MPAMM_ARCHIVE_RPC_URL`, `MPAMM_ARCHIVE_RPC_BACKUP_URL`,
 `MPAMM_HOT_RPC_URL`, `MPAMM_REPLICA_URL`), and never printed. The unit loads them from
