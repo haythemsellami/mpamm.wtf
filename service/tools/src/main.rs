@@ -16,6 +16,7 @@
 //! half of the depth parity check (see `depth.rs`).
 
 mod depth;
+mod evm_parity;
 mod gas_day;
 mod load;
 mod migrate;
@@ -176,6 +177,21 @@ enum Cmd {
         #[arg(long)]
         venue: String,
         #[arg(long)]
+        block: u64,
+        #[arg(long)]
+        prices: PathBuf,
+        #[arg(long, env = "RPC_URL", default_value = "http://127.0.0.1:8080")]
+        rpc: String,
+    },
+    /// Venues quoted at one final block in process (`monad-evm2` over a
+    /// state mirror read at its hash) and on the node, compared call by call
+    /// and row by row: the check before a venue goes into `evm_venues`.
+    EvmParity {
+        /// Venues checked (default: every venue).
+        #[arg(long, value_delimiter = ',')]
+        venues: Vec<String>,
+        /// 0 = the node's newest final block.
+        #[arg(long, default_value_t = 0)]
         block: u64,
         #[arg(long)]
         prices: PathBuf,
@@ -682,6 +698,9 @@ async fn main() {
         }
         Cmd::CapturePrices { secs, rpc, out } => capture_prices(secs, &rpc, &out).await,
         Cmd::QuoteAt { venue, block, prices, rpc } => quote_at(&venue, block, &prices, &rpc).await,
+        Cmd::EvmParity { venues, block, prices, rpc } => {
+            evm_parity::run(evm_parity::Args { venues: &venues, block, prices: &prices, rpc: &rpc }).await
+        }
         Cmd::VerifyVenue { venue, rpc, span, warm_secs } => match verify::verify(&venue, &rpc, span, warm_secs).await {
             Ok(r) => {
                 verify::print(&r);
