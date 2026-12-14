@@ -1,5 +1,5 @@
 import { useSnapshotStale } from '../lib/freshness';
-import { useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { DepthSnapshot } from '@shared';
 import { C, hexA } from '../theme';
 import { useViewport } from '../lib/viewport';
@@ -8,6 +8,10 @@ import {
   depthLegPath, depthX, depthY,
 } from '../lib/depth-curve';
 import { sizeLabel } from '../lib/format';
+import { DepthTween } from '../lib/depth-tween';
+
+/** Min ms between tween paints (~30 fps). */
+const FRAME_MS = 33;
 
 /** Left gutter the y-axis labels live in (design: `margin-left:62px`). */
 const GUTTER = 62;
@@ -23,7 +27,8 @@ export interface DepthVenue {
 /** One rendered path: a venue's bid or ask leg. */
 interface Leg {
   key: string;
-  d: string;
+  venueId: string;
+  side: 'bid' | 'ask';
   stroke: string;
 }
 
@@ -59,8 +64,7 @@ export function DepthCurveChart({ snapshot, venues, refName }: {
       if (!curve) continue;
       const mine: Leg[] = [];
       for (const side of ['bid', 'ask'] as const) {
-        const d = depthLegPath(curve, side);
-        if (d) mine.push({ key: `${v.id}-${side}`, d, stroke: hexA(v.color, 0.92) });
+        if (depthLegPath(curve, side)) mine.push({ key: `${v.id}-${side}`, venueId: v.id, side, stroke: hexA(v.color, 0.92) });
       }
       if (!mine.length) continue; // nothing in frame — a chip for it would point at nothing
       legs.push(...mine);
@@ -68,6 +72,50 @@ export function DepthCurveChart({ snapshot, venues, refName }: {
     }
     return { legs, legend };
   }, [snapshot, venues]);
+
+  // Paths are painted imperatively: each data epoch retargets the tween and a
+  // rAF loop eases `d` toward it, only until settled (no React work per frame).
+  const tween = useRef<DepthTween | null>(null);
+  const svg = useRef<SVGSVGElement>(null);
+  const visible = useRef(true);
+  const snap = useRef(() => {});
+  useLayoutEffect(() => {
+    const tw = tween.current ??= new DepthTween();
+    const curves = snapshot?.venues ?? [];
+    // paths render 1:1 with legs
+    const paint = () => legs.forEach((l, i) => {
+      const curve = tw.curve(l.venueId);
+      svg.current?.children.item(i)?.setAttribute('d', (curve && depthLegPath(curve, l.side)) || '');
+    });
+    snap.current = () => { tw.set(curves, true); paint(); };
+    const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce || !visible.current || typeof requestAnimationFrame !== 'function') { snap.current(); return; }
+    tw.set(curves);
+    paint();
+    let raf = 0, last = performance.now();
+    const tick = (now: number) => {
+      raf = 0;
+      if (!visible.current) return;
+      if (now - last < FRAME_MS) { raf = requestAnimationFrame(tick); return; }
+      const moving = tw.step(now - last);
+      last = now;
+      paint();
+      if (moving) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [snapshot, legs]);
+  useEffect(() => {
+    const el = svg.current;
+    if (typeof IntersectionObserver !== 'function' || !el) return;
+    const io = new IntersectionObserver((entries) => {
+      const was = visible.current;
+      visible.current = entries[entries.length - 1].isIntersecting;
+      if (!was && visible.current) snap.current(); // came back: no catch-up
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
 
   const pct = (n: number, span: number) => `${(n / span * 100).toFixed(3)}%`;
   const sideLabel = { fontSize: 9, color: C.faint2, letterSpacing: '.14em', flex: 'none' } as const;
@@ -124,6 +172,7 @@ export function DepthCurveChart({ snapshot, venues, refName }: {
           {/* Axis labels are HTML, never SVG <text>: preserveAspectRatio="none"
               shears anything drawn inside this viewBox. */}
           <svg
+            ref={svg}
             viewBox={`0 0 ${DEPTH_VIEW_W} ${DEPTH_VIEW_H}`} preserveAspectRatio="none"
             role="img" aria-label={`Executable spread in bps versus ${refName} mid across trade size, per venue`}
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible' }}
@@ -131,7 +180,7 @@ export function DepthCurveChart({ snapshot, venues, refName }: {
             {legs.map((l) => (
               // non-scaling-stroke: the horizontal stretch would otherwise
               // thicken every line as the panel widens.
-              <path key={l.key} d={l.d} fill="none" stroke={l.stroke} strokeWidth={1.6} opacity={stale ? 0.35 : 1}
+              <path key={l.key} fill="none" stroke={l.stroke} strokeWidth={1.6} opacity={stale ? 0.35 : 1}
                 strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
             ))}
           </svg>
