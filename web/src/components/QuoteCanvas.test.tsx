@@ -277,6 +277,46 @@ describe('QuoteCanvas motion', () => {
     expect(calls.some(([k]) => k === 'clip')).toBe(false);
   });
 
+  it('keeps a retina ratio on a typical desktop canvas, and caps only past the budget', () => {
+    const size = () => { const cv = container.querySelector('canvas')!; return [cv.width, cv.height]; };
+    vi.stubGlobal('devicePixelRatio', 2);
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1280 });
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    expect(size()).toEqual([2560, 720]); // 1.84 M px, inside the 4 M px budget
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 3000 });
+    vi.stubGlobal('devicePixelRatio', 3);
+    frame();
+    const k = Math.sqrt(4e6 / (3000 * 360)); // ratio is continuous, not a half-step floor
+    expect(size()).toEqual([Math.round(3000 * k), Math.round(360 * k)]);
+  });
+
+  it('never raises the ratio above the device ratio when zoomed out', () => {
+    vi.stubGlobal('devicePixelRatio', 0.5);
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    const cv = container.querySelector('canvas')!;
+    expect([cv.width, cv.height]).toEqual([500, 180]);
+  });
+
+  it('draws repeated levels with the path of the deduplicated run', () => {
+    const series = () => {
+      const from = calls.findIndex(([k]) => k === 'clip');
+      return calls.slice(from).filter(([k]) => k === 'moveTo' || k === 'lineTo');
+    };
+    const held = [92_000, 94_000].map((ts, i) => ({ ...points[0], block: 2 + i, ts }));
+    dashboard.series = { a: { points: [points[0], ...held, { ...points[1], block: 4 }] } };
+    act(() => root.render(<QuoteCanvas />));
+    calls = [];
+    frame();
+    const dense = series();
+    dashboard.series = { a: { points } };
+    dataFrame();
+    calls = [];
+    frame();
+    expect(dense).toEqual(series());
+  });
+
   it('cancels the frame loop on unmount and paints nothing afterwards', () => {
     act(() => root.render(<QuoteCanvas />));
     const pending = [...queue.keys()];
