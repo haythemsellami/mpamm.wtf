@@ -197,3 +197,30 @@ fn the_feeds_as_of_a_past_time() {
     feeds.bybit.reset_books();
     assert_eq!(feeds.at(now_ms() as f64 + 1.0).mid(Cex::Bybit, "MONUSDT"), 0.0, "not across an outage");
 }
+
+#[test]
+fn a_market_closed_at_a_past_close_keeps_its_last_good_price() {
+    let feeds = Feeds::new(Registry::get());
+    let mut k = Kraken::new(vec!["SPYx/USD".into()]);
+    online(&feeds.kraken, &mut k);
+    for l in include_str!("../../tests/fixtures/kraken-book-v2.jsonl").lines().filter(|l| l.contains("SPYx/USD")) {
+        k.apply(&feeds.kraken, l, T).unwrap();
+    }
+    let good = feeds.kraken.mid("SPYx/USD", T);
+    assert!(good > 0.0);
+    // The xStock market closes at the close of the day being priced.
+    let close = T + 60_000;
+    k.apply(
+        &feeds.kraken,
+        r#"{"channel":"instrument","type":"update","data":{"pairs":[{"symbol":"SPYx/USD","status":"cancel_only"}]}}"#,
+        close,
+    )
+    .unwrap();
+    let at = feeds.at(close as f64);
+    assert_eq!(at.mid(Cex::Kraken, "SPYx/USD"), 0.0, "no reference while closed");
+    assert!((at.settled_mid(Cex::Kraken, "SPYx/USD") - good).abs() < 1e-12, "settled keeps the last good price");
+    // A day ending before the closure still reads the mid in effect then.
+    assert!(feeds.at((T + 30_000) as f64).settled_mid(Cex::Kraken, "SPYx/USD") > 0.0);
+    // Before the history starts there is no price at all.
+    assert_eq!(feeds.at((T - 1) as f64).settled_mid(Cex::Kraken, "SPYx/USD"), 0.0);
+}

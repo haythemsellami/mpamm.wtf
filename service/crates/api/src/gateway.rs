@@ -1085,8 +1085,9 @@ mod tests {
 
     fn today(usd: f64) -> DailyVolume {
         // enough venues that the envelope crosses the compression threshold
-        let by_venue: BTreeMap<String, VenueDaily> =
-            (0..12).map(|i| (format!("venue-{i}"), VenueDaily { usd: usd + i as f64, swaps: i })).collect();
+        let by_venue: BTreeMap<String, VenueDaily> = (0..12)
+            .map(|i| (format!("venue-{i}"), VenueDaily { usd: usd + i as f64, swaps: i, lp_pnl_usd: None }))
+            .collect();
         DailyVolume { utc_day: "2026-10-15".into(), by_venue, partial: true }
     }
 

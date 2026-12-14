@@ -601,6 +601,8 @@ export function parseFillCursor(s: string): FillCursor | undefined {
 export interface VenueDaily {
   usd: number;
   swaps: number;
+  /** The closed day's LP PnL in USD, for venues that report it (absent otherwise). */
+  lpPnlUsd?: number;
 }
 
 export interface DailyVolume {

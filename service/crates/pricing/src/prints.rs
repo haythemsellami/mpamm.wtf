@@ -73,6 +73,14 @@ impl FillTimePrices {
         let p = self.last.get(asset)?;
         ((at_ms - p.ts).abs() <= (now_ms - at_ms).abs()).then_some(p.px)
     }
+
+    /// The asset's USD price as of a closed day's `at_ms`, only when a print
+    /// was made within `max_age_ms` of it. A print made later (a restart's
+    /// first trades, near live) must not price a day it does not belong to.
+    pub fn usd_at_close(&self, asset: &str, at_ms: f64, max_age_ms: f64) -> Option<f64> {
+        let p = self.last.get(asset)?;
+        ((at_ms - p.ts).abs() <= max_age_ms).then_some(p.px)
+    }
 }
 
 #[cfg(test)]

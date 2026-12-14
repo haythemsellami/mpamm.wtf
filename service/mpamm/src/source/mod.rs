@@ -363,6 +363,13 @@ impl ServiceSource {
         });
     }
 
+    /// A closed day's LP PnL was stored. A fresh `/api/bootstrap` reads the
+    /// row, but the volume stream carries only today's row, so connected
+    /// dashboards are told to reload the history instead.
+    pub fn lp_pnl_changed(self: &Arc<Self>) {
+        self.history_changed(true, false);
+    }
+
     /// Stored volume changed outside a block commit (a history repair).
     pub fn volume_changed(self: &Arc<Self>) {
         let me = self.clone();

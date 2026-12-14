@@ -18,7 +18,7 @@ const JSON: &str = "application/json; charset=utf-8";
 fn day(utc_day: &str, partial: bool) -> DailyVolume {
     DailyVolume {
         utc_day: utc_day.into(),
-        by_venue: [("poe".to_string(), VenueDaily { usd: 10.0, swaps: 2 })].into(),
+        by_venue: [("poe".to_string(), VenueDaily { usd: 10.0, swaps: 2, lp_pnl_usd: None })].into(),
         partial,
     }
 }
@@ -114,6 +114,10 @@ async fn bootstrap_waits_for_history_then_serves_state_without_notes() {
 
     let (_, body) = get_json(&s.router, "/api/bootstrap?volume=1").await;
     assert_eq!(body["volume"].as_array().unwrap().len(), 2);
+    assert!(body["volume"][0]["byVenue"]["poe"].get("lpPnlUsd").is_none(), "no LP PnL, no field");
+    s.source.with(|d| d.volume[0].by_venue.get_mut("poe").unwrap().lp_pnl_usd = Some(-3.25));
+    let (_, body) = get_json(&s.router, "/api/bootstrap?volume=1").await;
+    assert_eq!(body["volume"][0]["byVenue"]["poe"], json!({ "usd": 10.0, "swaps": 2, "lpPnlUsd": -3.25 }));
     let (_, body) = get_json(&s.router, "/api/bootstrap?volume=true").await;
     assert_eq!(body["volume"], json!([]));
 }
