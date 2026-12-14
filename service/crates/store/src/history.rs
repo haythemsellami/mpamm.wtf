@@ -5,7 +5,8 @@
 //!
 //! The trades table is complete from its first full day on (`trades_from`:
 //! the migration brought the last 31 days of trades, and every trade since is
-//! kept). A day from then on is repaired through its trades, and its volume
+//! kept; v1's oldest retained day may be partial, so a migrated table counts
+//! from the day after it). A day from then on is repaired through its trades, and its volume
 //! re-summed from them, so trades and volume can't disagree. An older day has
 //! only its volume row, which a repair sets from what it decoded. Gas is
 //! never touched by these.
@@ -60,6 +61,10 @@ pub struct DayOutcome {
     pub after: VenueDaily,
     /// Trades stored that weren't before (they have no markouts yet).
     pub inserted: Vec<String>,
+    /// Stored trades decoded at another price, side or market: their
+    /// markouts measured the old decode, so they start again from the
+    /// replay's (no markouts yet either).
+    pub remarked: Vec<String>,
     /// Stored trades the repair no longer produced.
     pub removed: usize,
     /// Whether the day's trades were repaired (else only its volume row).
@@ -169,7 +174,30 @@ fn advance(tx: &Transaction<'_>, venue: &str, spec: &str, cursor: u64) -> Result
 /// What a stored trade keeps through a repair: its time (the proposal time
 /// the live pipeline stamped beats a replay's block second), its markouts and
 /// its curve.
-type Kept = (f64, String, String, Option<String>);
+/// A stored trade a repair produces again: its time, and its marks while
+/// they still measure the replay's decode.
+struct Kept {
+    ts: f64,
+    source: String,
+    markouts: String,
+    curve: Option<String>,
+    market: String,
+    side: String,
+    exec_px: f64,
+    px_approx: bool,
+}
+
+impl Kept {
+    /// A markout is the mid's move against this price, side and market (and
+    /// an approximate price has none): decoded otherwise, the marks are the
+    /// old decode's.
+    fn marks_hold(&self, t: &Fill) -> bool {
+        self.market == t.market
+            && self.side == side_str(t.side)
+            && self.exec_px == t.exec_px
+            && self.px_approx == t.px_approx
+    }
+}
 
 fn insert_full(tx: &Transaction<'_>, t: &Fill, day: &str, kept: Option<&Kept>) -> Result<()> {
     let mut stmt = tx.prepare_cached(
@@ -179,7 +207,8 @@ fn insert_full(tx: &Transaction<'_>, t: &Fill, day: &str, kept: Option<&Kept>) -
     )?;
     let fresh = serde_json::to_string(&t.markouts_bps).expect("markouts serialize");
     let (ts, source, markouts, curve) = match kept {
-        Some((ts, source, markouts, curve)) => (*ts, source.as_str(), markouts.as_str(), curve.clone()),
+        Some(k) if k.marks_hold(t) => (k.ts, k.source.as_str(), k.markouts.as_str(), k.curve.clone()),
+        Some(k) => (k.ts, k.source.as_str(), fresh.as_str(), None),
         None => (t.ts, time_source_str(t.time_source), fresh.as_str(), None),
     };
     stmt.execute(params![
@@ -332,14 +361,33 @@ impl Store {
     }
 
     /// The trades table's first complete day: recorded once, from the oldest
-    /// stored trade (the migration's first day) or, on a database with none
-    /// yet, `fallback` (the first committed block's day).
+    /// stored trade or, on a database with none yet, `fallback` (the first
+    /// committed block's day). On a migrated database the oldest day is v1's
+    /// oldest retained one, which its batched retention prune may have left
+    /// partial (re-summing it from its trades would undercount it): the
+    /// table is complete from the day after, and a day recorded before that
+    /// was known moves there once.
     pub fn trades_from(&self, fallback: &str) -> Result<String> {
-        if let Some(d) = self.meta(TRADES_FROM)? {
-            return Ok(d);
-        }
         let oldest: Option<String> = self.conn.query_row("SELECT MIN(utc_day) FROM trades", [], |r| r.get(0))?;
-        let day = oldest.unwrap_or_else(|| fallback.to_string());
+        let mut after_migrated = None;
+        if let Some(d) = &oldest {
+            let migrated = self
+                .conn
+                .query_row("SELECT 1 FROM trades WHERE utc_day = ?1 AND time_source = 'migrated' LIMIT 1", [d], |_| {
+                    Ok(())
+                })
+                .optional()?
+                .is_some();
+            if migrated {
+                after_migrated =
+                    Some(self.conn.query_row("SELECT date(?1, '+1 day')", [d], |r| r.get::<_, String>(0))?);
+            }
+        }
+        let day = match (self.meta(TRADES_FROM)?, after_migrated) {
+            (Some(d), Some(after)) if d < after => after,
+            (Some(d), _) => return Ok(d),
+            (None, after) => after.or(oldest).unwrap_or_else(|| fallback.to_string()),
+        };
         self.set_meta(TRADES_FROM, &day)?;
         Ok(day)
     }
@@ -356,7 +404,8 @@ impl Store {
     /// Replaces a venue's day with a replay of `from..=to` (its blocks of
     /// `day`), and advances the job, in one transaction. From `trades_from`
     /// on, the stored trades in the range give way to the replay's (a trade
-    /// that survives keeps its time and markouts) and the day is re-summed
+    /// that survives keeps its time, and its markouts and curve unless it was
+    /// decoded at another price, side or market) and the day is re-summed
     /// from the trades, live ones after the range included; before it, the
     /// day's volume is the replay's.
     pub fn replace_history_day(&mut self, r: &DayRepair, trades_from: &str) -> Result<DayOutcome> {
@@ -368,11 +417,23 @@ impl Store {
             let mut kept: HashMap<String, Kept> = HashMap::new();
             {
                 let mut stmt = tx.prepare_cached(
-                    "SELECT id, ts, time_source, markouts_bps, curve_bps FROM trades
+                    "SELECT id, ts, time_source, markouts_bps, curve_bps, market, side, exec_px, px_approx FROM trades
                      WHERE venue_id = ?1 AND block_number >= ?2 AND block_number <= ?3",
                 )?;
                 let rows = stmt.query_map(params![r.venue_id, r.from as i64, r.to as i64], |row| {
-                    Ok((row.get::<_, String>(0)?, (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        Kept {
+                            ts: row.get(1)?,
+                            source: row.get(2)?,
+                            markouts: row.get(3)?,
+                            curve: row.get(4)?,
+                            market: row.get(5)?,
+                            side: row.get(6)?,
+                            exec_px: row.get(7)?,
+                            px_approx: row.get::<_, i64>(8)? != 0,
+                        },
+                    ))
                 })?;
                 for row in rows {
                     let (id, k) = row?;
@@ -386,10 +447,14 @@ impl Store {
             let mut produced = 0;
             for t in &r.trades {
                 let k = kept.get(&t.id);
-                if k.is_some() {
-                    produced += 1;
-                } else {
-                    out.inserted.push(t.id.clone());
+                match k {
+                    Some(k) => {
+                        produced += 1;
+                        if !k.marks_hold(t) {
+                            out.remarked.push(t.id.clone());
+                        }
+                    }
+                    None => out.inserted.push(t.id.clone()),
                 }
                 insert_full(&tx, t, &utc_day(t.ts), k)?;
             }

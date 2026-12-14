@@ -1,7 +1,8 @@
 //! A repair end to end, against a fake archive and a fake venue: day
 //! boundaries, the trades table's first day, a read failure mid-job and the
 //! resume, blocks holding only gas-event logs, listed markets, the live
-//! decode state left alone, and gas re-costed day by day.
+//! decode state left alone, a watch set that grows mid-day, and gas
+//! re-costed day by day.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -43,6 +44,8 @@ const DAY0: &str = "2026-11-20";
 const BLOCK_S: u64 = 600;
 const HEAD: u64 = 600;
 const TRADE: [u8; 20] = [0xaa; 20];
+/// A pool the venue learns of mid-day (announced at `Fake::grows_at`).
+const POOL2: [u8; 20] = [0xbb; 20];
 const ORACLE: [u8; 20] = [0x0c; 20];
 const SWAP: [u8; 32] = [0x51; 32];
 const PUSH: [u8; 32] = [0x70; 32];
@@ -72,6 +75,8 @@ fn chain_logs() -> Vec<ChainLog> {
         (300, TRADE, SWAP, 1, 7),   // day 2
         (350, ORACLE, PUSH, 0, 0),  // gas only, day 2
         (420, TRADE, SWAP, 1, 100), // day 2, after b0: the live pipeline's
+        (151, POOL2, SWAP, 1, 3),   // day 1: the block that announces it
+        (152, POOL2, SWAP, 1, 2),   // day 1
     ]
 }
 
@@ -169,6 +174,9 @@ async fn archive() -> Archive {
 #[derive(Default)]
 struct Fake {
     dest: bool,
+    /// Decoding this block teaches the venue `POOL2`.
+    grows_at: Option<u64>,
+    grown: AtomicBool,
 }
 
 #[async_trait]
@@ -196,6 +204,9 @@ impl Venue for Fake {
         let mut w = WatchSet::default();
         w.logs.insert(TRADE, TopicFilter::Topics(HashSet::from([SWAP])));
         w.logs.insert(ORACLE, TopicFilter::Topics(HashSet::from([PUSH])));
+        if self.grown.load(Ordering::SeqCst) {
+            w.logs.insert(POOL2, TopicFilter::Topics(HashSet::from([SWAP])));
+        }
         Ok(w)
     }
     fn entry_points(&self) -> Vec<EntryPoint> {
@@ -209,8 +220,11 @@ impl Venue for Fake {
         }))
     }
     fn decode(&self, cx: &DecodeCx<'_>, block: &FinalBlock) -> Result<Vec<Fill>, VenueError> {
+        if self.grows_at == Some(block.number) {
+            self.grown.store(true, Ordering::SeqCst);
+        }
         let mut out = Vec::new();
-        for l in block.logs.iter().filter(|l| l.address == TRADE) {
+        for l in block.logs.iter().filter(|l| l.address == TRADE || l.address == POOL2) {
             let seen: u64 = cx.state.get("fake", "seen").map_or(0, |s| s.parse().unwrap());
             cx.state.set("fake", "seen", &(seen + 1).to_string());
             let market = if l.topics[1][31] == 2 { "BTC/USDC" } else { "MON/USDC" };
@@ -434,6 +448,25 @@ async fn a_replay_writes_day_by_day_and_resumes_after_a_failure() {
 }
 
 #[tokio::test]
+async fn a_pool_learned_mid_day_has_the_rest_of_the_day_read_again() {
+    let mut w = world().await;
+    w.exec.venues = vec![Arc::new(Fake { grows_at: Some(151), ..Fake::default() })];
+    w.exec.run(&job(Kind::Replay), 400).await.unwrap();
+    // Day 1: 40 + BTC's 5, then the new pool's 3 (in the block that
+    // announced it) and 2.
+    assert_eq!(volume(&w.writer, "2026-11-21").await, VenueDaily { usd: 50.0, swaps: 4 });
+    for (n, i) in [(151, 8), (152, 9)] {
+        let f = w.writer.run(move |s| s.trade(&id(n, i))).await.unwrap();
+        assert!(f.is_some(), "block {n}'s swap on the new pool");
+    }
+    // Block 151's first decode (without the new pool's log) was dropped:
+    // its trades are stored once.
+    let i = id(151, 3);
+    assert_eq!(w.writer.run(move |s| s.trade(&i)).await.unwrap().unwrap().market, "BTC/USDC");
+    assert_eq!(volume(&w.writer, "2026-11-22").await, VenueDaily { usd: 107.0, swaps: 2 }, "the next day as before");
+}
+
+#[tokio::test]
 async fn a_listed_market_adds_only_its_trades() {
     let w = world().await;
     let mut j = job(Kind::Markets(vec!["BTC/USDC".into()]));
@@ -579,7 +612,7 @@ async fn gas_is_re_costed_day_by_day_from_its_logs_and_resumes_after_a_failure()
 #[tokio::test]
 async fn destination_rules_read_every_block_of_the_day() {
     let mut w = world().await;
-    w.exec.venues = vec![Arc::new(Fake { dest: true })];
+    w.exec.venues = vec![Arc::new(Fake { dest: true, ..Fake::default() })];
     seed_gas(&w.writer, 450).await;
     let mut j = gas_job("2026-11-21");
     j.covers.clear();

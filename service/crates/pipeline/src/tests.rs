@@ -238,6 +238,7 @@ async fn harness(fail_first: u32) -> Harness {
         committed: tx,
         retry_min: Duration::from_millis(10),
         retry_max: Duration::from_millis(40),
+        stop: Default::default(),
     };
     Harness { pipeline, venue, rx }
 }
@@ -339,6 +340,28 @@ async fn run_drains_the_channel_in_order() {
     h.pipeline.run(rx).await;
     assert_eq!(stats.view().cursor, 20);
     assert_eq!(stats.view().trades, 20);
+}
+
+#[tokio::test]
+async fn a_stopped_run_takes_nothing_more_from_its_queue() {
+    let h = harness(0).await;
+    let (stats, stop) = (h.pipeline.stats.clone(), h.pipeline.stop.clone());
+    let (tx, rx) = mpsc::unbounded_channel();
+    h.pipeline.process(Input::Final(ring_block(1, 1))).await;
+    for n in 2..=20 {
+        tx.send(Input::Final(ring_block(n, 1))).unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    // A producer still holds its sender: the run ends on its own.
+    tokio::time::timeout(Duration::from_secs(5), h.pipeline.run(rx)).await.expect("a stopped run returns");
+    assert_eq!(stats.view().cursor, 1, "nothing queued was taken");
+    // Nor does a height far ahead read its gap.
+    let h = harness(0).await;
+    h.pipeline.process(Input::Final(ring_block(1, 1))).await;
+    h.pipeline.stop.store(true, Ordering::Relaxed);
+    h.pipeline.process(Input::Final(ring_block(9, 1))).await;
+    assert_eq!(h.pipeline.stats.view().cursor, 1);
+    drop(tx);
 }
 
 #[tokio::test]

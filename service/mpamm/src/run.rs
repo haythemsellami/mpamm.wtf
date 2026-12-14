@@ -155,6 +155,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
             committed,
             retry_min: Duration::from_millis(250),
             retry_max: Duration::from_secs(30),
+            stop: stop.clone(),
         };
         let refetch = pipeline.refetch_through.clone();
         let asked = pipeline.rediscover.clone();
@@ -250,6 +251,8 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                 None
             }
         };
+        // Store reads off the writer: the API's and the markout sweep's.
+        let reads = Arc::new(crate::reads::Reads::new(s.db.clone(), crate::source::READS));
         // The dashboard's source: frames, tape, volume, state, depth, the store.
         let source = ServiceSource::new(
             registry,
@@ -268,36 +271,39 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                 fallback: fallback_stats.clone(),
                 replication: replication.clone(),
             },
-            s.db.clone(),
+            reads.clone(),
             notes,
         );
         source.start(&engine, source_rx);
 
         // Fallback mode: heads, quotes and final blocks from the hosted hot
         // node while the local one is down (only with a hot node configured).
-        match (&s.hot_url, &fallback_stats) {
-            (Some(url), Some(fstats)) => {
-                tokio::spawn(
-                    crate::fallback::Driver {
-                        hot: Rpc::new("hot", url.clone(), Duration::from_secs(2)),
-                        hot_quotes: Rpc::new("hot", url.clone(), Duration::from_secs(2)),
-                        local_quotes: Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(2)),
-                        engine: engine.clone(),
-                        ring: ring_stats.clone(),
-                        pipeline: stats.clone(),
-                        feed: feed_tx,
-                        skip_local,
-                        stats: fstats.clone(),
-                        notes: notes_buffer.clone(),
-                    }
-                    .run(),
-                );
-            }
+        // It holds a sender of the pipeline's input: shutdown stops it so
+        // the pipeline can end.
+        let fallback_task = match (&s.hot_url, &fallback_stats) {
+            (Some(url), Some(fstats)) => Some(tokio::spawn(
+                crate::fallback::Driver {
+                    hot: Rpc::new("hot", url.clone(), Duration::from_secs(2)),
+                    hot_clients: crate::fallback::Clients::new("hot", url),
+                    local_clients: crate::fallback::Clients::new("local", &s.rpc_url),
+                    engine: engine.clone(),
+                    depth: depth.clone(),
+                    prices: prices.clone(),
+                    ring: ring_stats.clone(),
+                    pipeline: stats.clone(),
+                    feed: feed_tx,
+                    skip_local,
+                    stats: fstats.clone(),
+                    notes: notes_buffer.clone(),
+                }
+                .run(),
+            )),
             _ => {
                 drop(feed_tx);
                 tracing::info!("fallback mode off: no hosted hot node ({})", s.hot_url_env);
+                None
             }
-        }
+        };
 
         let quotes = engine.clone();
         tokio::spawn(async move {
@@ -317,6 +323,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         tokio::spawn(crate::marks::run(
             archives.clone(),
             writer.clone(),
+            reads,
             Duration::from_secs(120),
             || mpamm_ring::live::now_ms() as f64,
             move |changed| marks_source.on_markouts(changed),
@@ -349,7 +356,9 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         // history; a restart resumes the trades still within their horizons.
         let aging_prices = prices.clone();
         let aging_source = source.clone();
+        let aging_writer = writer.clone();
         tokio::spawn(async move {
+            let writer = aging_writer;
             let mut aging = mpamm_markouts::Aging::default();
             let since = mpamm_ring::live::now_ms() as f64 - 90_000.0;
             if let Ok(recent) = writer.run(move |st| st.trades_aging(since)).await {
@@ -428,10 +437,16 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         let mut app = mpamm_api::router(source.clone());
         if let Some(dist) = &s.web_dist {
             // The dashboard, same-origin with its API (unknown paths are the
-            // app's own routes).
-            let files = tower_http::services::ServeDir::new(dist)
-                .fallback(tower_http::services::ServeFile::new(dist.join("index.html")));
-            app = app.fallback_service(files).layer(tower_http::compression::CompressionLayer::new());
+            // app's own routes). Only the files are compressed here: the API
+            // compresses its own answers (Brotli 4 from 1 KB, never the SSE
+            // route), and a layer over the whole app compressed the ones it
+            // leaves as they are at the default level (Brotli 11).
+            let files = tower_http::compression::Compression::new(
+                tower_http::services::ServeDir::new(dist)
+                    .fallback(tower_http::services::ServeFile::new(dist.join("index.html"))),
+            )
+            .quality(tower_http::compression::CompressionLevel::Precise(4));
+            app = app.fallback_service(files);
             tracing::info!("serving the dashboard from {}", dist.display());
         }
         let listener = match tokio::net::TcpListener::bind(s.http).await {
@@ -449,12 +464,19 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         tracing::info!("stopping: reader first, then the in-flight block");
         stop.store(true, Ordering::Relaxed);
         let _ = tokio::task::spawn_blocking(move || reader.join()).await;
-        // The reader dropped its sender, so the pipeline ends once it has
-        // committed what it holds. A held block is safe to abandon: nothing
-        // of it was written.
+        // Fallback mode's driver holds the pipeline's other sender.
+        if let Some(t) = fallback_task {
+            t.abort();
+            let _ = t.await;
+        }
+        // The pipeline finishes the block in flight and takes nothing more
+        // (`stop`); with both senders gone it ends even with nothing queued.
+        // A held block is safe to abandon: nothing of it was written.
         if tokio::time::timeout(Duration::from_secs(10), pipe).await.is_err() {
             tracing::warn!("pipeline still holding after 10 s; exiting (nothing partial is written)");
         }
+        // Every write sent before this one is on disk before the final sync.
+        let _ = tokio::time::timeout(Duration::from_secs(5), writer.run(|_| Ok(()))).await;
         // The copier last: its final sync carries the last commit.
         let _ = stop_replication.send(true);
         if let Some(t) = replication_task {

@@ -9,8 +9,9 @@
 //! - Volume: re-read from the store after a block with trades; the stream
 //!   carries today's bucket.
 //! - Fills, gas and the analytics windows: the store, read on blocking
-//!   threads through their own read-only connections (WAL: commits never
-//!   wait on a reader).
+//!   threads through a pool of read-only connections (WAL: commits never
+//!   wait on a reader; `crate::reads`). Concurrent asks for the same
+//!   leaderboard, curves or fills page share one read.
 //! - Market state: rebuilt every second.
 //! - Depth curves: the depth engine's latest snapshot per market, computed
 //!   while someone watches it (`mpamm_quotes::depth`); REST reads it, the
@@ -24,7 +25,6 @@ mod history;
 
 use std::{
     collections::{HashMap, VecDeque},
-    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -72,6 +72,11 @@ const QUOTE_CADENCE_MS: f64 = 400.0;
 const SOURCE_DOWN_MS: u64 = 5_000;
 const LEADERBOARD_TTL: Duration = Duration::from_secs(5);
 const CURVES_TTL: Duration = Duration::from_secs(30);
+/// Store reads at once, and how many of them may be aggregations (a 30-day
+/// window scans every trade in it): the rest stay free for the tape, volume
+/// and fills.
+pub const READS: usize = 4;
+const AGGREGATIONS: usize = 2;
 
 struct Live {
     state: MarketState,
@@ -88,12 +93,16 @@ struct Live {
 }
 
 type Cached<T> = Mutex<HashMap<u32, (Instant, Arc<T>)>>;
+/// A `/api/fills` ask: the window's first second, the count, the cursor
+/// (its `ts` as bits).
+type FillsAsk = (u64, usize, Option<(u64, u64, String)>);
 
 pub struct ServiceSource {
     venues: Vec<Arc<dyn Venue>>,
     prices: Arc<Prices>,
     health: crate::health::Health,
-    db: PathBuf,
+    reads: Arc<crate::reads::Reads>,
+    aggregations: tokio::sync::Semaphore,
     notes: Arc<crate::notes::NoteBuffer>,
     live: Mutex<Live>,
     tx: broadcast::Sender<StreamMessage>,
@@ -101,6 +110,9 @@ pub struct ServiceSource {
     ready: AtomicBool,
     leaderboards: Cached<LeaderboardResponse>,
     curves: Cached<MarkoutCurvesResponse>,
+    leaderboard_flights: crate::reads::Flights<u32, Arc<LeaderboardResponse>>,
+    curve_flights: crate::reads::Flights<u32, Arc<MarkoutCurvesResponse>>,
+    fill_flights: crate::reads::Flights<FillsAsk, Arc<Vec<Fill>>>,
 }
 
 impl ServiceSource {
@@ -110,7 +122,7 @@ impl ServiceSource {
         prices: Arc<Prices>,
         depth: Arc<Depth>,
         health: crate::health::Health,
-        db: PathBuf,
+        reads: Arc<crate::reads::Reads>,
         notes: Arc<crate::notes::NoteBuffer>,
     ) -> Arc<Self> {
         let (tx, _) = broadcast::channel(4096);
@@ -128,7 +140,8 @@ impl ServiceSource {
             venues,
             prices,
             health,
-            db,
+            reads,
+            aggregations: tokio::sync::Semaphore::new(AGGREGATIONS),
             notes,
             live: Mutex::new(Live {
                 state: MarketState {
@@ -161,6 +174,9 @@ impl ServiceSource {
             ready: AtomicBool::new(false),
             leaderboards: Mutex::new(HashMap::new()),
             curves: Mutex::new(HashMap::new()),
+            leaderboard_flights: Default::default(),
+            curve_flights: Default::default(),
+            fill_flights: Default::default(),
         });
         s.refresh_state();
         s
@@ -369,17 +385,21 @@ impl ServiceSource {
         Ok(())
     }
 
-    /// One store read on a blocking thread, on its own read-only connection.
+    /// One store read on a pooled read-only connection.
     async fn read<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Store) -> mpamm_store::Result<T> + Send + 'static,
     ) -> Result<T, SourceError> {
-        let db = self.db.clone();
-        tokio::task::spawn_blocking(move || -> Result<T, SourceError> {
-            let s = Store::open_readonly(&db)?;
-            Ok(f(&s)?)
-        })
-        .await?
+        self.reads.run(f).await
+    }
+
+    /// A read that aggregates a window: at most `AGGREGATIONS` at once.
+    async fn aggregate<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Store) -> mpamm_store::Result<T> + Send + 'static,
+    ) -> Result<T, SourceError> {
+        let _permit = self.aggregations.acquire().await?;
+        self.reads.run(f).await
     }
 
     fn cached<T>(cache: &Cached<T>, days: u32, ttl: Duration) -> Option<Arc<T>> {
@@ -446,13 +466,25 @@ impl ApiSource for ServiceSource {
         self.live.lock().tape.iter().rev().cloned().collect()
     }
 
+    /// The window starts on a whole second, so the same ask from many
+    /// clients at once (a reconnect wave) is one read.
     async fn fills(
         &self,
         since_ms: Option<f64>,
         limit: usize,
         before: Option<FillCursor>,
     ) -> Result<Vec<Fill>, SourceError> {
-        self.read(move |s| s.trades_between(since_ms.unwrap_or(0.0), f64::MAX, limit, before.as_ref())).await
+        let since_s = since_ms.map_or(0, |ms| (ms / 1000.0).floor().max(0.0) as u64);
+        let key = (since_s, limit, before.as_ref().map(|c| (c.ts.to_bits(), c.block_number, c.id.clone())));
+        let page = self
+            .fill_flights
+            .run(key, || async move {
+                let since = since_s as f64 * 1000.0;
+                let page = self.read(move |s| s.trades_between(since, f64::MAX, limit, before.as_ref())).await?;
+                Ok(Arc::new(page))
+            })
+            .await?;
+        Ok((*page).clone())
     }
 
     fn volume(&self) -> Vec<DailyVolume> {
@@ -472,43 +504,57 @@ impl ApiSource for ServiceSource {
         if let Some(v) = Self::cached(&self.leaderboards, days, LEADERBOARD_TTL) {
             return Ok((*v).clone());
         }
-        let now = now_ms() as f64;
-        let since = now - f64::from(days) * 86_400_000.0;
         let out = self
-            .read(move |s| {
-                // Today's order (time, then id: it breaks volume ties), and
-                // without approximate prices.
-                let fills = s.trades_oldest_first(since, f64::MAX)?;
-                let rows: Vec<mpamm_analytics::LbRow> =
-                    fills.iter().filter(|f| !f.px_approx).map(mpamm_analytics::LbRow::from).collect();
-                let by_id: HashMap<&str, &Fill> = fills.iter().map(|f| (f.id.as_str(), f)).collect();
-                Ok(mpamm_analytics::compute_leaderboard(&rows, days, now, |ids| {
-                    ids.iter().filter_map(|id| by_id.get(id.as_str()).map(|f| (*f).clone())).collect()
-                }))
+            .leaderboard_flights
+            .run(days, || async move {
+                let now = now_ms() as f64;
+                let since = now - f64::from(days) * 86_400_000.0;
+                let out = self
+                    .aggregate(move |s| {
+                        // Today's order (time, then id: it breaks volume ties),
+                        // and without approximate prices.
+                        let fills = s.trades_oldest_first(since, f64::MAX)?;
+                        let rows: Vec<mpamm_analytics::LbRow> =
+                            fills.iter().filter(|f| !f.px_approx).map(mpamm_analytics::LbRow::from).collect();
+                        let by_id: HashMap<&str, &Fill> = fills.iter().map(|f| (f.id.as_str(), f)).collect();
+                        Ok(mpamm_analytics::compute_leaderboard(&rows, days, now, |ids| {
+                            ids.iter().filter_map(|id| by_id.get(id.as_str()).map(|f| (*f).clone())).collect()
+                        }))
+                    })
+                    .await?;
+                let out = Arc::new(out);
+                self.leaderboards.lock().insert(days, (Instant::now(), out.clone()));
+                Ok(out)
             })
             .await?;
-        self.leaderboards.lock().insert(days, (Instant::now(), Arc::new(out.clone())));
-        Ok(out)
+        Ok((*out).clone())
     }
 
     async fn markout_curves(&self, days: u32) -> Result<MarkoutCurvesResponse, SourceError> {
         if let Some(v) = Self::cached(&self.curves, days, CURVES_TTL) {
             return Ok((*v).clone());
         }
-        let now = now_ms() as f64;
-        let since = now - f64::from(days) * 86_400_000.0;
         let out = self
-            .read(move |s| {
-                let rows: Vec<mpamm_analytics::CurveRow> = s
-                    .trades_with_curves(since, f64::MAX)?
-                    .into_iter()
-                    .map(|(f, c)| mpamm_analytics::CurveRow::from_fill(&f, c))
-                    .collect();
-                Ok(mpamm_analytics::compute_markout_curves(&rows, days, now))
+            .curve_flights
+            .run(days, || async move {
+                let now = now_ms() as f64;
+                let since = now - f64::from(days) * 86_400_000.0;
+                let out = self
+                    .aggregate(move |s| {
+                        let rows: Vec<mpamm_analytics::CurveRow> = s
+                            .trades_with_curves(since, f64::MAX)?
+                            .into_iter()
+                            .map(|(f, c)| mpamm_analytics::CurveRow::from_fill(&f, c))
+                            .collect();
+                        Ok(mpamm_analytics::compute_markout_curves(&rows, days, now))
+                    })
+                    .await?;
+                let out = Arc::new(out);
+                self.curves.lock().insert(days, (Instant::now(), out.clone()));
+                Ok(out)
             })
             .await?;
-        self.curves.lock().insert(days, (Instant::now(), Arc::new(out.clone())));
-        Ok(out)
+        Ok((*out).clone())
     }
 
     fn depth(&self, market: &str) -> Option<Arc<str>> {

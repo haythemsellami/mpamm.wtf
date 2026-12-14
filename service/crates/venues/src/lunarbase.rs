@@ -61,6 +61,10 @@ pub const MON_POOL_STR: &str = "0x0000a8fd148694aE3E17c079Ce4BBF8187758888";
 pub const MON_POOL: Address = address!("0000a8fd148694aE3E17c079Ce4BBF8187758888");
 const ERC1967_IMPLEMENTATION_SLOT: &str = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc";
 const ZERO: Addr = [0; 20];
+/// A note raised again this soon after it was last logged is counted, not
+/// logged: a pool whose reads fail every few blocks would otherwise log a
+/// warning and its recovery on every flap.
+const RENOTE_QUIET_MS: u64 = 10 * 60_000;
 
 sol! {
     function X() view returns (address);
@@ -412,8 +416,12 @@ struct Inner {
     /// The ordering boundary, kept after a quarantine drops the cache, so an
     /// older read can't re-admit an invalidated pool.
     last_validated_block: HashMap<Addr, u64>,
-    /// Raised notes (`unread:<pool>`, `quarantine:<pool>`): today's latch.
-    noted: HashSet<String>,
+    /// Raised notes (`unread:<pool>`, `quarantine:<pool>`): today's latch,
+    /// with whether the raise was logged.
+    noted: HashMap<String, bool>,
+    /// Per note key: when a raise was last logged, and the raises since
+    /// that weren't (`RENOTE_QUIET_MS`).
+    logged: HashMap<String, (u64, u32)>,
     discovered: bool,
 }
 
@@ -424,15 +432,40 @@ impl Inner {
     }
 
     fn note_once(&mut self, key: String, msg: &str) {
-        if self.noted.insert(key) {
-            tracing::warn!(target: "venues", "{msg}");
-        }
+        self.note_at(key, msg, now_ms() as u64);
     }
 
-    fn recovered(&mut self, key: &str, msg: &str) {
-        if self.noted.remove(key) {
+    /// Latches `key`; logs `msg` unless it was logged under `RENOTE_QUIET_MS`
+    /// ago. A raise held back is logged once the quiet time has passed, if
+    /// it still stands then.
+    fn note_at(&mut self, key: String, msg: &str, now: u64) -> bool {
+        if self.noted.get(&key) == Some(&true) {
+            return false;
+        }
+        let (last, held) = self.logged.entry(key.clone()).or_insert((0, 0));
+        let quiet = *last > 0 && now.saturating_sub(*last) < RENOTE_QUIET_MS;
+        let fresh = !self.noted.contains_key(&key);
+        if quiet {
+            *held += u32::from(fresh);
+            self.noted.insert(key, false);
+            return false;
+        }
+        match *held {
+            0 => tracing::warn!(target: "venues", "{msg}"),
+            n => tracing::warn!(target: "venues", "{msg} ({n} more time(s) since the last warning)"),
+        }
+        (*last, *held) = (now, 0);
+        self.noted.insert(key, true);
+        true
+    }
+
+    /// Clears `key`; logs `msg` only if its raise was logged.
+    fn recovered(&mut self, key: &str, msg: &str) -> bool {
+        let logged = self.noted.remove(key) == Some(true);
+        if logged {
             tracing::info!(target: "venues", "{msg}");
         }
+        logged
     }
 
     fn quarantine(&mut self, config: &PoolConfig, reason: &str, block: u64) {
@@ -875,7 +908,7 @@ impl Lunarbase {
 
     /// Raised note keys (`unread:<pool>`, `quarantine:<pool>`).
     pub fn raised(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.inner.read().noted.iter().cloned().collect();
+        let mut v: Vec<String> = self.inner.read().noted.keys().cloned().collect();
         v.sort();
         v
     }
@@ -987,5 +1020,38 @@ impl Venue for Lunarbase {
 
     fn history_from_utc(&self) -> Option<&'static str> {
         Some("2026-04-30")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flapping_pool_logs_once_per_quiet_time() {
+        let mut inner = Inner::default();
+        let key = || "unread:0xpool".to_string();
+        let t0 = 1_000_000;
+        assert!(inner.note_at(key(), "unreadable", t0), "the first raise is logged");
+        assert!(!inner.note_at(key(), "unreadable", t0 + 400), "latched");
+        assert!(inner.recovered("unread:0xpool", "readable again"), "its recovery too");
+        // Flaps within the quiet time: latched and cleared, never logged.
+        for i in 1..=5 {
+            assert!(!inner.note_at(key(), "unreadable", t0 + i * 1_000));
+            assert_eq!(inner.noted.len(), 1, "raised() still sees it");
+            assert!(!inner.recovered("unread:0xpool", "readable again"));
+        }
+        // The next raise after the quiet time is logged, with the count.
+        assert!(inner.note_at(key(), "unreadable", t0 + RENOTE_QUIET_MS + 1));
+        assert_eq!(inner.logged[&key()], (t0 + RENOTE_QUIET_MS + 1, 0));
+        assert!(inner.recovered("unread:0xpool", "readable again"));
+        // A raise held back that still stands is logged once the quiet time ends.
+        let t1 = t0 + RENOTE_QUIET_MS + 2_000;
+        assert!(!inner.note_at(key(), "unreadable", t1));
+        assert!(!inner.note_at(key(), "unreadable", t1 + 60_000));
+        assert!(inner.note_at(key(), "unreadable", t0 + 2 * RENOTE_QUIET_MS + 2));
+        assert!(!inner.note_at(key(), "unreadable", t0 + 2 * RENOTE_QUIET_MS + 3), "then latched");
+        // Keys are independent.
+        assert!(inner.note_at("unread:0xother".into(), "unreadable", t1));
     }
 }

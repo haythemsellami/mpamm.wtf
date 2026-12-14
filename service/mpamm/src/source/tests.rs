@@ -143,7 +143,8 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     let health = health(&prices, &engine, &depth);
     let notes = crate::notes::NoteBuffer::new();
     notes.note(1.0, mpamm_types::NoteLevel::Warn, "feeds.warn", None, "kraken: book checksum mismatch");
-    let source = ServiceSource::new(registry, venues, prices, depth, health, db.clone(), notes);
+    let reads = Arc::new(crate::reads::Reads::new(db.clone(), super::READS));
+    let source = ServiceSource::new(registry, venues, prices, depth, health, reads, notes);
     let (committed, _) = broadcast::channel(16);
     let mut rx = source.messages();
     source.start(&engine, committed.subscribe());
@@ -272,6 +273,7 @@ fn the_rpc_chip_names_the_node_the_hosted_fallback_or_down() {
         reason: Some("local node quiet".into()),
         hot_head: 0,
         heads: 0,
+        last_head_ms: 0,
         fed: 0,
         entered: 1,
     };
@@ -394,7 +396,7 @@ async fn depth_curves_follow_a_viewer_through_the_router() {
         prices.clone(),
         depth.clone(),
         health,
-        db,
+        Arc::new(crate::reads::Reads::new(db, super::READS)),
         crate::notes::NoteBuffer::new(),
     );
     let (committed, _) = broadcast::channel(16);

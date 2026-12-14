@@ -30,6 +30,8 @@ pub struct Prices {
     pub rates: WrapperRates,
     pub prints: Mutex<FillTimePrices>,
     pub fees: Fees,
+    /// The node the wrapper rates are read from (`use_rpc`).
+    rates_rpc: Mutex<Option<Rpc>>,
 }
 
 impl Prices {
@@ -40,6 +42,7 @@ impl Prices {
             rates: WrapperRates::new(registry),
             prints: Mutex::new(FillTimePrices::default()),
             fees,
+            rates_rpc: Mutex::new(None),
         })
     }
 
@@ -48,9 +51,10 @@ impl Prices {
         Reference { registry: self.registry, ex: &self.feeds, rates: &self.rates }
     }
 
-    /// Starts the feeds and the wrapper-rate refresh; they stop when `stop`
-    /// turns true.
+    /// Starts the feeds and the wrapper-rate refresh (on `rpc` until
+    /// `use_rpc`); they stop when `stop` turns true.
     pub fn spawn(self: &Arc<Self>, rpc: Rpc, ep: Endpoints, stop: watch::Receiver<bool>) {
+        self.use_rpc(rpc);
         tokio::spawn(bybit::run(self.feeds.bybit.clone(), ep.bybit, stop.clone()));
         tokio::spawn(binance::run(self.feeds.binance.clone(), ep.binance, stop.clone()));
         tokio::spawn(kraken::run(
@@ -64,11 +68,22 @@ impl Prices {
             let mut every = tokio::time::interval(std::time::Duration::from_millis(REFRESH_MS));
             loop {
                 tokio::select! {
-                    _ = every.tick() => me.rates.refresh(&rpc).await,
+                    _ = every.tick() => {
+                        let rpc = me.rates_rpc.lock().clone();
+                        if let Some(rpc) = rpc {
+                            me.rates.refresh(&rpc).await;
+                        }
+                    }
                     _ = stop.changed() => return,
                 }
             }
         });
+    }
+
+    /// Reads the wrapper rates from another node from the next refresh on
+    /// (fallback mode and back).
+    pub fn use_rpc(&self, rpc: Rpc) {
+        *self.rates_rpc.lock() = Some(rpc);
     }
 
     /// Learns USD prints from committed trades (the late-decode fallback).

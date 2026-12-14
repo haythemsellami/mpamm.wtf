@@ -5,8 +5,10 @@
 //! (`mpamm_markouts::archive`). A trade is settled in the store once its
 //! archive has answered, so each is asked for until then and never after.
 //!
-//! The writer thread also commits final blocks, so settling goes in small
-//! batches: a sweep never holds a block's commit for long.
+//! The writer thread also commits final blocks, so the sweep's scan (a
+//! week of trades) runs on a read-only connection (`crate::reads`) and only
+//! settling goes to the writer, in small batches: a sweep never holds a
+//! block's commit for long.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -14,6 +16,8 @@ use mpamm_markouts::archive::{mark_from_archives, Verdict};
 use mpamm_pricing::archives::Archives;
 use mpamm_store::{writer::Writer, StoreError};
 use mpamm_types::{utc_day, MARKOUT_HORIZONS_S};
+
+use crate::reads::Reads;
 
 /// Between sweeps.
 pub const EVERY: Duration = Duration::from_secs(600);
@@ -41,10 +45,15 @@ pub struct Sweep {
 }
 
 /// One sweep at `now_ms`: what changed, for the stream, and a summary.
-pub async fn sweep(archives: &Archives, writer: &Writer, now_ms: f64) -> Result<(Sweep, Vec<Marked>), StoreError> {
+pub async fn sweep(
+    archives: &Archives,
+    writer: &Writer,
+    reads: &Reads,
+    now_ms: f64,
+) -> Result<(Sweep, Vec<Marked>), String> {
     let (from, to) = (now_ms - LOOKBACK_MS, now_ms - AFTER_MS);
-    let trades = writer.run(move |st| st.trades_unmarked(from, to, READ)).await?;
-    settle(archives, writer, &trades, now_ms).await
+    let trades = reads.run(move |st| st.trades_unmarked(from, to, READ)).await.map_err(|e| e.to_string())?;
+    settle(archives, writer, &trades, now_ms).await.map_err(|e| e.to_string())
 }
 
 /// Marks these trades from the archives and settles those answered (a
@@ -79,6 +88,7 @@ pub async fn settle(
 pub async fn run(
     archives: Arc<Archives>,
     writer: Writer,
+    reads: Arc<Reads>,
     first: Duration,
     now_ms: impl Fn() -> f64 + Send + 'static,
     on_marked: impl Fn(&[Marked]) + Send + 'static,
@@ -96,7 +106,7 @@ pub async fn run(
         if pruned > 0 {
             tracing::info!("markouts from archives: {pruned} cached day(s) pruned");
         }
-        match sweep(&archives, &writer, now).await {
+        match sweep(&archives, &writer, &reads, now).await {
             Ok((report, changed)) => {
                 if !changed.is_empty() {
                     on_marked(&changed);
@@ -178,7 +188,10 @@ mod tests {
         cfg.attempts = 1;
         let archives = Archives::new(Registry::get(), cfg);
 
-        let writer = Writer::spawn(Store::memory().unwrap());
+        // A file database: the sweep reads it on its own connection.
+        let db = dir.join("marks.db");
+        let writer = Writer::spawn(Store::open(&db).unwrap());
+        let reads = Reads::new(db, 2);
         let noon = D + 43_200_000.0;
         let trades = vec![
             fill("restart", "MON/USDT0", noon, vec![None; 5]),
@@ -196,14 +209,14 @@ mod tests {
         };
         writer.commit(commit).await.unwrap();
         let now = D + 2.0 * 86_400_000.0;
-        let (report, changed) = sweep(&archives, &writer, now).await.unwrap();
+        let (report, changed) = sweep(&archives, &writer, &reads, now).await.unwrap();
         assert_eq!((report.read, report.settled, report.marked), (4, 3, 2), "{report:?}");
         assert_eq!(report.later.len(), 1, "BTC's klines aren't reachable here: {report:?}");
         let up = (0.0111 / 0.011 - 1.0) * 1e4;
         let partial = &changed.iter().find(|(id, _)| id == "partial").unwrap().1;
         assert_eq!(partial[..2], [Some(-1.0), Some(-1.0)], "live marks kept");
         assert!((partial[4].unwrap() - up).abs() < 1e-9);
-        let again = sweep(&archives, &writer, now).await.unwrap().0;
+        let again = sweep(&archives, &writer, &reads, now).await.unwrap().0;
         assert_eq!((again.read, again.settled), (1, 0), "only the held trade is asked again");
         let stored = writer.run(|st| st.trade("restart")).await.unwrap().unwrap();
         assert!(stored.markouts_bps.iter().all(|m| m.is_some_and(|v| (v - up).abs() < 1e-9)));

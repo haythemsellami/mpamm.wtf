@@ -81,6 +81,9 @@ pub struct Progress {
 
 /// Decoding a block failed for good (not a read error: those retry).
 const NOT_READY_RETRIES: usize = 5;
+/// Times one block may grow the watch set and be read again (as the
+/// pipeline allows); after that its decode stands.
+const REGROW_MAX: u32 = 3;
 
 /// Midnight of a `YYYY-MM-DD` day, in seconds (days-from-civil, Hinnant).
 pub fn day_start_s(day: &str) -> Option<u64> {
@@ -322,7 +325,11 @@ impl Executor {
         Ok(())
     }
 
-    /// The venue's trades in `from..=to`, decoded in block order.
+    /// The venue's trades in `from..=to`, decoded in block order. A venue
+    /// can learn a new source while decoding (a pool its factory announced,
+    /// or one a rediscovery found): the logs read so far lack it, so the
+    /// rest of the range is read again with the grown set, the block that
+    /// grew it included, as the pipeline does.
     async fn decode_range(
         &self,
         venue: &Arc<dyn Venue>,
@@ -331,15 +338,70 @@ impl Executor {
         to: u64,
         kind: &Kind,
     ) -> Result<Vec<Fill>, String> {
-        let watch = venue.watch().map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        let mut from = from;
+        // The block that last grew the set, and how many times it did.
+        let mut regrown: (u64, u32) = (0, 0);
+        loop {
+            let watch = venue.watch().map_err(|e| e.to_string())?;
+            let settled = (regrown.1 >= REGROW_MAX).then_some(regrown.0);
+            let (decoded, grew_at) = self.read_range(venue, state, &watch, from, to, settled).await?;
+            for (block, fills) in decoded {
+                out.extend(self.keep(venue, &block, fills, kind));
+            }
+            let Some(n) = grew_at else { return Ok(out) };
+            tracing::info!(target: "history", "{}: watch set grew at block {n}; reading on from it again", venue.id());
+            regrown = if regrown.0 == n { (n, regrown.1 + 1) } else { (n, 1) };
+            from = n;
+        }
+    }
+
+    /// The decoded trades `decode_range` keeps: timed by their block,
+    /// attributed, the venue's own (and only a listed market's).
+    fn keep(&self, venue: &Arc<dyn Venue>, block: &FinalBlock, mut fills: Vec<Fill>, kind: &Kind) -> Vec<Fill> {
+        for f in &mut fills {
+            f.ts = block.time_ms();
+            f.time_source = Some(TimeSource::Block);
+        }
+        static ATTRIBUTOR: std::sync::OnceLock<attribution::Attributor> = std::sync::OnceLock::new();
+        ATTRIBUTOR.get_or_init(attribution::Attributor::default).attribute(
+            &mut fills,
+            block,
+            &attribution::entries(&self.venues),
+        );
+        fills.retain(|f| {
+            f.venue_id == venue.id()
+                && match kind {
+                    Kind::Markets(m) => m.contains(&f.market),
+                    _ => true,
+                }
+        });
+        fills
+    }
+
+    /// `from..=to` read with `watch` and decoded block by block, each
+    /// block's state writes applied before the next. Stops at a block whose
+    /// decode changed the venue's watch set (unless it is `settled`: grown
+    /// `REGROW_MAX` times already): that block's decode and writes are
+    /// dropped, and its number returned to read on from.
+    #[allow(clippy::type_complexity)]
+    async fn read_range(
+        &self,
+        venue: &Arc<dyn Venue>,
+        state: &mut VenueState,
+        watch: &WatchSet,
+        from: u64,
+        to: u64,
+        settled: Option<u64>,
+    ) -> Result<(Vec<(FinalBlock, Vec<Fill>)>, Option<u64>), String> {
         if watch.all_logs {
             return Err(format!("{} watches every log: a replay can't read that from an archive", venue.id()));
         }
         let addresses: Vec<String> = watch.logs.keys().map(|a| format!("0x{}", hex(a))).collect();
         if addresses.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
-        let logs = self.logs(&watch, &addresses, from, to).await?;
+        let logs = self.logs(watch, &addresses, from, to).await?;
         let gas_only: HashSet<(Addr, B32)> =
             venue.gas_sources().ok().flatten().map(|g| g.logs.into_iter().collect()).unwrap_or_default();
         let wanted: Vec<u64> = logs
@@ -365,29 +427,19 @@ impl Executor {
             .buffered(self.pool.config().concurrency.max(1))
             .try_collect()
             .await?;
-        let entries = attribution::entries(&self.venues);
-        let attributor = attribution::Attributor::default();
         let mut out = Vec::new();
         for (n, body) in wanted.iter().zip(bodies.into_iter().flatten()) {
             let block_logs = Value::Array(logs.get(n).cloned().unwrap_or_default());
             let block =
-                FinalBlock::from_rpc(&body, &block_logs, &watch, "archive").map_err(|e| format!("block {n}: {e}"))?;
-            let mut fills = self.decode_block(venue, state, &block).await?;
-            for f in &mut fills {
-                f.ts = block.time_ms();
-                f.time_source = Some(TimeSource::Block);
+                FinalBlock::from_rpc(&body, &block_logs, watch, "archive").map_err(|e| format!("block {n}: {e}"))?;
+            let (fills, writes) = self.decode_block(venue, state, &block).await?;
+            if settled != Some(*n) && venue.watch().is_ok_and(|w| w != *watch) {
+                return Ok((out, Some(*n)));
             }
-            attributor.attribute(&mut fills, &block, &entries);
-            fills.retain(|f| {
-                f.venue_id == venue.id()
-                    && match kind {
-                        Kind::Markets(m) => m.contains(&f.market),
-                        _ => true,
-                    }
-            });
-            out.extend(fills);
+            state.apply(&writes);
+            out.push((block, fills));
         }
-        Ok(out)
+        Ok((out, None))
     }
 
     /// Watched logs of `from..=to`, by block, read range by range.
@@ -433,14 +485,15 @@ impl Executor {
         Err(format!("block {}: {}", block.number, errors.join("; ")))
     }
 
-    /// One block, priced as of its time; a venue not ready yet is
-    /// rediscovered and asked again.
+    /// One block, priced as of its time, and its state writes (not applied);
+    /// a venue not ready yet is rediscovered and asked again.
+    #[allow(clippy::type_complexity)]
     async fn decode_block(
         &self,
         venue: &Arc<dyn Venue>,
         state: &mut VenueState,
         block: &FinalBlock,
-    ) -> Result<Vec<Fill>, String> {
+    ) -> Result<(Vec<Fill>, Vec<(String, String, String)>), String> {
         let live = self.prices.at(block.time_ms());
         // Today has no exchange archive yet: its blocks are priced as the
         // live pipeline prices a late block (the service's prices at that
@@ -463,11 +516,7 @@ impl Executor {
                     .map_err(|e| format!("block {}: prices: {e}", block.number))?
             };
             match decoded {
-                Ok(fills) => {
-                    let writes = state.take_pending();
-                    state.apply(&writes);
-                    return Ok(fills);
-                }
+                Ok(fills) => return Ok((fills, state.take_pending())),
                 Err(VenueError::NotReady(e)) if tries < NOT_READY_RETRIES => {
                     tries += 1;
                     state.take_pending();

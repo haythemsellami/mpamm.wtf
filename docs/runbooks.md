@@ -23,7 +23,10 @@ Access on the host is limited to running commands as `mpamm` and
 
 `status` (503 when it needs a human): `ok`; `starting` (no commit yet); `holding` (a
 block is held, under 30 s); `held` (held 30 s or more: 503); `stalled` (no ring event
-for `stall_secs`: 503); `no_ring` (the ring can't be opened: 503).
+for `stall_secs`: 503); `no_ring` (the ring can't be opened: 503); `fallback` (the ring
+is down or stalled but fallback mode does its work: a final block committed in the last
+30 s and a hosted head quoted in the last 5 s; 200, so `deploy.sh` keeps a deploy made
+during a node outage).
 
 | Alert | Means | Do |
 | --- | --- | --- |
@@ -97,10 +100,13 @@ whose history starts after the cursor needs the archive URL.
 With `MPAMM_HOT_RPC_URL` in `mpamm.local.env`, the service switches to the hosted hot node by
 itself when the local node goes quiet for 5 s, its ring can't be read (a node upgrade this
 build doesn't know), or it trails the hosted head by more than 10 blocks for 30 s: `StateMirror`
-is invalidated, quotes and depth curves switch to `RpcExecutor` on the hosted node, final
-blocks are read over RPC (gas stays exact), and discovery asks it. It switches back after 10
+is invalidated, quotes and depth curves switch to `RpcExecutor` on the hosted node, so do
+the wrapper-rate reads, final blocks are read over RPC (gas stays exact; at most 400 heights
+queued ahead of the commit cursor, and an empty database starts at the hosted node's
+finalized block), and discovery asks it. It switches back after 10
 healthy seconds on the ring (and `StateMirror` re-warms at the next finalized block). `/api/health`
-→ `fallback` (and the `fallback_mode` alert) while it's on; notes `fallback.enter` / `fallback.exit`.
+→ `fallback` (and the `fallback_mode` alert) while it's on, and `status: fallback` with 200
+while it commits and quotes; notes `fallback.enter` / `fallback.exit`.
 Armed on the host since 2026-12-02: `fallback` on health is present (null means no URL), and
 `hotHead` follows the hosted node's head, a block or so behind the local ring's.
 

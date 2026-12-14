@@ -33,6 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use arc_swap::ArcSwap;
 use mpamm_chain::Rpc;
 use mpamm_core::{BlockRef, Pricer, QuoteCx, Venue};
 use mpamm_pricing::Prices;
@@ -207,7 +208,7 @@ pub struct DepthView {
 
 pub struct Depth {
     venues: Vec<Arc<dyn Venue>>,
-    rpc: Rpc,
+    rpc: ArcSwap<Rpc>,
     prices: Arc<Prices>,
     registry: &'static Registry,
     grid: Arc<[f64]>,
@@ -236,7 +237,7 @@ impl Depth {
     ) -> Arc<Self> {
         Arc::new(Self {
             venues,
-            rpc,
+            rpc: ArcSwap::from_pointee(rpc),
             prices,
             registry,
             grid: depth_sizes(DEPTH_SAMPLES).into(),
@@ -277,6 +278,12 @@ impl Depth {
             .filter(|m| self.channels.get(*m).is_some_and(|tx| tx.receiver_count() > 0))
             .map(str::to_string)
             .collect()
+    }
+
+    /// Sends depth reads to another node from the next pass on (fallback
+    /// mode and back); a pass in flight finishes on the node it started on.
+    pub fn use_rpc(&self, rpc: Rpc) {
+        self.rpc.store(Arc::new(rpc));
     }
 
     /// A block finished executing: the newest head. A second proposal at a
@@ -393,7 +400,7 @@ impl Depth {
         let mut jobs = tokio::task::JoinSet::new();
         for (i, q) in quoting.iter().enumerate() {
             let (v, rpc, registry, grid, frame, deadline) =
-                (q.venue.clone(), self.rpc.clone(), self.registry, self.grid.clone(), frame.clone(), self.deadline);
+                (q.venue.clone(), self.rpc.load_full(), self.registry, self.grid.clone(), frame.clone(), self.deadline);
             jobs.spawn(async move {
                 let t = Instant::now();
                 let cx = QuoteCx { rpc: &rpc, registry, pricer: &*frame, block };

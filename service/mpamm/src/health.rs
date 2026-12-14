@@ -1,7 +1,10 @@
 //! `GET /api/health`: the service's live numbers, never on the stream
 //! (served by `mpamm-api` through the source). Answers 503 when something
 //! needs a human: the ring can't be opened, execution has gone quiet, or the
-//! pipeline has been held for 30 s.
+//! pipeline has been held for 30 s. Fallback mode serving through a node
+//! outage (final blocks committing, hosted heads quoted) answers 200 with
+//! status `fallback`: the outage is the node's, and a deploy during it is
+//! healthy (deploy.sh rolls back on anything else).
 
 use std::{sync::Arc, time::Instant};
 
@@ -72,6 +75,11 @@ pub const NODE_QUIET_MS: u64 = 2_000;
 pub const RING_LAG_EVENTS: u64 = 500_000;
 /// No final block committed for this long (blocks finalize every ~400 ms).
 pub const NO_COMMIT_MS: u64 = 3_000;
+/// Fallback mode serves while it commits a final block and quotes a hosted
+/// head at least this often (its heads poll every 250 ms; a catch-up commits
+/// every block it reads).
+pub const FALLBACK_COMMIT_MS: u64 = 30_000;
+pub const FALLBACK_HEAD_MS: u64 = 5_000;
 
 /// The active alerts (docs/history/rebuild-plan.md → M14): pure, for the tests.
 pub fn alerts(
@@ -161,16 +169,25 @@ pub fn status(
     ("ok", true)
 }
 
+/// Fallback mode on and doing the node's work: committing and quoting.
+pub fn fallback_serving(f: &crate::fallback::FallbackView, pipeline: &StatsView, now: u64) -> bool {
+    let fresh = |at: u64, within: u64| at > 0 && now.saturating_sub(at) <= within;
+    f.active && fresh(pipeline.last_commit_unix_ms, FALLBACK_COMMIT_MS) && fresh(f.last_head_ms, FALLBACK_HEAD_MS)
+}
+
 /// The body, and whether the service is healthy (false answers 503).
 pub fn body(h: &Health) -> (HealthBody, bool) {
     let ring = h.ring.view();
     let pipeline = h.pipeline.view();
     let uptime_ms = h.started.elapsed().as_millis() as u64;
-    let (status, ok) = status(&ring, &pipeline, uptime_ms, h.stall_ms, now_ms());
+    let (mut status, mut ok) = status(&ring, &pipeline, uptime_ms, h.stall_ms, now_ms());
+    let fallback = h.fallback.as_ref().map(|f| f.view());
+    if !ok && fallback.as_ref().is_some_and(|f| fallback_serving(f, &pipeline, now_ms())) {
+        (status, ok) = ("fallback", true);
+    }
     let lag = (pipeline.cursor > 0 && ring.newest_block > 0).then(|| ring.newest_block.saturating_sub(pipeline.cursor));
     let feeds = feeds_view(&h.prices, now_ms());
     let quotes = h.quotes.timings().into_iter().collect();
-    let fallback = h.fallback.as_ref().map(|f| f.view());
     let mut alerts = alerts(&ring, &pipeline, &quotes, uptime_ms, now_ms());
     if let Some(f) = fallback.as_ref().filter(|f| f.active) {
         alerts.push(Alert {
@@ -270,6 +287,27 @@ mod tests {
         assert_eq!(a[0].msg, "no quote published in the last minute: 150 failed, 0 late, 0 busy; last error: boom");
         assert_eq!((a[1].code, a[1].venue.as_deref()), ("venue_outage", Some("thogamm")));
         assert_eq!(a[1].msg, "no quote published in the last minute: 0 failed, 191 late, 9 busy");
+    }
+
+    #[test]
+    fn fallback_serving_needs_fresh_commits_and_heads() {
+        let now = 1_000_000;
+        let fb = |active: bool, head: u64| crate::fallback::FallbackView {
+            active,
+            since_ms: None,
+            reason: None,
+            hot_head: 100,
+            heads: 1,
+            last_head_ms: head,
+            fed: 1,
+            entered: 1,
+        };
+        assert!(fallback_serving(&fb(true, now - 300), &pipe(now - 2_000, None), now));
+        assert!(!fallback_serving(&fb(false, now - 300), &pipe(now - 2_000, None), now), "off");
+        assert!(!fallback_serving(&fb(true, now - 300), &pipe(now - 31_000, None), now), "not committing");
+        assert!(!fallback_serving(&fb(true, now - 300), &pipe(0, None), now), "nothing committed yet");
+        assert!(!fallback_serving(&fb(true, now - 6_000), &pipe(now - 2_000, None), now), "hosted heads stopped");
+        assert!(!fallback_serving(&fb(true, 0), &pipe(now - 2_000, None), now), "no head quoted yet");
     }
 
     #[test]

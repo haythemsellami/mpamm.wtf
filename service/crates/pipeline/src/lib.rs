@@ -13,7 +13,7 @@ pub mod gas;
 
 use std::{
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -120,6 +120,10 @@ pub struct Pipeline {
     /// Backoff bounds for holds.
     pub retry_min: Duration,
     pub retry_max: Duration,
+    /// Set at shutdown: the block in flight finishes and nothing queued is
+    /// taken after it (fallback mode can have hundreds of heights queued;
+    /// nothing of them is written, and a restart reads on from the cursor).
+    pub stop: Arc<AtomicBool>,
 }
 
 fn now_ms() -> u64 {
@@ -127,10 +131,13 @@ fn now_ms() -> u64 {
 }
 
 impl Pipeline {
-    /// Processes inputs until the channel closes. Each height is finished
-    /// (committed) before the next is looked at.
+    /// Processes inputs until the channel closes or `stop` is set. Each
+    /// height is finished (committed) before the next is looked at.
     pub async fn run(self, mut inputs: mpsc::UnboundedReceiver<Input>) {
         while let Some(input) = inputs.recv().await {
+            if self.stop.load(Ordering::Relaxed) {
+                return;
+            }
             self.process(input).await;
         }
     }
@@ -151,8 +158,14 @@ impl Pipeline {
         }
         if cursor > 0 {
             for n in cursor + 1..number {
+                if self.stop.load(Ordering::Relaxed) {
+                    return;
+                }
                 self.process_one(Input::Missing { number: n, reason: MissingReason::Gap }).await;
             }
+        }
+        if self.stop.load(Ordering::Relaxed) {
+            return;
         }
         self.process_one(input).await;
     }

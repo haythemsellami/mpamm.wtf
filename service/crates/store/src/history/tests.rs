@@ -103,6 +103,26 @@ fn trades_from_is_the_oldest_trade_day_recorded_once() {
 }
 
 #[test]
+fn a_migrated_table_counts_from_the_day_after_v1s_oldest() {
+    let migrated =
+        |id: &str, ts: f64| Fill { time_source: Some(TimeSource::Migrated), ..fill(id, "hanji", 1.0, 1, ts) };
+    let mut s = Store::memory().unwrap();
+    s.insert_trades(&[migrated("m-1", NOV20 + 80_000_000.0), migrated("m-2", NOV20 + DAY_MS)], |f| utc_day(f.ts))
+        .unwrap();
+    assert_eq!(s.trades_from("2030-01-01").unwrap(), "2026-11-21", "Nov 20 may be partial");
+    // Recorded on the partial day by an earlier build: moved on, once.
+    let mut s = Store::memory().unwrap();
+    s.insert_trades(&[migrated("m-1", NOV20 + 80_000_000.0), migrated("m-2", NOV20 + DAY_MS)], |f| utc_day(f.ts))
+        .unwrap();
+    s.set_meta(TRADES_FROM, "2026-11-20").unwrap();
+    assert_eq!(s.trades_from("2030-01-01").unwrap(), "2026-11-21");
+    assert_eq!(s.meta(TRADES_FROM).unwrap().as_deref(), Some("2026-11-21"));
+    assert_eq!(s.trades_from("2030-01-01").unwrap(), "2026-11-21");
+    // A table the service filled itself starts on its oldest day.
+    assert_eq!(seeded().trades_from("2030-01-01").unwrap(), "2026-11-20");
+}
+
+#[test]
 fn a_covered_day_is_replaced_through_its_trades() {
     let mut s = seeded();
     let d = utc_day(NOV20);
@@ -146,6 +166,51 @@ fn a_covered_day_is_replaced_through_its_trades() {
     assert_eq!(gas[0].by_venue["hanji"], VenueGasDaily { mon: 2.0, txs: 4 });
     assert_eq!(s.history_job("hanji", "spec").unwrap().unwrap().cursor, Some(199));
     assert_eq!(s.cursor(crate::FINAL_CURSOR).unwrap().unwrap().block, 300);
+}
+
+#[test]
+fn a_trade_decoded_at_another_price_side_or_market_restarts_its_marks() {
+    let mut s = seeded();
+    for id in ["hanji-b", "hanji-c"] {
+        s.set_markouts(id, &[Some(3.0); 5]).unwrap();
+        s.set_curve(id, &[0.7]).unwrap();
+    }
+    s.start_history_job("hanji", "spec", "replay", 199, 0).unwrap();
+    let t = NOV20 + 3_600_000.0;
+    let mut a = fill("hanji-a", "hanji", 100.0, 100, t);
+    a.market = "MON/AUSD".into();
+    let mut b = fill("hanji-b", "hanji", 50.0, 101, t);
+    b.exec_px *= 1.01;
+    let mut c = fill("hanji-c", "hanji", 7.0, 102, t);
+    c.side = Side::Sell;
+    let r = DayRepair {
+        venue_id: "hanji".into(),
+        spec: "spec".into(),
+        day: utc_day(NOV20),
+        from: 0,
+        to: 199,
+        trades: vec![a, b, c],
+    };
+    let out = s.replace_history_day(&r, "2026-11-01").unwrap();
+    assert_eq!(out.remarked, ["hanji-a", "hanji-b", "hanji-c"]);
+    assert!(out.inserted.is_empty() && out.removed == 0);
+    let curves = s.trades_with_curves(NOV20, NOV20 + DAY_MS).unwrap();
+    for id in ["hanji-a", "hanji-b", "hanji-c"] {
+        let f = s.trade(id).unwrap().unwrap();
+        assert_eq!(f.markouts_bps, vec![None; 5], "{id}: the old decode's marks");
+        assert_eq!(curves.iter().find(|(f, _)| f.id == id).unwrap().1, None, "{id}: the old decode's curve");
+    }
+    let a = s.trade("hanji-a").unwrap().unwrap();
+    assert_eq!(
+        (a.market.as_str(), a.ts, a.time_source),
+        ("MON/AUSD", t + 0.25, Some(TimeSource::Proposal)),
+        "its time stays"
+    );
+    // Decoded the same again: nothing to re-mark.
+    s.set_markouts("hanji-b", &[Some(4.0); 5]).unwrap();
+    let out = s.replace_history_day(&r, "2026-11-01").unwrap();
+    assert!(out.remarked.is_empty(), "{:?}", out.remarked);
+    assert_eq!(s.trade("hanji-b").unwrap().unwrap().markouts_bps, vec![Some(4.0); 5]);
 }
 
 #[test]

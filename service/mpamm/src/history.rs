@@ -142,11 +142,15 @@ impl Sink for ServiceSink {
             o.before.swaps,
             o.after.usd,
             o.after.swaps,
-            if o.through_trades { format!(" ({} new, {} gone)", o.inserted.len(), o.removed) } else { String::new() }
+            if o.through_trades {
+                format!(" ({} new, {} gone, {} re-priced)", o.inserted.len(), o.removed, o.remarked.len())
+            } else {
+                String::new()
+            }
         );
         self.source.volume_changed();
-        if !o.inserted.is_empty() {
-            let _ = self.inserted.send(o.inserted.clone());
+        if !o.inserted.is_empty() || !o.remarked.is_empty() {
+            let _ = self.inserted.send(o.inserted.iter().chain(&o.remarked).cloned().collect());
         }
         let mut c = self.changed.lock();
         c.0 |= day != utc_day(now_ms()) && o.before != o.after;

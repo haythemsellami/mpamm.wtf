@@ -7,17 +7,25 @@
 //! - Heads: the hot node's `latest` block, polled (its `monadNewHeads`
 //!   WebSocket can replace the poll), each new one quoted as the ring's
 //!   executed blocks are, with quote reads pinned to its hash on the hot node.
+//!   Depth curves and the wrapper rates read the hot node too: the local one
+//!   is down or behind.
 //! - Trades: every height up to the hot node's `finalized` is handed to the
 //!   pipeline as a height to read over RPC (local skipped, hot, then
 //!   archive), so gas stays exact. The pipeline drops heights already
 //!   committed and reads skipped ones first, so the ring taking over again
-//!   needs no handshake.
+//!   needs no handshake. At most `FEED_MAX` heights wait ahead of its cursor
+//!   (a long catch-up never queues the whole gap), and an empty store starts
+//!   at finality, as the ring starts at the tip: never at block 1.
 //!
 //! Detection is a pure state machine (`Detector`), driven every 250 ms.
 
-use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc,
+use std::{
+    ops::RangeInclusive,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
 };
 
 use mpamm_chain::{parse_b32, parse_quantity, Rpc};
@@ -39,7 +47,7 @@ pub const BEHIND_BLOCKS: u64 = 10;
 pub const BEHIND_MS: u64 = 30_000;
 /// The local node healthy (fresh events, at the hosted head) this long: back.
 pub const RECOVER_MS: u64 = 10_000;
-/// Heights handed to the pipeline per tick, at most.
+/// Heights handed to the pipeline and not yet committed, at most.
 const FEED_MAX: u64 = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -132,6 +140,8 @@ pub struct FallbackStats {
     pub since_ms: AtomicU64,
     pub hot_head: AtomicU64,
     pub heads: AtomicU64,
+    /// When the last new hosted head was quoted (unix ms).
+    pub last_head_ms: AtomicU64,
     pub fed: AtomicU64,
     pub reason: Mutex<Option<String>>,
     pub entered: AtomicU64,
@@ -148,6 +158,8 @@ pub struct FallbackView {
     pub hot_head: u64,
     /// Heads quoted and heights handed to the pipeline, over this run.
     pub heads: u64,
+    /// When the last new hosted head was quoted (unix ms; 0: never).
+    pub last_head_ms: u64,
     pub fed: u64,
     /// Times fallback mode was entered.
     pub entered: u64,
@@ -162,18 +174,38 @@ impl FallbackStats {
             reason: if active { self.reason.lock().clone() } else { None },
             hot_head: self.hot_head.load(Ordering::Relaxed),
             heads: self.heads.load(Ordering::Relaxed),
+            last_head_ms: self.last_head_ms.load(Ordering::Relaxed),
             fed: self.fed.load(Ordering::Relaxed),
             entered: self.entered.load(Ordering::Relaxed),
         }
     }
 }
 
+/// The clients of what reads the chain beside the pipeline, on one node:
+/// fallback mode moves them to the hosted node and back together.
+pub struct Clients {
+    pub quotes: Rpc,
+    pub depth: Rpc,
+    pub rates: Rpc,
+}
+
+impl Clients {
+    /// Each its own client (today's depth has its own connection), with the
+    /// timeouts each runs on locally.
+    pub fn new(label: &str, url: &str) -> Self {
+        let rpc = |t| Rpc::new(label, url.to_string(), Duration::from_secs(t));
+        Self { quotes: rpc(2), depth: rpc(2), rates: rpc(10) }
+    }
+}
+
 pub struct Driver {
-    /// The hosted hot node: heads and finality (and its own client for quotes).
+    /// The hosted hot node: heads and finality.
     pub hot: Rpc,
-    pub hot_quotes: Rpc,
-    pub local_quotes: Rpc,
+    pub hot_clients: Clients,
+    pub local_clients: Clients,
     pub engine: Arc<mpamm_quotes::Engine>,
+    pub depth: Arc<mpamm_quotes::depth::Depth>,
+    pub prices: Arc<mpamm_pricing::Prices>,
     pub ring: Arc<FollowStats>,
     pub pipeline: Arc<Stats>,
     pub feed: mpsc::UnboundedSender<Input>,
@@ -192,7 +224,30 @@ async fn block_tag(rpc: &Rpc, tag: &str) -> Option<(u64, [u8; 32])> {
     Some((parse_quantity(&b["number"])?, parse_b32(&b["hash"])?))
 }
 
+/// The heights to hand the pipeline this tick: from `next` (the first not
+/// yet handed over this episode; 0 before any) or just past the `cursor`,
+/// through `finalized`, never more than `FEED_MAX` past the cursor. With no
+/// cursor (an empty store), only `finalized` itself, once: the pipeline's
+/// first commit gives the next tick a cursor to follow.
+fn feed_range(next: u64, cursor: u64, finalized: u64) -> Option<RangeInclusive<u64>> {
+    let (from, until) = if cursor == 0 {
+        if next > 0 {
+            return None;
+        }
+        (finalized, finalized)
+    } else {
+        (next.max(cursor + 1), finalized.min(cursor + FEED_MAX))
+    };
+    (from > 0 && from <= until).then_some(from..=until)
+}
+
 impl Driver {
+    fn route(&self, c: &Clients) {
+        self.engine.use_rpc(c.quotes.clone());
+        self.depth.use_rpc(c.depth.clone());
+        self.prices.use_rpc(c.rates.clone());
+    }
+
     pub async fn run(self) {
         let mut d = Detector::default();
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
@@ -237,8 +292,8 @@ impl Driver {
                     self.stats.active.store(true, Ordering::Relaxed);
                     self.stats.entered.fetch_add(1, Ordering::Relaxed);
                     self.skip_local.store(true, Ordering::Relaxed);
-                    self.engine.use_rpc(self.hot_quotes.clone());
-                    next_feed = self.pipeline.cursor.load(Ordering::Relaxed) + 1;
+                    self.route(&self.hot_clients);
+                    next_feed = 0;
                     last_head = None;
                 }
                 Some(Transition::Exit) => {
@@ -253,7 +308,7 @@ impl Driver {
                     );
                     self.stats.active.store(false, Ordering::Relaxed);
                     self.skip_local.store(false, Ordering::Relaxed);
-                    self.engine.use_rpc(self.local_quotes.clone());
+                    self.route(&self.local_clients);
                 }
                 None => {}
             }
@@ -265,21 +320,23 @@ impl Driver {
                 if last_head != Some(head) {
                     last_head = Some(head);
                     self.stats.heads.fetch_add(1, Ordering::Relaxed);
+                    self.stats.last_head_ms.store(now_ms(), Ordering::Relaxed);
                     let block = mpamm_core::BlockRef { number: head.0, id: head.1, hash: head.1 };
                     self.engine.on_executed(block, u128::from(now_ms()) * 1_000_000);
                 }
             }
             // Final heights, handed to the pipeline in order.
             if let Some((finalized, _)) = block_tag(&self.hot, "finalized").await {
-                next_feed = next_feed.max(self.pipeline.cursor.load(Ordering::Relaxed) + 1);
-                let until = finalized.min(next_feed + FEED_MAX - 1);
-                for n in next_feed..=until {
-                    if self.feed.send(Input::Missing { number: n, reason: MissingReason::Fallback }).is_err() {
-                        return;
+                let cursor = self.pipeline.cursor.load(Ordering::Relaxed);
+                if let Some(heights) = feed_range(next_feed, cursor, finalized) {
+                    next_feed = heights.end() + 1;
+                    for n in heights {
+                        if self.feed.send(Input::Missing { number: n, reason: MissingReason::Fallback }).is_err() {
+                            return;
+                        }
+                        self.stats.fed.fetch_add(1, Ordering::Relaxed);
                     }
-                    self.stats.fed.fetch_add(1, Ordering::Relaxed);
                 }
-                next_feed = next_feed.max(until + 1);
             }
         }
     }
@@ -336,6 +393,29 @@ mod tests {
         for t in (0..100_000).step_by(250) {
             assert_eq!(d.step(obs(t, true, Some(50), 100 + t / 400, None)), None);
         }
+    }
+
+    #[test]
+    fn the_feed_stays_within_reach_of_the_cursor() {
+        // Far behind: 400 past the cursor, then only as the cursor moves.
+        assert_eq!(feed_range(0, 1_000, 50_000), Some(1_001..=1_400));
+        assert_eq!(feed_range(1_401, 1_000, 50_000), None);
+        assert_eq!(feed_range(1_401, 1_150, 50_000), Some(1_401..=1_550));
+        // Caught up: up to finality, nothing twice.
+        assert_eq!(feed_range(0, 49_990, 50_000), Some(49_991..=50_000));
+        assert_eq!(feed_range(50_001, 49_995, 50_000), None);
+        assert_eq!(feed_range(50_001, 50_000, 50_002), Some(50_001..=50_002));
+        // Committed past what was handed over (the ring came back): from the cursor.
+        assert_eq!(feed_range(1_200, 1_300, 1_310), Some(1_301..=1_310));
+    }
+
+    #[test]
+    fn an_empty_store_starts_at_finality_never_at_block_one() {
+        assert_eq!(feed_range(0, 0, 50_000), Some(50_000..=50_000));
+        // Handed over, not committed yet: nothing more until there is a cursor.
+        assert_eq!(feed_range(50_001, 0, 50_010), None);
+        assert_eq!(feed_range(50_001, 50_000, 50_010), Some(50_001..=50_010));
+        assert_eq!(feed_range(0, 0, 0), None, "no finality read yet");
     }
 
     #[test]

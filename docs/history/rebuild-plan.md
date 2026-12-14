@@ -762,21 +762,29 @@ served live traffic during a planned node restart.
 Decided 2026-12-02: the service goes public at `beta.mpamm.wtf` and runs beside today's
 production for a while; `mpamm.wtf` moves to it after.
 
-- [ ] Pre-beta hardening (from 2026-12-14 architecture review):
-  - [ ] Port BTR pool v14 (`Swap14` decoding + v14 implementation address in `IMPLEMENTATIONS`)
-        and re-sync `attribution.json` / PR #184 chart smoothing from `main`
-  - [ ] Cancel `fallback::Driver` on SIGTERM so `pipeline` and the SQLite writer join cleanly
+- [x] Pre-beta hardening (from 2026-12-14 architecture review):
+  - [x] Port BTR pool v14 (`Swap14` decoding + v14 implementation address in `IMPLEMENTATIONS`)
+        and re-sync `attribution.json` / PR #184 chart smoothing from `main` (2026-12-14:
+        `main` merged into `v2` with #190's chain order, `?before=` keyset cursor and 90
+        outliers ported; #191 only commented the retired Coop executors, which
+        `attribution.json` already held; `swap14-fills` replays from 2026-12-08)
+  - [x] Cancel `fallback::Driver` on SIGTERM so `pipeline` and the SQLite writer join cleanly
         before Litestream's final sync (fixes 10 s shutdown hang when `MPAMM_HOT_RPC_URL` is set)
-  - [ ] Return 200 (degraded/fallback) on `/api/health` while fallback mode is actively
+  - [x] Return 200 (degraded/fallback) on `/api/health` while fallback mode is actively
         committing/quoting so `deploy.sh` does not auto-rollback deploys during node outages
-  - [ ] Switch `Depth` and ERC-4626 wrapper-rate refresh to `hot` RPC during fallback mode,
+  - [x] Switch `Depth` and ERC-4626 wrapper-rate refresh to `hot` RPC during fallback mode,
         guard `cursor == 0`, and bound fallback feed backpressure
-  - [ ] Fix `replace_history_day` to clear stale `markouts_bps`/`curve_bps` when decoded
+  - [x] Fix `replace_history_day` to clear stale `markouts_bps`/`curve_bps` when decoded
         price/side/market changed, re-fetch in `history::Executor` if `venue.watch()` grows
         mid-day, and advance migrated `history_trades_from` past v1's partial retention day
-  - [ ] Replace outer `CompressionLayer::new()` (Brotli-11 on `/api/*`), add singleflight +
+  - [x] Replace outer `CompressionLayer::new()` (Brotli-11 on `/api/*`), add singleflight +
         read pool on leaderboard/curves/fills, and move `marks.rs`'s 10-min `trades_unmarked`
         scan off the SQLite writer thread
+  - [x] Rate-limit Lunarbase's flapping "state unreadable / readable again" warnings (one
+        per pool per 10 min, later flaps counted into the next). Kraken's `TSLAx/USD`
+        checksum re-snapshot loop did not reproduce: a 30-min capture of TSLAx, NVDAx and
+        SPYx (25,761 book messages) replayed through the service's book code with 0
+        mismatches; capture the raw frames on the host if it recurs
 - [ ] `beta.mpamm.wtf` served by the host: ports 80 and 443 open and a TLS proxy in front
       of `127.0.0.1:8787` that passes the stream's WebSocket upgrade *(DevOps)*; the DNS
       record at the registrar (in place 2026-12-08). Neither can be done from our side: the
