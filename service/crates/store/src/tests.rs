@@ -101,12 +101,89 @@ fn trades_round_trip() {
     f.category = FillCategory::CexDex;
     s.commit_block(&block(7, DAY1, vec![f.clone()])).unwrap();
     assert_eq!(s.trade("a").unwrap(), Some(f.clone()));
-    let got = s.trades_between(f.ts - 1.0, f.ts + 1.0, 10).unwrap();
+    let got = s.trades_between(f.ts - 1.0, f.ts + 1.0, 10, None).unwrap();
     assert_eq!(got, vec![f.clone()]);
-    assert!(s.trades_between(f.ts + 1.0, f.ts + 2.0, 10).unwrap().is_empty());
+    assert!(s.trades_between(f.ts + 1.0, f.ts + 2.0, 10, None).unwrap().is_empty());
     assert!(s.set_markouts("a", &[Some(1.25), Some(2.0), Some(-3.0), None, None]).unwrap());
     assert_eq!(s.trade("a").unwrap().unwrap().markouts_bps[1], Some(2.0));
     assert!(!s.set_markouts("nope", &[]).unwrap());
+}
+
+/// A trade at `sec` (block second, as a block read over RPC stamps it).
+fn at(venue: &str, tx: u64, log_index: u32, block: u64, sec: u64) -> Fill {
+    let mut f = fill(&format!("{venue}-0x{tx:064x}-{log_index}"), venue, 1.0, block);
+    f.ts = (sec * 1000) as f64;
+    f.tx_hash = format!("0x{tx:064x}");
+    f
+}
+
+fn stored(trades: &[Fill]) -> Store {
+    let mut s = Store::memory().unwrap();
+    s.insert_trades(trades, |t| utc_day(t.ts)).unwrap();
+    s
+}
+
+/// (venue, block, log index) of each trade.
+fn keys(fills: &[Fill]) -> Vec<(String, u64, i64)> {
+    fills.iter().map(|f| (f.venue_id.clone(), f.block_number, fill_log_index(&f.id))).collect()
+}
+
+// server/src/__tests__/fills-order.test.ts: one second, three blocks; block
+// 598 holds two transactions and a two-log one. Tx hashes run against chain
+// order, so an id sort fails.
+#[test]
+fn same_second_trades_come_newest_first_by_block_then_log_index() {
+    let trades = [
+        at("poe", 9, 0, 597, 50),
+        at("btr", 1, 12, 598, 50),
+        at("btr", 2, 3, 598, 50),
+        at("poe", 2, 4, 598, 50),
+        at("poe", 5, 1, 596, 49),
+        at("btr", 3, 0, 599, 51),
+    ];
+    let want: Vec<(String, u64, i64)> =
+        [("btr", 599, 0), ("btr", 598, 12), ("poe", 598, 4), ("btr", 598, 3), ("poe", 597, 0), ("poe", 596, 1)]
+            .map(|(v, b, l)| (v.to_string(), b, l))
+            .to_vec();
+    let s = stored(&trades);
+    assert_eq!(keys(&s.trades_between(0.0, f64::MAX, 100, None).unwrap()), want);
+    let mut sorted = trades.to_vec();
+    sorted.sort_by(|a, b| FillCursor::of(a).cmp_desc(&FillCursor::of(b)));
+    assert_eq!(keys(&sorted), want, "SQL order is the shared comparator's");
+}
+
+#[test]
+fn a_keyset_cursor_pages_every_trade_once_even_when_its_row_is_gone() {
+    let many: Vec<Fill> = (0..23u64).map(|i| at("btr", i + 1, (i % 3) as u32, 1000 + i / 3, 10 + i / 6)).collect();
+    let mut all = many.clone();
+    all.sort_by(|a, b| FillCursor::of(a).cmp_desc(&FillCursor::of(b)));
+    let s = stored(&many);
+    let mut seen = Vec::new();
+    let mut page = s.trades_between(0.0, f64::MAX, 5, None).unwrap();
+    while !page.is_empty() {
+        assert!(page.len() <= 5);
+        seen.extend(page.iter().map(|f| f.id.clone()));
+        page = s.trades_between(0.0, f64::MAX, 5, Some(&FillCursor::of(page.last().unwrap()))).unwrap();
+    }
+    assert_eq!(seen, all.iter().map(|f| f.id.clone()).collect::<Vec<_>>());
+    // A cursor whose row was never stored pages by its position alone.
+    let c = FillCursor {
+        ts: all[7].ts,
+        block_number: all[7].block_number,
+        id: format!("btr-0xdead-{}", fill_log_index(&all[7].id)),
+    };
+    let got: Vec<String> = s.trades_between(0.0, f64::MAX, 100, Some(&c)).unwrap().into_iter().map(|f| f.id).collect();
+    let want: Vec<String> =
+        all.iter().filter(|f| c.cmp_desc(&FillCursor::of(f)).is_lt()).map(|f| f.id.clone()).collect();
+    assert!(!got.is_empty());
+    assert_eq!(got, want);
+    // The window still bounds a page, and the oldest trade ends paging.
+    let after = s.trades_between(13_000.0, f64::MAX, 100, Some(&FillCursor::of(&all[0]))).unwrap();
+    assert!(!after.is_empty() && after.iter().all(|f| f.ts >= 13_000.0));
+    assert!(s.trades_between(0.0, f64::MAX, 5, Some(&FillCursor::of(all.last().unwrap()))).unwrap().is_empty());
+    // The analytics' order is still (ts, id) ascending.
+    let asc = s.trades_oldest_first(0.0, f64::MAX).unwrap();
+    assert!(asc.windows(2).all(|w| (w[0].ts, &w[0].id) <= (w[1].ts, &w[1].id)));
 }
 
 #[test]

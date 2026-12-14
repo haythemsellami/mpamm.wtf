@@ -8,10 +8,18 @@
 //!   pool.getAsset(t) / getRiskFlags(t)   → listing, decimals, swap-enabled bit
 //!   pool.storageVersion()                → which bit that is (v14 moved it)
 //!   pool.Swapped(…)                      → the trade (amounts = in | out << 128)
+//!   pool.Swap14(w0..w5)                  → the trade from v14 on: legs by id
+//!                                          (w0), amounts in w2, recipient w1
 //!
 //! Two pools, one venue: pool v2 (2026-11-13) replaced a proxy from the same
 //! deployer that emitted the same `Swapped` (2026-10-02 → 11-10). Both sit in
 //! one watch entry with the same decode: that history is the venue's.
+//!
+//! Pool v14 (block 128,886,293, 2026-12-08 02:09:50Z) emits `Swap14`, which
+//! names its legs by id. The token behind an id is a word in the pool's own
+//! storage, read in `prepare` at the block's parent (its start state), never
+//! taken from a table kept here; a `LegsRetiered` earlier in the same block
+//! moves an id before a later swap reads it (server/src/venues/btr-legs.ts).
 //!
 //! The decode table is static: a swap names both tokens, so it maps to the
 //! first registered pair of those two tokens (either way round) whatever the
@@ -34,9 +42,14 @@
 //! never the proxy, so every implementation either proxy has run is a
 //! destination. An `Upgraded` to any other implementation is announced: the
 //! ABIs here were checked against these only.
+//!
+//! Attribution: takers call a pool directly. BTR's Router (it also routes
+//! through other venues) and its coop-arb executors ("BTR Coop", searchers,
+//! the six retired ones included) are the shared attribution tables' (ROUTER
+//! and MEV), not entry points of this venue, as today.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::OnceLock,
 };
 
@@ -48,7 +61,8 @@ use mpamm_core::{
 use mpamm_registry::{parse_address, Registry};
 use mpamm_ring::{Addr, TopicFilter, WatchSet};
 use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, VenueMeta, VenueRole};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
+use serde_json::json;
 
 use crate::{
     chain::{call_many, At},
@@ -65,32 +79,61 @@ pub const POOL: Address = address!("bbbbbbbd7060b1ced79c381ead40d73fcb9ae0c6");
 /// 120,916,325). Decode-only: its trades are the venue's history.
 pub const RETIRED_POOL: Address = address!("bbbbbbb04f5b762a4cdd1d89e341e2537e3267e4");
 
-/// BTR's Router (docs "Contract Addresses"): runs an off-chain keeper-chosen
-/// path across the pools in one transaction. Its own periphery, so a direct
-/// tx.to to it is this venue's routed flow, not an unknown aggregator.
-pub const ROUTER: Address = address!("bbbbbbb17647a22d61e49d62a95445b1284b1296");
-
-/// CoopArb v1 (the pool record's `coopArb`): the executor that swapped
-/// through pool v2, named on the tape apart from BTR's other executors.
-pub const COOP_ARB: Address = address!("bbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf");
-
 /// Every implementation the two proxies have run, oldest first. APPEND-ONLY:
 /// each is a quote-update destination, and the ABIs were checked against it.
-pub const IMPLEMENTATIONS: [Address; 2] = [
+/// Pool v2 ran 0xf1dd from creation, 0x997d from block 125,364,882 and
+/// 0x65c69e from block 128,886,293 (v14).
+pub const IMPLEMENTATIONS: [Address; 4] = [
     address!("154be75fff18c9dfdd15d7f902b64a7b93b2a638"), // retired pool
-    address!("f1dd174b3540f298809d51e06ffc9f7f05b161f5"), // pool v2
+    address!("f1dd174b3540f298809d51e06ffc9f7f05b161f5"), // pool v2, from creation
+    address!("997d371684ccd06a28b3ba51baa0e8fec8f37063"), // pool v2, from block 125,364,882
+    address!("65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed"), // pool v2, v14 from block 128,886,293
 ];
 
-/// BTR's own executors (created by the pools' deployer, each both tx.to and
-/// the event's `sender`), found by tallying tx.to over every Swapped. The
-/// first four fronted the retired pool; the last swaps through pool v2.
-pub const EXECUTORS: [Address; 5] = [
-    address!("bbbbbbb0d5cfe5bc7939ae0fce2cf21b95e806a7"),
-    address!("bbbbbbb0f219f537a64d41a907192ba41b5225be"),
-    address!("bbbbbbb1e1dabc155c79f4688cdb462a462f4040"),
-    address!("bbbbbbb0f8c5d06406a6ff39abe1d514e25ade2e"), // 151 swaps, 2026-10-15 → 10-29
-    address!("bbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf"), // pool v2
-];
+/// Pool v14's storage layout for leg tokens (dex-evm LayoutV14Lib: legBase,
+/// LO_TOK, S_POOL_HOT, PH_LAYOUT_TAG), as server/src/venues/btr-legs.ts and
+/// BTR's own indexer read it. A leg is read only while the pool's hot word
+/// carries layout tag 14, so a v13 word is never taken for a token.
+pub mod legs {
+    use alloy_primitives::U256;
+
+    /// Leg ids run 0..LEG_MAX.
+    pub const LEG_MAX: u8 = 64;
+    /// The pool's hot word, which carries the layout tag at bit 112.
+    pub const S_POOL_HOT: u64 = 5;
+    const PH_LAYOUT_TAG: usize = 112;
+    pub const LAYOUT_TAG: u64 = 14;
+    const S_HOT_LEGS: u64 = 45;
+    const S_WARM_A: u64 = 128;
+    const S_WARM_B: u64 = 256;
+    /// The token word's offset inside a leg's 4-word record.
+    const LO_TOK: u64 = 3;
+
+    /// The storage slot holding leg `id`'s token (low 160 bits); `None`
+    /// outside the layout.
+    pub fn token_slot(id: u8) -> Option<u64> {
+        let id = u64::from(id);
+        let base = match id {
+            0..12 => S_HOT_LEGS + 4 * id,
+            12..44 => S_WARM_A + 4 * (id - 12),
+            44..64 => S_WARM_B + 4 * (id - 44),
+            _ => return None,
+        };
+        Some(base + LO_TOK)
+    }
+
+    /// The layout tag in the pool's hot word.
+    pub fn layout_tag(hot: U256) -> u64 {
+        ((hot >> PH_LAYOUT_TAG) & U256::from(0xffff_ffffu64)).to::<u64>()
+    }
+
+    /// The (in, out) leg ids a `Swap14` names: w0 = sender | inId << 160 |
+    /// outId << 168 | spread << 176.
+    pub fn swap_ids(w0: U256) -> (u8, u8) {
+        let byte = |shift: usize| ((w0 >> shift) & U256::from(0xffu8)).to::<u8>();
+        (byte(160), byte(168))
+    }
+}
 
 /// Whether a leg's risk-flag word lets it be swapped, in the layout of the
 /// pool's `storageVersion()` (server/src/venues/btr.ts `swapOpenLayout`):
@@ -153,9 +196,17 @@ pub mod abi {
         // amounts = amountIn | amountOut << 128 (raw token units).
         event Swapped(address indexed sender, address indexed recipient, address indexed tokenIn, address tokenOut, uint256 amounts, uint256 fees, uint256 prices, uint256 outBook, uint256 outState);
         event Upgraded(address indexed implementation);
+        // v14: legs by id, amounts/fees/prices/cov packed in w2..w5.
+        event Swap14(uint256 w0, uint256 w1, uint256 w2, uint256 w3, uint256 w4, uint256 w5);
+        // v14: a leg id moves only here; the args carry the PRE-move tokens.
+        event LegsRetiered(uint8 indexed idA, uint8 indexed idB, address tokenA, address tokenB);
+        event StorageMigrated(uint256 indexed version, bytes32 checksum);
     }
 }
-use abi::{getAssetCall, getRiskFlagsCall, getSwapQuoteCall, storageVersionCall, Swapped, Upgraded};
+use abi::{
+    getAssetCall, getRiskFlagsCall, getSwapQuoteCall, storageVersionCall, LegsRetiered, StorageMigrated, Swap14,
+    Swapped, Upgraded,
+};
 
 /// A registered pair two pool assets can trade as.
 #[derive(Debug, Clone, PartialEq)]
@@ -264,12 +315,29 @@ pub fn quotable_markets(
     Ok(found)
 }
 
+/// A leg read: the token, or why it can never be read (the swap is skipped).
+pub type LegRead = Result<Addr, String>;
+
+/// The words of one swap, whichever event carried them.
+struct SwapWords {
+    token_in: Addr,
+    token_out: Addr,
+    amount_in: U256,
+    amount_out: U256,
+    /// Today's `to` before attribution replaces it.
+    recipient: String,
+}
+
 #[derive(Default)]
 pub struct Btr {
     /// Markets whose two tokens are both swap-enabled pool assets: merged,
     /// never shrunk.
     quotable: RwLock<HashMap<String, BtrMarket>>,
     table: OnceLock<HashMap<(Addr, Addr), BtrMarket>>,
+    /// Leg tokens `prepare` read for `Swap14`s, by (pool, block read, id).
+    /// A word at a block never changes, so an exact key is always valid;
+    /// reads older than the block being prepared are dropped.
+    legs: Mutex<HashMap<(Addr, u64, u8), LegRead>>,
 }
 
 pub fn meta() -> VenueMeta {
@@ -312,22 +380,48 @@ impl Btr {
         self.table.get_or_init(|| btr_markets(registry))
     }
 
+    /// A leg's token as a `Swap14` in `block` saw it: moved by an earlier
+    /// `LegsRetiered` of the block, else read at the block's parent.
+    /// `None` when `prepare` hasn't read it.
+    fn leg(&self, moved: &HashMap<(Addr, u8), Addr>, pool: Addr, block: u64, id: u8) -> Option<LegRead> {
+        if let Some(t) = moved.get(&(pool, id)) {
+            return Some(Ok(*t));
+        }
+        self.legs.lock().get(&(pool, block.saturating_sub(1), id)).cloned()
+    }
+
     /// One `Swapped` as a trade, `Ok(None)` when it is not a priceable trade
     /// on a registered pair.
-    fn swap(
+    fn swapped(
         &self,
         cx: &DecodeCx<'_>,
         block: &FinalBlock,
         l: &mpamm_core::FinalLog,
         s: &Swapped,
     ) -> Result<Option<Fill>, VenueError> {
-        let mask = (U256::from(1u8) << 128) - U256::from(1u8);
-        let amount_in: U256 = s.amounts & mask;
-        let amount_out: U256 = s.amounts >> 128;
+        let words = SwapWords {
+            token_in: to_addr(s.tokenIn),
+            token_out: to_addr(s.tokenOut),
+            amount_in: s.amounts & low128(),
+            amount_out: s.amounts >> 128,
+            // viem hands decoded addresses checksummed; today's label keeps that case.
+            recipient: short_hex(&s.recipient.to_string()),
+        };
+        self.swap(cx, block, l, words)
+    }
+
+    /// The shared pricing of a swap whose words are read.
+    fn swap(
+        &self,
+        cx: &DecodeCx<'_>,
+        block: &FinalBlock,
+        l: &mpamm_core::FinalLog,
+        w: SwapWords,
+    ) -> Result<Option<Fill>, VenueError> {
+        let SwapWords { token_in, token_out, amount_in, amount_out, recipient } = w;
         if amount_in.is_zero() || amount_out.is_zero() {
             return Ok(None);
         }
-        let (token_in, token_out) = (to_addr(s.tokenIn), to_addr(s.tokenOut));
         let Some(m) = self.table(cx.registry).get(&pair_key(token_in, token_out)) else { return Ok(None) };
         let sells_base = token_in == m.base;
         let base_amount = from_units(if sells_base { amount_in } else { amount_out }, m.base_dec);
@@ -355,8 +449,7 @@ impl Btr {
             exec_px: quote_amount / base_amount,
             px_approx: false,
             tx_hash: b32_hex(&l.tx_hash),
-            // viem hands decoded addresses checksummed; today's label keeps that case.
-            to: short_hex(&s.recipient.to_string()),
+            to: recipient,
             router: None,
             pool: format!("btr {}", &addr_hex(&l.address)[..10]),
             block_number: block.number,
@@ -370,6 +463,29 @@ impl Btr {
 /// `x > 0`, false for NaN (today's `!(x > 0)` guards).
 fn positive(x: f64) -> bool {
     x > 0.0
+}
+
+fn low128() -> U256 {
+    (U256::from(1u8) << 128) - U256::from(1u8)
+}
+
+/// The low 160 bits of a word, as an address.
+fn word_addr(w: U256) -> Addr {
+    let b: [u8; 32] = w.to_be_bytes();
+    b[12..].try_into().expect("20 bytes")
+}
+
+/// One storage word at a block.
+async fn storage_at(rpc: &mpamm_chain::Rpc, pool: &Addr, slot: u64, block: u64) -> Result<U256, VenueError> {
+    let v = rpc
+        .call("eth_getStorageAt", json!([addr_hex(pool), mpamm_chain::quantity(slot), mpamm_chain::quantity(block)]))
+        .await
+        .map_err(|e| {
+            VenueError::Chain(format!("BTR {} slot {slot} at block {block}: {e}", short_hex(&addr_hex(pool))))
+        })?;
+    v.as_str().and_then(|s| U256::from_str_radix(s.trim_start_matches("0x"), 16).ok()).ok_or_else(|| {
+        VenueError::Chain(format!("BTR {} slot {slot} at block {block}: not a word", short_hex(&addr_hex(pool))))
+    })
 }
 
 /// Wall-clock milliseconds, today's `Date.now()`.
@@ -432,10 +548,17 @@ impl Venue for Btr {
     }
 
     fn watch(&self) -> Result<WatchSet, VenueError> {
-        // Static: both pools, the trade and the proxies' Upgraded (so an
+        // Static: both pools, the trades (`Swapped`, v14's `Swap14` and the
+        // `LegsRetiered` that moves its ids) and the proxies' Upgraded (so an
         // implementation change is seen in the block it happens).
         let mut w = WatchSet::default();
-        let topics = HashSet::from([logs::topic0::<Swapped>(), logs::topic0::<Upgraded>()]);
+        let topics = HashSet::from([
+            logs::topic0::<Swapped>(),
+            logs::topic0::<Swap14>(),
+            logs::topic0::<Upgraded>(),
+            logs::topic0::<LegsRetiered>(),
+            logs::topic0::<StorageMigrated>(),
+        ]);
         for p in [POOL, RETIRED_POOL] {
             w.logs.insert(to_addr(p), TopicFilter::Topics(topics.clone()));
         }
@@ -445,9 +568,105 @@ impl Venue for Btr {
         Ok(w)
     }
 
+    /// Reads the token of every leg the block's `Swap14`s name, at the
+    /// block's parent: the swap's start state. One that can never be read
+    /// (the pool not on layout 14 then, an id outside the layout, an empty
+    /// leg) is recorded as such and its swap skipped; a failed read holds.
+    async fn prepare(&self, cx: &ChainCx<'_>, block: &FinalBlock) -> Result<(), VenueError> {
+        let mut wanted: BTreeSet<(Addr, u8)> = BTreeSet::new();
+        for l in block.logs.iter().filter(|l| is_pool(&l.address)) {
+            if let Some(s) = logs::decode::<Swap14>(l) {
+                let (i, o) = legs::swap_ids(s.w0);
+                wanted.extend([(l.address, i), (l.address, o)]);
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let read = block.number.saturating_sub(1);
+        let missing: Vec<(Addr, u8)> = {
+            let mut cache = self.legs.lock();
+            cache.retain(|(_, b, _), _| *b >= read);
+            wanted.into_iter().filter(|(p, id)| !cache.contains_key(&(*p, read, *id))).collect()
+        };
+        let mut found: Vec<((Addr, u64, u8), LegRead)> = Vec::new();
+        let mut tags: HashMap<Addr, u64> = HashMap::new();
+        for (pool, id) in missing {
+            let tag = match tags.get(&pool) {
+                Some(t) => *t,
+                None => {
+                    let t = legs::layout_tag(storage_at(cx.rpc, &pool, legs::S_POOL_HOT, read).await?);
+                    tags.insert(pool, t);
+                    t
+                }
+            };
+            let got = if tag != legs::LAYOUT_TAG {
+                Err(format!("layout tag {tag} at block {read}, not {}: leg {id} unreadable", legs::LAYOUT_TAG))
+            } else if let Some(slot) = legs::token_slot(id) {
+                let token = word_addr(storage_at(cx.rpc, &pool, slot, read).await?);
+                if token == [0u8; 20] {
+                    Err(format!("leg {id} is empty at block {read}"))
+                } else {
+                    Ok(token)
+                }
+            } else {
+                Err(format!("leg id {id} is outside the v14 layout"))
+            };
+            found.push(((pool, read, id), got));
+        }
+        self.legs.lock().extend(found);
+        Ok(())
+    }
+
     fn decode(&self, cx: &DecodeCx<'_>, block: &FinalBlock) -> Result<Vec<Fill>, VenueError> {
         let mut out = Vec::new();
+        // Legs a LegsRetiered of this block moved, by (pool, id): a later
+        // Swap14 of the block sees them moved.
+        let mut moved: HashMap<(Addr, u8), Addr> = HashMap::new();
         for l in block.logs.iter().filter(|l| is_pool(&l.address)) {
+            if let Some(r) = logs::decode::<LegsRetiered>(l) {
+                // The args carry the pre-move tokens: idA now holds tokenB.
+                moved.insert((l.address, r.idA), to_addr(r.tokenB));
+                moved.insert((l.address, r.idB), to_addr(r.tokenA));
+                continue;
+            }
+            // Reads are pinned to the parent block, so the migration needs no
+            // state: a swap in the migration block itself reads a v13 start
+            // state, is refused by its layout tag and skipped, never guessed.
+            if logs::decode::<StorageMigrated>(l).is_some() {
+                continue;
+            }
+            if let Some(s) = logs::decode::<Swap14>(l) {
+                let (in_id, out_id) = legs::swap_ids(s.w0);
+                let read = |id| {
+                    self.leg(&moved, l.address, block.number, id).ok_or_else(|| {
+                        VenueError::Decode(format!("BTR Swap14 leg {id} at block {} was not read", block.number))
+                    })
+                };
+                let (token_in, token_out) = match (read(in_id)?, read(out_id)?) {
+                    (Ok(a), Ok(b)) => (a, b),
+                    (Err(why), _) | (_, Err(why)) => {
+                        tracing::warn!(
+                            target: "venues",
+                            "BTR {}: Swap14 {} skipped — {why}",
+                            short_hex(&addr_hex(&l.address)),
+                            b32_hex(&l.tx_hash)
+                        );
+                        continue;
+                    }
+                };
+                let words = SwapWords {
+                    token_in,
+                    token_out,
+                    amount_in: s.w2 & low128(),
+                    amount_out: s.w2 >> 128,
+                    recipient: short_hex(&addr_hex(&word_addr(s.w1))),
+                };
+                if let Some(f) = self.swap(cx, block, l, words)? {
+                    out.push(f);
+                }
+                continue;
+            }
             if let Some(u) = logs::decode::<Upgraded>(l) {
                 if !IMPLEMENTATIONS.contains(&u.implementation) {
                     // An ABI change would read exactly like a quiet venue:
@@ -462,7 +681,7 @@ impl Venue for Btr {
                 continue;
             }
             let Some(s) = logs::decode::<Swapped>(l) else { continue };
-            if let Some(f) = self.swap(cx, block, l, &s)? {
+            if let Some(f) = self.swapped(cx, block, l, &s)? {
                 out.push(f);
             }
         }
@@ -602,21 +821,11 @@ impl Venue for Btr {
         m
     }
 
-    /// Takers call a pool directly, or enter through one of BTR's own
-    /// executors; an aggregator's router is attributed by the core.
+    /// Takers call a pool directly. BTR's Router and its coop-arb executors
+    /// are attributed by the core's shared tables (ROUTER "BTR", MEV "BTR
+    /// Coop"), not claimed here.
     fn entry_points(&self) -> Vec<EntryPoint> {
-        // Takers call a pool directly, or enter through BTR's router or one
-        // of its own executors (the CoopArb executor named on its own, so its
-        // flow stays separable).
-        [POOL, RETIRED_POOL]
-            .into_iter()
-            .map(|a| EntryPoint { address: to_addr(a), router: None })
-            .chain(std::iter::once(EntryPoint { address: to_addr(ROUTER), router: Some("BTR".into()) }))
-            .chain(EXECUTORS.into_iter().map(|a| EntryPoint {
-                address: to_addr(a),
-                router: Some(if a == COOP_ARB { "BTR Coop Arb" } else { "BTR" }.into()),
-            }))
-            .collect()
+        [POOL, RETIRED_POOL].into_iter().map(|a| EntryPoint { address: to_addr(a), router: None }).collect()
     }
 
     fn gas_sources(&self) -> Result<Option<GasSources>, VenueError> {
@@ -632,14 +841,17 @@ impl Venue for Btr {
             // on 10-13) at its own day's prices; replays now price each closed
             // day as of its own blocks.
             HistoryRevision { id: "fill-time-usd", from: Some("2026-10-13"), source: RevisionSource::Replay },
+            // Pool v14 (block 128,886,293, 2026-12-08 02:09:50Z) emits Swap14,
+            // not Swapped: every fill since then was dropped. Closed days from
+            // 12-08 are re-derived (today's prefix is re-read as well).
+            HistoryRevision { id: "swap14-fills", from: Some("2026-12-08"), source: RevisionSource::Replay },
             // The stable/stable crosses, a market BTR was already trading (its
             // stable/stable swaps were dropped at decode before they were
             // registered). A 'markets' revision adds only those fills; a replay
             // would re-price the crypto-quoted days and drop every closed-day
             // markout curve. Production's chain recount to 2026-12-10: 505
-            // fills, about $330.7k, the first 2026-11-16 (397 `Swapped`, which
-            // this adds; 108 `Swap14` since 12-08, which this build doesn't
-            // decode yet, like every other v14 fill).
+            // fills, about $330.7k, the first 2026-11-16 (397 `Swapped` and
+            // 108 `Swap14`).
             HistoryRevision {
                 id: "stable-crosses",
                 from: Some("2026-10-01"),

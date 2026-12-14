@@ -20,7 +20,7 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use mpamm_core::{DecodeCx, FinalBlock, Venue, VenueError, VenueState};
+use mpamm_core::{ChainCx, DecodeCx, FinalBlock, Venue, VenueError, VenueState};
 use mpamm_pricing::Prices;
 use mpamm_registry::Registry;
 use mpamm_ring::{Block, MissingReason, WatchSet};
@@ -178,6 +178,10 @@ impl Pipeline {
         let mut hold = Hold::new(self, format!("decode block {number}"));
         let mut regrown = 0;
         let (fills, state, gas) = loop {
+            if let Err(e) = self.prepare(&block).await {
+                hold.failed(e).await;
+                continue;
+            }
             match self.decode(&block) {
                 // A venue can learn a new source while decoding (a pool its
                 // factory announced in this very block). The watch set grows
@@ -255,6 +259,22 @@ impl Pipeline {
         self.watch.store(Arc::new(w));
         self.refetch_through.fetch_max(number + 64, Ordering::Relaxed);
         true
+    }
+
+    /// Every venue's chain reads for the block (`Venue::prepare`), each from
+    /// the first client that answers: local, hot, archive.
+    async fn prepare(&self, block: &FinalBlock) -> Result<(), String> {
+        'venues: for v in &self.venues {
+            let mut errors = Vec::new();
+            for rpc in self.fetcher.clients() {
+                match v.prepare(&ChainCx { rpc, registry: self.registry }, block).await {
+                    Ok(()) => continue 'venues,
+                    Err(e) => errors.push(format!("{}: {e}", rpc.label())),
+                }
+            }
+            return Err(format!("{}: {}", v.id(), errors.join("; ")));
+        }
+        Ok(())
     }
 
     /// An error says whether a venue was only not ready (discovery pending).

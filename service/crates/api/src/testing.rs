@@ -9,9 +9,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mpamm_registry::Registry;
 use mpamm_types::{
-    DailyVolume, DataSourceMode, Fill, GasResponse, LeaderboardResponse, MarketState, MarkoutCurvesResponse,
-    QuoteSnapshot, QuoteStatsResponse, QuoteStatsRow, StreamMessage, TailStatus, ThemeColor, VenueKind, VenueMeta,
-    VenueRole, CURVE_OFFSETS_S, CURVE_QUIET_MOVE_BPS,
+    DailyVolume, DataSourceMode, Fill, FillCursor, GasResponse, LeaderboardResponse, MarketState,
+    MarkoutCurvesResponse, QuoteSnapshot, QuoteStatsResponse, QuoteStatsRow, StreamMessage, TailStatus, ThemeColor,
+    VenueKind, VenueMeta, VenueRole, CURVE_OFFSETS_S, CURVE_QUIET_MOVE_BPS,
 };
 use parking_lot::Mutex;
 use tokio::sync::{broadcast, watch};
@@ -53,8 +53,9 @@ pub struct Calls {
     pub venues: AtomicUsize,
     pub leaderboard: AtomicUsize,
     pub quotes: AtomicUsize,
-    /// The last `fills(since_ms, limit)` query.
+    /// The last `fills(since_ms, limit)` query, and its `before` cursor.
     pub last_fills: Mutex<Option<(Option<f64>, usize)>>,
+    pub last_before: Mutex<Option<FillCursor>>,
 }
 
 pub struct FakeSource {
@@ -278,14 +279,26 @@ impl ApiSource for FakeSource {
         self.data.lock().fills.clone()
     }
 
-    async fn fills(&self, since_ms: Option<f64>, limit: usize) -> Result<Vec<Fill>, SourceError> {
+    async fn fills(
+        &self,
+        since_ms: Option<f64>,
+        limit: usize,
+        before: Option<FillCursor>,
+    ) -> Result<Vec<Fill>, SourceError> {
         *self.calls.last_fills.lock() = Some((since_ms, limit));
+        *self.calls.last_before.lock() = before.clone();
         let d = self.data.lock();
         if d.fail {
             return Err(fail());
         }
-        let mut fills: Vec<Fill> = d.fills.iter().filter(|f| since_ms.is_none_or(|s| f.ts >= s)).cloned().collect();
-        fills.sort_by(|a, b| b.ts.total_cmp(&a.ts));
+        let mut fills: Vec<Fill> = d
+            .fills
+            .iter()
+            .filter(|f| since_ms.is_none_or(|s| f.ts >= s))
+            .filter(|f| before.as_ref().is_none_or(|c| c.cmp_desc(&FillCursor::of(f)).is_lt()))
+            .cloned()
+            .collect();
+        fills.sort_by(|a, b| FillCursor::of(a).cmp_desc(&FillCursor::of(b)));
         fills.truncate(limit);
         Ok(fills)
     }

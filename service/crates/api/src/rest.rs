@@ -11,7 +11,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use axum::routing::get;
 use mpamm_registry::Registry;
-use mpamm_types::{MarketsResponse, QuoteSnapshot, LEADERBOARD_WINDOW_DAYS};
+use mpamm_types::{FillCursor, MarketsResponse, QuoteSnapshot, LEADERBOARD_WINDOW_DAYS};
 use serde::Serialize;
 use serde_json::json;
 use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
@@ -241,7 +241,8 @@ async fn depth_stream(State(app): State<App>, RawQuery(raw): RawQuery) -> Respon
 }
 
 /// `?days=N` → the last N days; `?limit=` caps the count (default 1,000,
-/// at most 50,000).
+/// at most 50,000); `?before=<ts>:<block>:<id>` pages past that position
+/// (newest-first keyset, `FillCursor`).
 async fn fills(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
     if !app.source.ready() {
         return warming();
@@ -249,7 +250,15 @@ async fn fills(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
     let q = Query::parse(raw.as_deref());
     let since_ms = q.positive("days").map(|days| app.now() - days * 86_400_000.0);
     let limit = q.positive("limit").unwrap_or(1000.0).floor().min(MAX_FILLS) as usize;
-    match app.source.fills(since_ms, limit).await {
+    // As today: a repeated `before` (an array) is a bad cursor too.
+    let before = match q.first("before") {
+        None => None,
+        Some(_) => match q.single("before").and_then(FillCursor::parse) {
+            Some(c) => Some(c),
+            None => return error(StatusCode::BAD_REQUEST, "bad before cursor"),
+        },
+    };
+    match app.source.fills(since_ms, limit, before).await {
         Ok(fills) => ok(&fills),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "fills unavailable"),
     }

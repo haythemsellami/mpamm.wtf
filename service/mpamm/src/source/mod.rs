@@ -43,8 +43,9 @@ use mpamm_registry::Registry;
 use mpamm_ring::live::now_ms;
 use mpamm_store::Store;
 use mpamm_types::{
-    utc_day, DailyVolume, DataSourceMode, Fill, GasResponse, LeaderboardResponse, MarketState, MarkoutCurvesResponse,
-    QuoteSnapshot, QuoteStatsResponse, RpcStatus, StreamMessage, StreamState, TailStatus, VenueMeta,
+    utc_day, DailyVolume, DataSourceMode, Fill, FillCursor, GasResponse, LeaderboardResponse, MarketState,
+    MarkoutCurvesResponse, QuoteSnapshot, QuoteStatsResponse, RpcStatus, StreamMessage, StreamState, TailStatus,
+    VenueMeta,
 };
 use parking_lot::Mutex;
 use tokio::sync::{broadcast, watch};
@@ -239,7 +240,7 @@ impl ServiceSource {
         let me = self.clone();
         tokio::spawn(async move {
             // The tape starts with the newest stored trades, as today's does.
-            match me.read(|s| s.trades_between(0.0, f64::MAX, TAPE)).await {
+            match me.read(|s| s.trades_between(0.0, f64::MAX, TAPE, None)).await {
                 Ok(newest_first) => me.live.lock().tape = newest_first.into_iter().rev().collect(),
                 Err(e) => tracing::warn!("read the tape: {e}"),
             }
@@ -331,7 +332,7 @@ impl ServiceSource {
         let me = self.clone();
         tokio::spawn(async move {
             if trades {
-                match me.read(|s| s.trades_between(0.0, f64::MAX, TAPE)).await {
+                match me.read(|s| s.trades_between(0.0, f64::MAX, TAPE, None)).await {
                     Ok(newest_first) => me.live.lock().tape = newest_first.into_iter().rev().collect(),
                     Err(e) => tracing::warn!("read the tape: {e}"),
                 }
@@ -445,8 +446,13 @@ impl ApiSource for ServiceSource {
         self.live.lock().tape.iter().rev().cloned().collect()
     }
 
-    async fn fills(&self, since_ms: Option<f64>, limit: usize) -> Result<Vec<Fill>, SourceError> {
-        self.read(move |s| s.trades_between(since_ms.unwrap_or(0.0), f64::MAX, limit)).await
+    async fn fills(
+        &self,
+        since_ms: Option<f64>,
+        limit: usize,
+        before: Option<FillCursor>,
+    ) -> Result<Vec<Fill>, SourceError> {
+        self.read(move |s| s.trades_between(since_ms.unwrap_or(0.0), f64::MAX, limit, before.as_ref())).await
     }
 
     fn volume(&self) -> Vec<DailyVolume> {
@@ -472,8 +478,7 @@ impl ApiSource for ServiceSource {
             .read(move |s| {
                 // Today's order (time, then id: it breaks volume ties), and
                 // without approximate prices.
-                let mut fills = s.trades_between(since, f64::MAX, usize::MAX >> 1)?;
-                fills.reverse();
+                let fills = s.trades_oldest_first(since, f64::MAX)?;
                 let rows: Vec<mpamm_analytics::LbRow> =
                     fills.iter().filter(|f| !f.px_approx).map(mpamm_analytics::LbRow::from).collect();
                 let by_id: HashMap<&str, &Fill> = fills.iter().map(|f| (f.id.as_str(), f)).collect();

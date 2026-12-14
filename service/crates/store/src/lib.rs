@@ -16,7 +16,10 @@ pub mod writer;
 
 use std::{collections::BTreeMap, path::Path};
 
-use mpamm_types::{utc_day, DailyVolume, Fill, FillCategory, GasDay, Side, TimeSource, VenueDaily, VenueGasDaily};
+use mpamm_types::{
+    fill_log_index, utc_day, DailyVolume, Fill, FillCategory, FillCursor, GasDay, Side, TimeSource, VenueDaily,
+    VenueGasDaily,
+};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
 
 /// Bumped only for a structural change no additive migration can express.
@@ -139,6 +142,17 @@ pub struct Store {
     conn: Connection,
 }
 
+/// The columns `row_to_fill` reads, in its order.
+const FILL_COLUMNS: &str = "id, venue_id, market, side, category, usd, base_amount, exec_px, px_approx, tx_hash, \
+                            to_label, router, pool, block_number, ts, time_source, markouts_bps";
+/// `fill_log_index` in SQL: the id's trailing digits, 0 when none.
+const TRADE_LOG_INDEX: &str = "CAST(substr(id, length(rtrim(id, '0123456789')) + 1) AS INTEGER)";
+/// `FillCursor::cmp_desc` in SQL (today's `FILL_ORDER_DESC`): `ts` is the
+/// block second for every block read over RPC, and Monad lands several
+/// blocks a second, so `ts` alone left them in arbitrary order.
+const TRADE_ORDER_DESC: &str =
+    "ts DESC, block_number DESC, CAST(substr(id, length(rtrim(id, '0123456789')) + 1) AS INTEGER) DESC, id DESC";
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
@@ -173,6 +187,9 @@ CREATE TABLE IF NOT EXISTS trades (
   curve_bps    TEXT
 );
 CREATE INDEX IF NOT EXISTS trades_ts ON trades (ts);
+-- Chain order (`TRADE_ORDER_DESC`): the tape and /api/fills pages.
+CREATE INDEX IF NOT EXISTS trades_order
+  ON trades (ts, block_number, CAST(substr(id, length(rtrim(id, '0123456789')) + 1) AS INTEGER), id);
 CREATE INDEX IF NOT EXISTS trades_venue_ts ON trades (venue_id, ts);
 CREATE INDEX IF NOT EXISTS trades_venue_block ON trades (venue_id, block_number);
 CREATE INDEX IF NOT EXISTS trades_day_venue ON trades (utc_day, venue_id);
@@ -495,14 +512,49 @@ impl Store {
         Ok((days.into_values().collect(), methods))
     }
 
-    /// Trades with `ts` in [from_ms, to_ms), newest first, at most `limit`.
-    pub fn trades_between(&self, from_ms: f64, to_ms: f64, limit: usize) -> Result<Vec<Fill>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, venue_id, market, side, category, usd, base_amount, exec_px, px_approx, tx_hash, to_label,
-                    router, pool, block_number, ts, time_source, markouts_bps
-             FROM trades WHERE ts >= ?1 AND ts < ?2 ORDER BY ts DESC, id DESC LIMIT ?3",
-        )?;
-        let rows = stmt.query_map(params![from_ms, to_ms, limit as i64], row_to_fill)?;
+    /// Trades with `ts` in [from_ms, to_ms), newest first in chain order (ts,
+    /// block, log index, id: `FillCursor::cmp_desc`), at most `limit`.
+    /// `before` is a keyset cursor: only trades strictly older than that
+    /// position (its row need not exist).
+    pub fn trades_between(
+        &self,
+        from_ms: f64,
+        to_ms: f64,
+        limit: usize,
+        before: Option<&FillCursor>,
+    ) -> Result<Vec<Fill>> {
+        let rows = match before {
+            None => {
+                let mut stmt = self.conn.prepare_cached(&format!(
+                    "SELECT {FILL_COLUMNS} FROM trades WHERE ts >= ?1 AND ts < ?2 ORDER BY {TRADE_ORDER_DESC} LIMIT ?3"
+                ))?;
+                let rows = stmt.query_map(params![from_ms, to_ms, limit as i64], row_to_fill)?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+            Some(c) => {
+                let mut stmt = self.conn.prepare_cached(&format!(
+                    "SELECT {FILL_COLUMNS} FROM trades
+                     WHERE ts >= ?1 AND ts < ?2 AND ts <= ?3
+                       AND (ts, block_number, {TRADE_LOG_INDEX}, id) < (?3, ?4, ?5, ?6)
+                     ORDER BY {TRADE_ORDER_DESC} LIMIT ?7"
+                ))?;
+                let rows = stmt.query_map(
+                    params![from_ms, to_ms, c.ts, c.block_number as i64, fill_log_index(&c.id), c.id, limit as i64],
+                    row_to_fill,
+                )?;
+                rows.collect::<std::result::Result<Vec<_>, _>>()?
+            }
+        };
+        Ok(rows)
+    }
+
+    /// Trades with `ts` in [from_ms, to_ms), oldest first by (ts, id): the
+    /// order today's analytics pages them in, which decides their ties.
+    pub fn trades_oldest_first(&self, from_ms: f64, to_ms: f64) -> Result<Vec<Fill>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT {FILL_COLUMNS} FROM trades WHERE ts >= ?1 AND ts < ?2 ORDER BY ts, id"))?;
+        let rows = stmt.query_map(params![from_ms, to_ms], row_to_fill)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 

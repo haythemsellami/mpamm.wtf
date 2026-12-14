@@ -232,7 +232,7 @@ function assertExercised(lb: Awaited<ReturnType<typeof computeLeaderboard>>, cur
   need(ties.length > 0 && ties.length < TIE_TO.length, 'a volume tie straddling the top-12 cut');
   need(lb.topSwaps['0'].winners.length === 50 && lb.topSwaps['0'].winners.every((f) => f.usd === WHALE_USD), 'a PnL tie at the top-50 cut');
   need(lb.topSwaps['2'].winners.filter((f) => f.usd === WHALE_USD).length >= 20 && lb.topSwaps['2'].winners.some((f) => f.usd !== WHALE_USD), 'ties above sorted swaps');
-  need(lb.outliers.length === 18 && lb.outliers.filter((f) => f.usd === WHALE_USD).length === 2 * WHALES_LAST_DAY, 'outlier ties above sorted outliers');
+  need(lb.outliers.length === 90 && lb.outliers.filter((f) => f.usd === WHALE_USD).length === 2 * WHALES_LAST_DAY, 'outlier ties above sorted outliers');
   const rows = Object.values(lb.groups).flatMap((byHz) => Object.values(byHz).flat());
   const stride = (n: number) => Math.max(1, Math.ceil(n / 80));
   need(rows.some((r) => r.swaps > 80 && r.swaps % stride(r.swaps) === 0) && rows.some((r) => r.swaps > 80 && r.swaps % stride(r.swaps) !== 0)

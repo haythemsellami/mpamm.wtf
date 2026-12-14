@@ -239,6 +239,15 @@ pub trait Venue: Send + Sync {
     /// holds the cursor until discovery has resolved it.
     fn watch(&self) -> Result<WatchSet, VenueError>;
 
+    /// Reads the chain state decoding `block` needs that the block doesn't
+    /// carry (BTR v14 names a swap's legs by id; the tokens are words in the
+    /// pool's storage), pinned to a block at or before it, so `decode` stays
+    /// a pure function of the block. Called before each `decode` attempt; an
+    /// error is a read failure and holds the block like a decode error.
+    async fn prepare(&self, _cx: &ChainCx<'_>, _block: &FinalBlock) -> Result<(), VenueError> {
+        Ok(())
+    }
+
     /// The trades in one final block. Called once per block, strictly in
     /// block order, so a venue may keep state between blocks.
     fn decode(&self, cx: &DecodeCx<'_>, block: &FinalBlock) -> Result<Vec<Fill>, VenueError>;

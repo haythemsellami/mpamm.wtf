@@ -333,6 +333,34 @@ async fn fills_window_and_cap() {
     assert_eq!((status.as_u16(), body), (500, json!({ "error": "fills unavailable" })));
 }
 
+/// `?before=<ts>:<block>:<id>` (main's #190): pages past a position; a
+/// malformed or repeated cursor is a 400, as today.
+#[tokio::test]
+async fn fills_page_with_a_keyset_cursor() {
+    let s = server(FakeSource::new(sample_state()));
+    let t = NOW as f64 - 1000.0;
+    let at = |id: &str, block: u64| {
+        let mut f = fill(id, t);
+        f.block_number = block;
+        f
+    };
+    // One second, three blocks; ids run against chain order.
+    s.source.with(|d| d.fills = vec![at("v-0xc-0", 7), at("v-0xa-2", 9), at("v-0xb-1", 8), at("v-0xd-5", 8)]);
+    let ids = |b: &serde_json::Value| b.as_array().unwrap().iter().map(|f| f["id"].clone()).collect::<Vec<_>>();
+    let (_, body) = get_json(&s.router, "/api/fills").await;
+    assert_eq!(ids(&body), [json!("v-0xa-2"), json!("v-0xd-5"), json!("v-0xb-1"), json!("v-0xc-0")]);
+    let cursor = format!("{t}:8:v-0xd-5");
+    let (status, body) =
+        get_json(&s.router, &format!("/api/fills?before={}&limit=1", cursor.replace(':', "%3A"))).await;
+    assert_eq!((status.as_u16(), ids(&body)), (200, vec![json!("v-0xb-1")]));
+    let seen = s.source.calls.last_before.lock().clone().unwrap();
+    assert_eq!((seen.ts, seen.block_number, seen.id.as_str()), (t, 8, "v-0xd-5"));
+    for bad in ["before=v-0xa-2", "before=1:x:id", "before=", "before=1:2:a&before=1:2:b"] {
+        let (status, body) = get_json(&s.router, &format!("/api/fills?{bad}")).await;
+        assert_eq!((status.as_u16(), body), (400, json!({ "error": "bad before cursor" })), "{bad}");
+    }
+}
+
 // ── leaderboard, publication, analytics, curves ───────────────────────────
 
 #[tokio::test]

@@ -221,7 +221,8 @@ pub async fn recount(
                 .map_err(|e| format!("block {num}: {e}"))?;
             let cx = DecodeCx { registry, pricer: &FlatPrices, state: &state };
             for v in venues {
-                if v.decode(&cx, &block).is_err() {
+                let prepared = v.prepare(&ChainCx { rpc, registry }, &block).await;
+                if prepared.is_err() || v.decode(&cx, &block).is_err() {
                     out.entry(v.id().to_string()).or_default().decode_errors += 1;
                 }
             }

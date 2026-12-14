@@ -420,6 +420,19 @@ impl Executor {
         Ok(by_block)
     }
 
+    /// The venue's own chain reads for the block (`Venue::prepare`), from
+    /// the first archive node that answers.
+    async fn prepare(&self, venue: &Arc<dyn Venue>, block: &FinalBlock) -> Result<(), String> {
+        let mut errors = Vec::new();
+        for rpc in self.pool.rpcs() {
+            match venue.prepare(&ChainCx { rpc, registry: self.registry }, block).await {
+                Ok(()) => return Ok(()),
+                Err(e) => errors.push(format!("{}: {e}", rpc.label())),
+            }
+        }
+        Err(format!("block {}: {}", block.number, errors.join("; ")))
+    }
+
     /// One block, priced as of its time; a venue not ready yet is
     /// rediscovered and asked again.
     async fn decode_block(
@@ -435,6 +448,7 @@ impl Executor {
         let today = utc_day(block.time_ms()) == utc_day((self.now_ms)() as f64);
         let mut tries = 0;
         loop {
+            self.prepare(venue, block).await?;
             let st: &VenueState = state;
             let run = |pricer: &dyn Pricer| {
                 st.take_pending();

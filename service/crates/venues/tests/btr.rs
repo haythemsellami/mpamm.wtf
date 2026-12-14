@@ -118,33 +118,43 @@ fn close(a: f64, b: f64, digits: i32) -> bool {
 }
 
 #[test]
-fn one_static_source_carries_both_pools_fills_and_upgrades() {
+fn one_static_source_carries_both_pools_fills_upgrades_and_v14_legs() {
     let w = Btr::default().watch().unwrap();
     let fx = fx();
-    let want =
-        TopicFilter::Topics(HashSet::from([b32(&fx["logs"][0]["topics"][0]), b32(&fx["upgraded"]["topics"][0])]));
+    let want = TopicFilter::Topics(HashSet::from([
+        b32(&fx["logs"][0]["topics"][0]),
+        b32(&fx["upgraded"]["topics"][0]),
+        btr::abi::Swap14::SIGNATURE_HASH.0,
+        btr::abi::LegsRetiered::SIGNATURE_HASH.0,
+        btr::abi::StorageMigrated::SIGNATURE_HASH.0,
+    ]));
     assert_eq!(w.logs.len(), 2);
     assert_eq!(w.logs[&to_addr(btr::POOL)], want);
     assert_eq!(w.logs[&to_addr(btr::RETIRED_POOL)], want);
 }
 
+/// Only the pools are BTR's entry: its Router and every coop-arb executor,
+/// the retired ones included (#191), are the shared tables' (ROUTER "BTR",
+/// MEV "BTR Coop"), as today.
 #[test]
-fn pools_are_direct_entry_and_the_router_and_executors_btr_periphery() {
+fn pools_are_the_only_entry_and_the_router_and_coop_executors_are_the_shared_tables() {
     let entries = Btr::default().entry_points();
-    let direct: Vec<_> = entries.iter().filter(|e| e.router.is_none()).map(|e| e.address).collect();
-    assert_eq!(direct, [to_addr(btr::POOL), to_addr(btr::RETIRED_POOL)]);
-    let periphery: Vec<_> = entries.iter().filter(|e| e.router.is_some()).collect();
-    // The router, the four that fronted the retired pool, and the one on pool v2.
-    assert_eq!(periphery.len(), 6);
-    let label = |a: &str| {
-        periphery.iter().find(|e| mpamm_venues::util::addr_hex(&e.address) == a).and_then(|e| e.router.clone())
-    };
-    assert_eq!(label("0xbbbbbbb17647a22d61e49d62a95445b1284b1296").as_deref(), Some("BTR"), "the router");
-    assert_eq!(label("0xbbbbbbb0f8c5d06406a6ff39abe1d514e25ade2e").as_deref(), Some("BTR"));
-    // The pool v2 executor is CoopArb, named apart from BTR's other executors.
-    assert_eq!(label("0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf").as_deref(), Some("BTR Coop Arb"));
-    let addrs: Vec<_> = periphery.iter().map(|e| mpamm_venues::util::addr_hex(&e.address)).collect();
-    assert!(addrs.iter().all(|a| a.starts_with("0xbbbbbbb") && a.len() == 42));
+    assert!(entries.iter().all(|e| e.router.is_none()));
+    assert_eq!(entries.iter().map(|e| e.address).collect::<Vec<_>>(), [to_addr(btr::POOL), to_addr(btr::RETIRED_POOL)]);
+    let t = mpamm_registry::attribution::attribution();
+    let router = parse_address("0xbbbbbbb17647a22d61e49d62a95445b1284b1296").unwrap();
+    assert_eq!(t.routers[&router], "BTR");
+    for coop in [
+        "0xbbbbbbb0d5cfe5bc7939ae0fce2cf21b95e806a7",
+        "0xbbbbbbb0f219f537a64d41a907192ba41b5225be",
+        "0xbbbbbbb1e1dabc155c79f4688cdb462a462f4040",
+        "0xbbbbbbb0f8c5d06406a6ff39abe1d514e25ade2e",
+        "0xbbbbbbb2a9c5b6da52f2cc79f6a306ebcb37e5cf",
+        "0xbbbbbbb1b6e6e1b035e0f9815c67e2968df8e827",
+        "0xbbbbbbbb4a77ced2902712a5d153da7bcd5942c6",
+    ] {
+        assert_eq!(t.mev[&parse_address(coop).unwrap()], "BTR Coop", "{coop}");
+    }
 }
 
 #[test]
@@ -154,6 +164,10 @@ fn every_known_implementation_is_a_gas_destination() {
     let v2: [u8; 20] = b32(&fx()["upgraded"]["topics"][1])[12..].try_into().unwrap();
     assert!(g.destinations.contains(&v2));
     assert!(g.destinations.contains(&parse_address("0x154be75fff18c9dfdd15d7f902b64a7b93b2a638").unwrap()));
+    // Pool v2's later implementations, v14's included (block 128,886,293).
+    for i in ["0x997d371684ccd06a28b3ba51baa0e8fec8f37063", "0x65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed"] {
+        assert!(g.destinations.contains(&parse_address(i).unwrap()), "{i}");
+    }
     assert!(g.relays.is_empty() && g.logs.is_empty());
     // Their calldata is copied for gas.
     let w = Btr::default().watch().unwrap();
@@ -380,13 +394,15 @@ fn meta_and_history_match_today() {
     assert_eq!((m.color.light.as_str(), m.color.dark.as_str()), ("#1E3A8A", "#E0E7FF"));
     assert_eq!(b.history_from_utc(), Some("2026-10-01"));
     let rev = b.history_revisions();
-    assert_eq!(rev.len(), 2);
+    assert_eq!(rev.len(), 3);
     assert_eq!((rev[0].id, rev[0].from), ("fill-time-usd", Some("2026-10-13")));
     assert_eq!(rev[0].source, RevisionSource::Replay);
+    // Every v14 fill was dropped before Swap14 decoded: replayed from 12-08.
+    assert_eq!((rev[1].id, rev[1].from, rev[1].source), ("swap14-fills", Some("2026-12-08"), RevisionSource::Replay));
     // A 'markets' revision adds only the cross fills: a replay would re-price
     // the crypto-quoted days and drop their closed-day markout curves.
     assert_eq!(
-        (rev[1].id, rev[1].from, rev[1].source),
+        (rev[2].id, rev[2].from, rev[2].source),
         ("stable-crosses", Some("2026-10-01"), RevisionSource::Markets(&["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]))
     );
     assert_eq!(Address::from(to_addr(btr::POOL)), btr::POOL);

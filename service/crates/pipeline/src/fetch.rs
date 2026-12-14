@@ -20,13 +20,18 @@ pub struct Fetcher {
 }
 
 impl Fetcher {
+    /// The clients in the order a read tries them: local (unless fallback
+    /// mode skips it), hot, archive.
+    pub fn clients(&self) -> impl Iterator<Item = &Rpc> {
+        let skip = self.skip_local.load(std::sync::atomic::Ordering::Relaxed)
+            && (self.hot.is_some() || self.archive.is_some());
+        (!skip).then_some(&self.local).into_iter().chain(self.hot.iter()).chain(self.archive.iter())
+    }
+
     /// The block from the first client that has it whole: local, hot, archive.
     pub async fn block(&self, number: u64, watch: &WatchSet) -> Result<FinalBlock, RpcError> {
         let mut errors = Vec::new();
-        let skip = self.skip_local.load(std::sync::atomic::Ordering::Relaxed)
-            && (self.hot.is_some() || self.archive.is_some());
-        let local = (!skip).then_some(&self.local);
-        for rpc in local.into_iter().chain(self.hot.iter()).chain(self.archive.iter()) {
+        for rpc in self.clients() {
             match fetch(rpc, number, watch).await {
                 Ok(b) => return Ok(b),
                 Err(e) => errors.push(format!("{}: {e}", rpc.label())),

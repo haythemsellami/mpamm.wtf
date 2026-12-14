@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 use mpamm_history::plan::revision_spec;
 use serde_json::Value;
 
-/// Today's revisions this build doesn't ship yet, each with the change that
-/// will: BTR pool v14's `Swap14` fills (unported; until then every v14 fill
-/// is missing here, and the revision replays them when the port lands).
-const UNPORTED: &[&str] = &["history_revision_btr_swap14-fills"];
+/// Today's revisions this build doesn't ship yet (spec key prefixes, such as
+/// `history_revision_btr_swap14-fills`), each with the change that will.
+/// None today.
+const UNPORTED: &[&str] = &[];
 
 /// Today's specs for a venue, less the unported ones.
 fn todays(v: &Value) -> Vec<String> {

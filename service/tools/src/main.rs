@@ -366,7 +366,7 @@ async fn parity_cmd(
     }
     let prod_fills: Vec<_> = prod_fills.into_iter().filter(|f| f.ts >= since_ms).collect();
     let store = mpamm_store::Store::open_readonly(db).map_err(|e| format!("{}: {e}", db.display()))?;
-    let local = store.trades_between(since_ms, f64::MAX, usize::MAX >> 1).map_err(|e| e.to_string())?;
+    let local = store.trades_between(since_ms, f64::MAX, usize::MAX >> 1, None).map_err(|e| e.to_string())?;
     let venues: BTreeSet<String> = if venues.is_empty() {
         mpamm_venues::all().iter().flat_map(|v| v.meta()).map(|m| m.id).collect()
     } else {
@@ -378,7 +378,7 @@ async fn parity_cmd(
     let trades_ok = parity::print(window, &reports);
     // Whole UTC days: per venue-day volume against production's /api/volume.
     let today = mpamm_types::utc_day(mpamm_ring::live::now_ms() as f64);
-    let all_local = store.trades_between(0.0, f64::MAX, usize::MAX >> 1).map_err(|e| e.to_string())?;
+    let all_local = store.trades_between(0.0, f64::MAX, usize::MAX >> 1, None).map_err(|e| e.to_string())?;
     let days = parity::full_days(&all_local, &today);
     let volume_ok = match (days.first(), days.last(), prod_file) {
         (Some(first), Some(last), None) => {
@@ -485,6 +485,7 @@ async fn decode_blocks(
     }
     for n in wanted {
         let block = fetcher.block(n, &watch).await.map_err(|e| format!("block {n}: {e}"))?;
+        venue.prepare(&ChainCx { rpc, registry }, &block).await.map_err(|e| format!("block {n}: {e}"))?;
         let pricer = prices.at(block.time_ms());
         // A venue that holds a block until discovery has read the chain
         // (Clober's unclassified books) is retried after one, as the service

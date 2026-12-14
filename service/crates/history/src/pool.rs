@@ -123,6 +123,11 @@ impl ArchivePool {
         &self.cfg
     }
 
+    /// The nodes' clients, in order of preference.
+    pub fn rpcs(&self) -> impl Iterator<Item = &Rpc> {
+        self.nodes.iter().map(|n| &n.rpc)
+    }
+
     pub fn stats(&self) -> Vec<NodeStats> {
         self.nodes
             .iter()

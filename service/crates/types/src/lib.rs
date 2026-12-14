@@ -154,6 +154,59 @@ pub struct Fill {
     pub time_source: Option<TimeSource>,
 }
 
+/// The log index a fill's `venue-txHash-logIndex` id carries: its trailing
+/// digits, 0 when there are none (today's `fillLogIndex`). Log indexes are
+/// block-wide, so within a block they also order the transactions.
+pub fn fill_log_index(id: &str) -> i64 {
+    let digits = id.len() - id.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    id[id.len() - digits..].parse().unwrap_or(0)
+}
+
+/// A fill's position in newest-first chain order: `ts`, then block, then
+/// log index, then id (today's `compareFillsDesc`). `ts` alone ties every
+/// block of a second. It is the `/api/fills?before=` keyset cursor,
+/// `<ts>:<block>:<id>`, self-contained, so it keeps paging when its row is
+/// gone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillCursor {
+    pub ts: f64,
+    pub block_number: u64,
+    pub id: String,
+}
+
+impl FillCursor {
+    pub fn of(f: &Fill) -> Self {
+        Self { ts: f.ts, block_number: f.block_number, id: f.id.clone() }
+    }
+
+    /// Today's `parseFillCursor`, except that `ts` may carry a fraction:
+    /// this service stamps trades with the proposal time, in fractional ms,
+    /// and a client sends back the `ts` it was served.
+    pub fn parse(s: &str) -> Option<Self> {
+        let (ts, rest) = s.split_once(':')?;
+        let (block, id) = rest.split_once(':')?;
+        let (whole, frac) = ts.split_once('.').unwrap_or((ts, ""));
+        let digits = |d: &str, max: usize| (1..=max).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit());
+        let fraction_ok = !ts.contains('.') || digits(frac, 9);
+        let id_ok = (1..=128).contains(&id.chars().count()) && !id.contains(['\n', '\r']);
+        if !digits(whole, 16) || !fraction_ok || !digits(block, 16) || !id_ok {
+            return None;
+        }
+        Some(Self { ts: ts.parse().ok()?, block_number: block.parse().ok()?, id: id.to_string() })
+    }
+
+    /// `self` vs `other` in newest-first order: `Less` when `self` comes
+    /// first (is newer).
+    pub fn cmp_desc(&self, other: &FillCursor) -> std::cmp::Ordering {
+        other
+            .ts
+            .total_cmp(&self.ts)
+            .then(other.block_number.cmp(&self.block_number))
+            .then(fill_log_index(&other.id).cmp(&fill_log_index(&self.id)))
+            .then(other.id.cmp(&self.id))
+    }
+}
+
 /// One quote for (venue, market, size).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -382,6 +435,33 @@ mod tests {
         assert_eq!(back, f);
         assert_eq!(FillCategory::parse("MEV"), Some(FillCategory::Mev));
         assert_eq!(FillCategory::Unknown.as_str(), "UNKNOWN");
+    }
+
+    #[test]
+    fn fill_cursors_parse_and_order_as_today() {
+        assert_eq!(fill_log_index("btr-0xab-12"), 12);
+        assert_eq!(fill_log_index("sim-abc"), 0);
+        let c = FillCursor::parse("1700000000000:129593598:btr-0xabc-12").unwrap();
+        assert_eq!((c.ts, c.block_number, c.id.as_str()), (1_700_000_000_000.0, 129_593_598, "btr-0xabc-12"));
+        // A proposal time keeps its fraction; an id may hold colons.
+        let c = FillCursor::parse("1795762412345.5:7:a:b").unwrap();
+        assert_eq!((c.ts, c.id.as_str()), (1_795_762_412_345.5, "a:b"));
+        for bad in ["btr-0xabc-1", "1:x:id", "1:2:", ":2:id", "1.:2:id", "1:2:3\nx", "-1:2:id"] {
+            assert_eq!(FillCursor::parse(bad), None, "{bad:?}");
+        }
+        // Same second: block, then log index (not the id's text), then id.
+        let at = |ts: f64, b: u64, id: &str| FillCursor { ts, block_number: b, id: id.into() };
+        let mut v = [
+            at(50.0, 597, "poe-0x09-0"),
+            at(50.0, 598, "btr-0x02-3"),
+            at(51.0, 599, "btr-0x03-0"),
+            at(50.0, 598, "btr-0x01-12"),
+            at(50.0, 598, "poe-0x02-4"),
+            at(49.0, 596, "poe-0x05-1"),
+        ];
+        v.sort_by(FillCursor::cmp_desc);
+        let ids: Vec<_> = v.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["btr-0x03-0", "btr-0x01-12", "poe-0x02-4", "btr-0x02-3", "poe-0x09-0", "poe-0x05-1"]);
     }
 
     #[test]

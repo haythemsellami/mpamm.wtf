@@ -19,8 +19,8 @@ use crate::js;
 const TOP_GROUPS: usize = 12;
 /// The largest TOP SWAPS pill (10/25/50).
 const TOP_SWAPS: usize = 50;
-/// The Markouts tab's outlier feed depth.
-const OUTLIERS: usize = 18;
+/// The Markouts tab's outlier feed depth: 5 pages of 18.
+const OUTLIERS: usize = 90;
 /// Downsampled cumulative-PnL sparkline length.
 const SPARK_POINTS: u64 = 80;
 
