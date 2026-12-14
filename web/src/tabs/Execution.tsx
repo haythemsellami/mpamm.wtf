@@ -11,6 +11,10 @@ import { QuoteCanvas } from '../components/QuoteCanvas';
 import { SizeAvailabilityHint } from '../components/SizeAvailabilityHint';
 import { DepthCurveChart, type DepthVenue } from '../components/DepthCurve';
 import { sgn, sizeLabel } from '../lib/format';
+import { LagTracker, fmtLagMs } from '../lib/lag-estimator';
+import { quoteFrameTime, rowMid } from '../lib/quote-series';
+
+const COLS = '1fr 42px 42px 42px 50px 50px';
 
 const DEFAULT_MARKETS = ['MON/USDC', 'BTC/USDC', 'ETH/USDC'];
 
@@ -41,6 +45,12 @@ export function ExecutionTab() {
     borderRadius: 4, padding: '7px 8px', fontSize: 12, fontFamily: 'inherit',
   };
   const pair = d.pair, size = d.size;
+  // LAG vs the reference, estimated from the frames already received (lib/lag-estimator): fed once per
+  // quote frame, read once a second so the column never re-renders at frame rate.
+  const [lag] = useState(() => new LagTracker());
+  const lagKey = useRef('');
+  const lagIds = useRef<string[]>([]);
+  const [lagSnap, setLagSnap] = useState<Record<string, number | null>>({});
   const allMarkets = d.state?.markets ?? DEFAULT_MARKETS;
   // markets a display venue has EVER quoted this session — STICKY, so a momentary
   // gap in a WS frame (a CEX feed blip) can't hide a market or bounce the pair.
@@ -95,6 +105,36 @@ export function ExecutionTab() {
   // taker fee shown = the selected pair's CEX row fee (Bybit ~10bps, Binance VIP9 ~2.25bps),
   // else that CEX's configured fee: no row is live during a Kraken closure.
   const taker = takerFeeLabel(d.quotes?.rows.find((r) => r.venueId === ref?.id && r.market === pair)?.feeBps, ref?.takerBps);
+
+  lagIds.current = chips.filter((v) => v.role !== 'reference').map((v) => v.id);
+  useEffect(() => {
+    const q = d.quotes;
+    if (!q) return;
+    const key = `${pair}|${size}|${ref?.id ?? ''}`;
+    if (lagKey.current !== key) { lagKey.current = key; lag.reset(); setLagSnap({}); }
+    const any = q.rows.some((r) => r.market === pair && r.sizeUsd === size);
+    if (!any) return;
+    // the pair-terms mid comes from the reference venue's own row, never from whichever row
+    // happens to come first (the server emits venue rows before the CEX row). Without a
+    // reference — a stable cross — there is nothing to lag against: a null mid clears the
+    // window, so every venue keeps its '—'.
+    const refRow = ref ? q.rows.find((r) => r.venueId === ref.id && r.market === pair && r.sizeUsd === size) : undefined;
+    const rmid = refRow ? rowMid(refRow) : null;
+    const ts = quoteFrameTime(q);
+    // every venue gets a call each frame: a missing row is a null, excluded from the correlation
+    for (const id of lagIds.current) {
+      const r = q.rows.find((x) => x.venueId === id && x.market === pair && x.sizeUsd === size);
+      lag.observe(id, ts, r && r.bidPx > 0 && r.askPx > 0 ? (r.bidPx + r.askPx) / 2 : null, rmid);
+    }
+  }, [d.quotes, pair, size, ref?.id]);
+  useEffect(() => {
+    const t = setInterval(() => {
+      const next: Record<string, number | null> = {};
+      for (const id of lagIds.current) next[id] = lag.median(id);
+      setLagSnap((prev) => (lagIds.current.every((id) => prev[id] === next[id]) ? prev : next));
+    }, 1_000);
+    return () => clearInterval(t);
+  }, []);
 
   const row = (v: VenueMeta, s: number): QuoteRow | undefined =>
     d.quotes?.rows.find((r) => r.venueId === v.id && r.market === pair && r.sizeUsd === s);
@@ -277,12 +317,12 @@ export function ExecutionTab() {
           </div>
           {/* width/vs-CEX column is our approved divergence; venue names come
               straight from the registry. Layout matches the design. */}
-          <div style={{ flex: 'none', width: mobile ? 'auto' : 382, margin: mobile ? '10px 4px 4px' : '6px 8px 0 14px', background: C.overlay, border: `1px solid ${C.line}`, padding: '8px 10px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 42px 42px 42px 50px', gap: '2px 6px', fontSize: 8.5, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line}` }}>
-              <div>VENUE</div><div style={{ textAlign: 'right' }}>SPREAD</div><div style={{ textAlign: 'right' }}>BID</div><div style={{ textAlign: 'right' }}>ASK</div><div style={{ textAlign: 'right' }}>vs CEX</div>
+          <div style={{ flex: 'none', width: mobile ? 'auto' : 440, margin: mobile ? '10px 4px 4px' : '6px 8px 0 14px', background: C.overlay, border: `1px solid ${C.line}`, padding: '8px 10px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: COLS, gap: '2px 6px', fontSize: 8.5, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line}` }}>
+              <div>VENUE</div><div style={{ textAlign: 'right' }}>SPREAD</div><div style={{ textAlign: 'right' }}>BID</div><div style={{ textAlign: 'right' }}>ASK</div><div style={{ textAlign: 'right' }}>vs CEX</div><div style={{ textAlign: 'right' }} title="Delay of the venue's mid behind the reference mid (not quote age): peak of the cross-correlation of their one-frame returns over the last 150 frames, up to 25 frames. One delay only: with several paths it jumps between them. 0 when the venue leads. A dash when the correlation is weak or the reference barely moved.">LAG</div>
             </div>
             {legend.map((r) => (
-              <div key={r.id} style={{ display: 'grid', gridTemplateColumns: '1fr 42px 42px 42px 50px', gap: '2px 6px', fontSize: 11, padding: '4px 0', alignItems: 'center' }}>
+              <div key={r.id} style={{ display: 'grid', gridTemplateColumns: COLS, gap: '2px 6px', fontSize: 11, padding: '4px 0', alignItems: 'center' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <span style={{ width: 8, height: 8, borderRadius: 2, background: r.color, flex: 'none' }} />
                   <span style={{ color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{r.name}</span>
@@ -301,6 +341,7 @@ export function ExecutionTab() {
                 <div style={{ textAlign: 'right', color: r.vsCex == null ? C.faint2 : r.vsCex > 0.05 ? C.red : r.vsCex < -0.05 ? C.green : C.dim, fontWeight: 600 }}>
                   {r.vsCex == null ? '—' : sgn(r.vsCex)}
                 </div>
+                <div style={{ textAlign: 'right', color: C.dim }}>{r.id === ref?.id ? '' : fmtLagMs(lagSnap[r.id] ?? null)}</div>
               </div>
             ))}
           </div>

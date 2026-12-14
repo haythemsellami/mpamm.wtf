@@ -19,7 +19,7 @@ export const quoteFrameTime = (q: QuoteSnapshot): number => q.frame?.emittedAt ?
 
 /** Every row's bps are `(px / mid - 1) × 1e4` against one pair-terms mid, so
  *  either executable side recovers it. */
-function rowMid(row: QuoteRow): number | null {
+export function rowMid(row: QuoteRow): number | null {
   const mid = row.bidPx > 0 ? row.bidPx / (1 + row.bidBps / 1e4)
     : row.askPx > 0 ? row.askPx / (1 + row.askBps / 1e4) : 0;
   return Number.isFinite(mid) && mid > 0 ? mid : null;
