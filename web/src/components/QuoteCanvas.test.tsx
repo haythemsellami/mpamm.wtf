@@ -27,9 +27,10 @@ const points: QuotePoint[] = [
 // frame emitted 200 ms before wall time 100 000, so the window edge is wall time − 200 ms
 const quotes: QuoteSnapshot = { block: 2, monUsd: 1, ts: 99_800, rows: [] };
 
-// Canvas geometry the component derives: a 1000 × 360 CSS-px canvas, a measured
-// gutter of 58 px (the 30 px stub text plus 12, floored at 58), a 10 px right pad.
-const W = 60_000, PAD_L = 58, PAD_R = 10, PLOT_W = 1000 - PAD_L - PAD_R;
+// Canvas geometry the component derives: a 1000 × 360 CSS-px canvas, a 10 px left
+// pad and the price scale on the right: a measured gutter of 58 px (the 30 px stub
+// text plus 12, floored at 58).
+const W = 60_000, PAD_L = 10, PAD_R = 58, PLOT_W = 1000 - PAD_L - PAD_R;
 
 let calls: Array<[string, unknown[]]> = [];
 let queue: Map<number, FrameRequestCallback>;
@@ -104,12 +105,23 @@ afterEach(() => {
 });
 
 describe('QuoteCanvas motion', () => {
-  it('caps animation paints at 15–20 per second', () => {
+  it('caps idle animation paints at 15–20 per second', () => {
     act(() => root.render(<QuoteCanvas />));
     const before = repaints();
     for (let i = 0; i < 60; i++) frame(1000 / 60); // one second at 60 Hz
     expect(repaints() - before).toBeGreaterThanOrEqual(15);
     expect(repaints() - before).toBeLessThanOrEqual(20);
+  });
+
+  it('does not repaint a held view between data frames', () => {
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    act(() => { container.querySelector('canvas')!.parentElement!.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -300, clientX: 500, clientY: 100 })); });
+    const tickMs = () => { vi.setSystemTime(Date.now() + 1000 / 60); frame(1000 / 60); };
+    for (let i = 0; i < 90; i++) tickMs(); // the hold owes paints while its price range glides in
+    const before = repaints();
+    for (let i = 0; i < 60; i++) tickMs();
+    expect(repaints() - before).toBe(0);
   });
 
   it('moves the window edge with the wall clock, so a held quote slides left between frames', () => {
@@ -220,6 +232,16 @@ describe('QuoteCanvas motion', () => {
     expect(Math.max(...axisLabels())).toBeGreaterThan(400);
   });
 
+  it('counts a live frame past the smoothed clock edge toward the range', () => {
+    // 99 950 is 150 ms past the edge (wall time − 200 ms): a frame faster than the smoothed latency
+    const fast: QuotePoint[] = [...points, { block: 3, ts: 99_950, bid: 99.5, ask: 300, mid: 150 }];
+    dashboard.series = { a: { points: fast } };
+    act(() => root.render(<QuoteCanvas />));
+    calls = [];
+    frame();
+    expect(Math.max(...axisLabels())).toBeGreaterThan(250);
+  });
+
   it('steps a dashed bid at the sample time, inside its dash', () => {
     // 95 200 sits in the dash cell [95 000, 95 500) at this width (500 ms cells)
     const bid: QuotePoint[] = [{ ...points[0], ask: null }, { block: 2, ts: 95_200, bid: 99.5, ask: null, mid: 100 }, { ...points[1], block: 3, ask: null }];
@@ -326,5 +348,84 @@ describe('QuoteCanvas motion', () => {
     const after = repaints();
     frame();
     expect(repaints()).toBe(after);
+  });
+});
+
+describe('QuoteCanvas controls', () => {
+  const wheel = (init: WheelEventInit) => act(() => {
+    container.querySelector('canvas')!.parentElement!.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init }));
+  });
+  const button = () => container.querySelector('button')!;
+
+  it('follows live by default and a ctrl-wheel zoom holds the view', () => {
+    act(() => root.render(<QuoteCanvas />));
+    expect(button().getAttribute('aria-label')).toBe('Pause');
+    expect(button().hasAttribute('aria-pressed')).toBe(false); // the label carries the state
+    wheel({ ctrlKey: true, deltaY: -200, clientX: 500, clientY: 100 });
+    expect(button().getAttribute('aria-label')).toBe('Follow live');
+  });
+
+  it('lets the page scroll on a wheel that cannot zoom a live chart further out', () => {
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 200, clientX: 500, clientY: 100 });
+    act(() => { container.querySelector('canvas')!.parentElement!.dispatchEvent(e); });
+    expect(e.defaultPrevented).toBe(false);
+    expect(button().getAttribute('aria-label')).toBe('Pause');
+  });
+
+  it('zooms on a plain wheel over the plot', () => {
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    wheel({ deltaY: -200, clientX: 500, clientY: 100 });
+    expect(button().getAttribute('aria-label')).toBe('Follow live');
+  });
+
+  it('zooms time only on a wheel over the price axis (the price range keeps fitting), and the button resumes', () => {
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    const span = () => { const l = axisLabels(); return Math.max(...l) - Math.min(...l); };
+    calls = []; frame(); const before = span();
+    wheel({ ctrlKey: true, deltaY: -300, clientX: 990, clientY: 100 }); // right of the plot: the price axis
+    calls = []; frame();
+    expect(button().getAttribute('aria-label')).toBe('Follow live');
+    expect(span()).toBeCloseTo(before, 6);
+    act(() => { button().click(); });
+    expect(button().getAttribute('aria-label')).toBe('Pause');
+  });
+
+  const byLabel = (l: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${l}"]`)!;
+
+  it('keeps following when a zoom changes nothing (zoom out at the full window)', () => {
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    act(() => { byLabel('Zoom out').click(); });
+    expect(button().getAttribute('aria-label')).toBe('Pause');
+  });
+
+  it('keeps a button zoom when its double-click bubbles to the chart', () => {
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    act(() => { byLabel('Zoom in').click(); byLabel('Zoom in').click(); byLabel('Zoom in').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+    expect(button().getAttribute('aria-label')).toBe('Follow live');
+    act(() => { container.querySelector('canvas')!.parentElement!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+    expect(button().getAttribute('aria-label')).toBe('Pause'); // a double-click on the plot still resumes
+  });
+
+  it('draws the price scale on the right', () => {
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    const label = calls.find(([k, a]) => k === 'fillText' && /^\d+\.\d+$/.test(a[0] as string))!;
+    expect(label[1][1] as number).toBeGreaterThan(1000 - PAD_R);
+  });
+
+  it('drops a held view when the pair changes', () => {
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    wheel({ deltaY: -300, clientX: 990, clientY: 100 });
+    expect(button().getAttribute('aria-label')).toBe('Follow live');
+    dashboard.pair = 'ETH/USDC';
+    act(() => root.render(<QuoteCanvas />));
+    expect(button().getAttribute('aria-label')).toBe('Pause');
   });
 });

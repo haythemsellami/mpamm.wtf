@@ -56,12 +56,12 @@ export interface Span { mn: number; mx: number }
  * (exponential approach, time constant `tauMs`) so a receding extreme does not
  * make the axis jerk. A first frame, or a frame after a long pause, snaps.
  */
-export function easeSpan(prev: Span | null, target: Span, dtMs: number, tauMs = SPAN_EASE_MS): Span {
+export function easeSpan(prev: Span | null, target: Span, dtMs: number, tauMs = SPAN_EASE_MS, both = false): Span {
   if (!prev) return target;
   const k = 1 - Math.exp(-Math.max(0, dtMs) / tauMs);
   return {
-    mn: target.mn < prev.mn ? target.mn : prev.mn + (target.mn - prev.mn) * k,
-    mx: target.mx > prev.mx ? target.mx : prev.mx + (target.mx - prev.mx) * k,
+    mn: !both && target.mn < prev.mn ? target.mn : prev.mn + (target.mn - prev.mn) * k,
+    mx: !both && target.mx > prev.mx ? target.mx : prev.mx + (target.mx - prev.mx) * k,
   };
 }
 
@@ -91,17 +91,23 @@ export function dashesOf(t0: number, t1: number, cell: number, out: number[], le
 export const SPAN_SETTLE_MS = 1_500;
 
 /** Per-chart value-axis state, keyed by market. A key's first span (mount, pair/size switch) SNAPS to its target, as does any
- *  span during the settle window above; once settled, live spans ease through `easeSpan`. */
+ *  span during the settle window above. `both`: a held view's range, which eases outward too (nothing may jump), at a fixed
+ *  pace whatever the gap since the last paint. */
 export class SpanTracker {
   private key: string | null = null;
   private span: Span | null = null;
   private since = 0;
   private at = 0;
+  /** true once a step has reached its target: nothing more to animate */
+  settled = true;
 
-  step(key: string, target: Span, nowMs: number): Span {
-    if (key !== this.key) { this.key = key; this.since = nowMs; }
-    const snap = nowMs - this.since < SPAN_SETTLE_MS;
-    this.span = snap ? target : easeSpan(this.span, target, nowMs - this.at);
+  step(key: string, target: Span, nowMs: number, both = false): Span {
+    const fresh = key !== this.key, dt = nowMs - this.at;
+    if (fresh) { this.key = key; this.since = nowMs; }
+    const snap = fresh || (!both && nowMs - this.since < SPAN_SETTLE_MS);
+    this.span = snap ? target : easeSpan(this.span, target, both ? Math.min(dt, 50) : dt, both ? 120 : SPAN_EASE_MS, both);
+    this.settled = Math.abs(this.span.mn - target.mn) + Math.abs(this.span.mx - target.mx) < 1e-3 * (target.mx - target.mn);
+    if (this.settled) this.span = target;
     this.at = nowMs;
     return this.span;
   }

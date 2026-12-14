@@ -1,10 +1,10 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { MarketState, StreamState, QuoteSnapshot, QuoteStatsResponse, Fill, DailyVolume, VenueMeta, LeaderboardResponse, GasResponse, MarkoutCurvesResponse } from '@shared';
-import { pairOf, refCexOf, QUOTE_CHART_WINDOW_MS, QUOTE_STATS_REFRESH_MS } from '@shared';
+import { pairOf, refCexOf, QUOTE_STATS_REFRESH_MS } from '@shared';
 import { fetchMarkets, fetchFills, fetchLeaderboard, fetchMarkoutCurves, fetchGas, fetchQuoteHistory, fetchQuoteStats, connectDashboardStream } from './lib/api';
 import { trackLate, type LateState, type LateVenue } from './lib/late-venues';
 import { pathForTab, tabFromPath, urlForTab, type Tab } from './lib/tab-route';
-import { appendQuoteSnapshot, quoteFrameTime, type QuoteSeries } from './lib/quote-series';
+import { appendQuoteSnapshot, QUOTE_BUFFER_MS, quoteFrameTime, type QuoteSeries } from './lib/quote-series';
 import { FILL_BUFFER_CAP } from './lib/tape';
 import type { Theme } from './theme';
 
@@ -15,8 +15,8 @@ export type { Tab } from './lib/tab-route';
 const initialTheme = (): Theme => {
   try { return localStorage.getItem('pamm-theme') === 'dark' ? 'dark' : 'light'; } catch { return 'light'; }
 };
-const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
-const QUOTE_SAMPLE_MAX = 4096; // emergency bound, well above a minute at block cadence
+const QUOTE_WINDOW_MS = QUOTE_BUFFER_MS; // the chart keeps three windows so a held view can pan back
+const QUOTE_SAMPLE_MAX = 4096; // emergency bound, well above three windows at block cadence
 
 const initialTab = (): Tab => tabFromPath(window.location.pathname) ?? 'exec';
 

@@ -481,4 +481,19 @@ describe('shared rolling statistics', () => {
     await act(async () => pending.resolve([quote(2), quote(3), quote(4)]));
     expect(dashboard.series.venue.points.map((point) => point.block)).toEqual([2, 3, 4, 5]);
   });
+
+  it('keeps samples older than one window across a reseed so a held view can pan back', async () => {
+    window.history.replaceState(null, '', '/');
+    const bootstrap = await vi.mocked(api.fetchMarkets)();
+    bootstrap.state.venues = [{ id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } }];
+    bootstrap.quotes.ts = Date.now() - 150_000;
+    const quote = (block: number, ageMs: number): QuoteSnapshot => ({ ...bootstrap.quotes, block, ts: Date.now() - ageMs });
+    await mount();
+    await act(async () => message({ ch: 'quotes', data: quote(10, 100_000) }));
+    await act(async () => message({ ch: 'quotes', data: quote(11, 0) }));
+    vi.mocked(api.fetchQuoteHistory).mockResolvedValue([quote(11, 0)]);
+    await act(async () => dashboard.set('tab', 'volume'));
+    await act(async () => dashboard.set('tab', 'exec'));
+    expect(dashboard.series.venue.points.map((point) => point.block)).toEqual([10, 11]);
+  });
 });
