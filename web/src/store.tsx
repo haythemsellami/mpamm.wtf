@@ -4,6 +4,7 @@ import { pairOf, refCexOf, QUOTE_CHART_WINDOW_MS, QUOTE_STATS_REFRESH_MS } from 
 import { fetchMarkets, fetchFills, fetchLeaderboard, fetchMarkoutCurves, fetchGas, fetchQuoteHistory, fetchQuoteStats, connectDashboardStream } from './lib/api';
 import { pathForTab, tabFromPath, urlForTab, type Tab } from './lib/tab-route';
 import { appendQuoteSnapshot, quoteFrameTime, type QuoteSeries } from './lib/quote-series';
+import { FILL_BUFFER_CAP } from './lib/tape';
 import type { Theme } from './theme';
 
 export type { Tab } from './lib/tab-route';
@@ -531,6 +532,6 @@ function upsertFill(fills: Fill[], f: Fill): Fill[] {
   // the in-memory buffer only feeds the tape/outlier-merge — a recent window,
   // not the aggregation base (that's server-side now), so keep it bounded.
   const next = [...fills, f];
-  if (next.length > 8000) next.shift();
+  if (next.length > FILL_BUFFER_CAP) next.shift();
   return next;
 }

@@ -1,5 +1,6 @@
 import { subscribeTopics } from './subscriptions';
 import type { StreamTopic } from '@shared';
+import { fillCursor, type FillCursor } from '@shared';
 import type { MarketsResponse, StreamMessage, DepthSnapshot, Fill, QuoteSnapshot, QuoteStatsResponse, LeaderboardResponse, GasResponse, MarkoutCurvesResponse } from '@shared';
 
 export async function fetchMarkets(volume = false): Promise<MarketsResponse> {
@@ -101,6 +102,14 @@ export function connectDepth(
  *  fills silently truncated the wide windows at any sane fetch cap). */
 export async function fetchFills(days = 1, limit = 5000): Promise<Fill[]> {
   const r = await fetch(`/api/fills?days=${days}&limit=${limit}`);
+  if (!r.ok) throw new Error(`/api/fills ${r.status}`);
+  return r.json();
+}
+
+/** The `limit` persisted fills just older than `before` (newest-first keyset
+ *  page, any age the store retains) — SWAP_TAPE "load older". */
+export async function fetchFillsBefore(before: FillCursor, limit = 1000): Promise<Fill[]> {
+  const r = await fetch(`/api/fills?before=${encodeURIComponent(fillCursor(before))}&limit=${limit}`);
   if (!r.ok) throw new Error(`/api/fills ${r.status}`);
   return r.json();
 }
