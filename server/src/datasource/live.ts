@@ -10,7 +10,7 @@ import {
   MARKETS, SIZES_USD, MARKOUT_HORIZONS, ASSETS, PAIRS, isStableCross, pairOf, refCexOf, stableLegBooks, CURVE_OFFSETS_S, curveMarkMs,
   type DataSourceMode, type MarkoutCurvesResponse, type MarketState, type QuoteSnapshot, type QuoteRow, type Fill, type DailyVolume,
   type LeaderboardResponse, type GasResponse, type NoteCode, type QuoteFrameTelemetry,
-  type QuoteHeadSource, type RealtimeHealth, type TailStatus, type Pair, type CexId,
+  type QuoteHeadSource, type RealtimeHealth, type TailStatus, type Pair, type CexId, type FillCursor,
 } from '@shared';
 import { allPreferAvailability, guardRpcRead, guardedClient, isAvailabilityFailure } from '../chain/failover.js';
 import { FillAttributor } from '../attribution.js';
@@ -4413,10 +4413,10 @@ export class LiveDataSource extends BaseSource {
   }
 
   /** Historical fills from the DB (the leaderboard/markouts query real windows). */
-  queryFills(opts: { sinceMs?: number; limit?: number }): Fill[] {
+  queryFills(opts: { sinceMs?: number; limit?: number; before?: FillCursor }): Fill[] {
     const sinceMs = typeof opts.sinceMs === 'number' && Number.isFinite(opts.sinceMs) && opts.sinceMs > 0 ? opts.sinceMs : 0;
     const rawLimit = typeof opts.limit === 'number' && Number.isFinite(opts.limit) && opts.limit > 0 ? opts.limit : 1000;
-    return this.store.fillsSince(sinceMs, Math.min(Math.floor(rawLimit), 50_000));
+    return this.store.fillsSince(sinceMs, Math.min(Math.floor(rawLimit), 50_000), opts.before);
   }
 
   // ── live quote + fill-tail loops ────────────────────────────────────────────

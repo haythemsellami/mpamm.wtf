@@ -3,7 +3,7 @@ import compression from 'compression';
 import { constants as zlib } from 'node:zlib';
 import { AnalyticsPublications } from './analytics-publications.js';
 import { SubscriptionGateway, streamQuotes } from './stream-v2.js';
-import { STREAM_V2_GZIP, STREAM_V2_JSON, SIZES_USD } from '@shared';
+import { STREAM_V2_GZIP, STREAM_V2_JSON, SIZES_USD, parseFillCursor } from '@shared';
 import cors from 'cors';
 import { createServer, type Server } from 'node:http';
 import { existsSync } from 'node:fs';
@@ -65,19 +65,19 @@ export function helloFrame(state: MarketState): StreamState {
   return rest;
 }
 
+/** Timestamp of the newest fill in a list that is not necessarily ordered. */
+export function newestFillTs(fills: readonly { ts: number }[]): number | undefined {
+  let newest: number | undefined;
+  for (const f of fills) if (newest === undefined || f.ts > newest) newest = f.ts;
+  return newest;
+}
+
 /** Every state frame after the hello: also drops the venue registry, which is
  *  immutable for the life of the process. The client keeps the copy it got in
  *  the hello (and re-fetches it with the REST snapshot on every reconnect). */
 export function tickFrame(state: StreamState): StreamState {
   const { venues: _venues, ...rest } = helloFrame(state as MarketState);
   return rest;
-}
-
-/** Timestamp of the newest fill in a list that is not necessarily ordered. */
-export function newestFillTs(fills: readonly { ts: number }[]): number | undefined {
-  let newest: number | undefined;
-  for (const f of fills) if (newest === undefined || f.ts > newest) newest = f.ts;
-  return newest;
 }
 
 /** What to do with one stream client on a broadcast. Pure so the backpressure
@@ -165,7 +165,7 @@ export function startServer(source: DataSource): Server {
     const quotes = source.getQuotes();
     res.json({
       ok: true, source: source.mode, block: state.block,
-      ...(tail ? { tail: { ...tail, lastFillTs: newestFillTs(source.getFills()) } } : {}),
+      ...(tail ? { tail: { ...tail, lastFillTs: source.lastFillTs?.() ?? newestFillTs(source.getFills()) } } : {}),
       realtime: state.realtime,
       ...(quotes.frame ? { quoteFrame: { block: quotes.block, ...quotes.frame } } : {}),
       stream: { protocol: 'v2', ...gateway.metrics },
@@ -267,12 +267,16 @@ export function startServer(source: DataSource): Server {
   });
   app.get('/api/fills', (req, res) => {
     if (source.isReady?.() === false) return res.setHeader('Retry-After', '1').status(503).json({ error: 'history warming' });
-    // ?days=N → last N days (from the persisted store); ?limit caps the count.
+    // ?days=N → last N days (from the persisted store); ?limit caps the count;
+    // ?before=<ts>:<block>:<id> pages past that position (newest-first keyset).
     const days = positiveNumberParam(req.query.days);
     const sinceMs = days === undefined ? undefined : Date.now() - days * 86_400_000;
     const requestedLimit = positiveNumberParam(req.query.limit);
     const limit = Math.min(Math.floor(requestedLimit ?? 1000), 50_000);
-    res.json(source.queryFills({ sinceMs, limit }));
+    const before = req.query.before === undefined ? undefined
+      : typeof req.query.before === 'string' ? parseFillCursor(req.query.before) : undefined;
+    if (req.query.before !== undefined && before === undefined) return res.status(400).json({ error: 'bad before cursor' });
+    res.json(source.queryFills({ sinceMs, limit, before }));
   });
   // aggregated leaderboard/markout stats over the FULL window (?days=1|7|30) —
   // computed server-side next to the rows; shipping raw fills silently truncated

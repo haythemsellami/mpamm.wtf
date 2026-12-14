@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 
+/** Age after which a quote frame is no longer live (the STALE badge). */
+export const STALE_AFTER_MS = 1_500;
+
 /** A stopped stream must age without needing another data frame to render. */
-export function useSnapshotStale(ts: number | undefined, timeoutMs = 1_500): boolean {
+export function useSnapshotStale(ts: number | undefined, timeoutMs = STALE_AFTER_MS): boolean {
   const [expiredTs, setExpiredTs] = useState<number>();
   useEffect(() => {
     if (!ts) return;

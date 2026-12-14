@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { QuoteSnapshot } from '@shared';
-import { appendQuoteSnapshot, continuousQuoteRuns, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
+import { appendQuoteSnapshot, continuousQuoteRuns, holdEnd, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
 
 function snapshot(block: number, ts: number, venues: string[]): QuoteSnapshot {
   return {
@@ -29,8 +29,8 @@ describe('quote chart series', () => {
     for (let block = 0; block <= 1200; block++) {
       appendQuoteSnapshot(series, ['a'], snapshot(block, block * 100, ['a']), 'MON/USDC', 100);
     }
-    expect(series.a.points).toHaveLength(601);
-    expect(series.a.points[0].ts).toBe(60_000);
+    expect(series.a.points).toHaveLength(602); // plus the anchor just before the window
+    expect(series.a.points[0].ts).toBe(59_900);
     expect(series.a.points.at(-1)?.ts).toBe(120_000);
   });
 
@@ -53,7 +53,10 @@ describe('quote chart series', () => {
     appendQuoteSnapshot(series, ['a'], snapshot(10, 1_200, []), 'MON/USDC', 100, 1_000);
     appendQuoteSnapshot(series, ['a'], snapshot(11, 2_201, ['a']), 'MON/USDC', 100, 1_000);
 
-    expect(series.a.points).toEqual([{ block: 11, ts: 2_201, bid: 1, ask: 2, mid: expect.closeTo(1.5, 12) }]);
+    expect(series.a.points).toEqual([ // block 10 (replaced, empty) is kept: the last sample before the cutoff stays as the anchor, empty or not
+      { block: 10, ts: 1_200, bid: null, ask: null, mid: null },
+      { block: 11, ts: 2_201, bid: 1, ask: 2, mid: expect.closeTo(1.5, 12) },
+    ]);
   });
 
   it('splits paths at skipped blocks and missing sides', () => {
@@ -69,6 +72,40 @@ describe('quote chart series', () => {
       .toEqual([[10, 11], [13], [15]]);
     expect(continuousQuoteRuns(points, 'ask', 0).map((run) => run.map((p) => p.block)))
       .toEqual([[10, 11], [13, 14, 15]]);
+  });
+});
+
+describe('window edge', () => {
+  const at = (block: number, ts: number, bid: number | null = 1, ask: number | null = 2): QuotePoint =>
+    ({ block, ts, bid, ask, mid: 1.5 });
+  const blocks = (runs: QuotePoint[][]) => runs.map((run) => run.map((p) => p.block));
+
+  it('anchors a run at the last sample before the window, so the level holds from the edge', () => {
+    const points = [at(10, 1_000), at(11, 1_400)];
+    expect(blocks(continuousQuoteRuns(points, 'both', 1_200))).toEqual([[10, 11]]);
+    expect(blocks(continuousQuoteRuns(points, 'ask', 1_200))).toEqual([[10, 11]]);
+  });
+
+  it('keeps only the latest pre-window anchor', () => {
+    const points = [at(8, 800), at(9, 900), at(10, 1_000), at(11, 1_400)];
+    expect(blocks(continuousQuoteRuns(points, 'both', 1_200))).toEqual([[10, 11]]);
+  });
+
+  it('drops a run that ended before the window opened', () => {
+    const points = [at(10, 1_000), at(11, 1_100, null)];
+    expect(continuousQuoteRuns(points, 'both', 1_200)).toEqual([]);
+  });
+
+  it('drops the newest run too when all of it lies before the window', () => {
+    expect(continuousQuoteRuns([at(10, 1_000)], 'both', 1_200)).toEqual([]);
+    expect(continuousQuoteRuns([at(9, 900), at(10, 1_000)], 'ask', 1_200)).toEqual([]);
+  });
+
+  it('holds the newest level to the edge, but no longer than the stale threshold', () => {
+    expect(holdEnd(10_000, 10_400)).toBe(10_400); // live: reaches the edge
+    expect(holdEnd(10_000, 11_500)).toBe(11_500); // exactly at the threshold
+    expect(holdEnd(10_000, 55_000)).toBe(11_500); // stalled 45 s: stops 1.5 s after the sample
+    expect(holdEnd(10_000, 9_900)).toBe(10_000); // edge behind the sample: no backwards hold
   });
 });
 

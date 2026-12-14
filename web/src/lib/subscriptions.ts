@@ -1,5 +1,5 @@
 import { recordFrameDelivery, type ReceivedEnvelope } from './frame-timing';
-import { topicKey, type StreamEnvelope, type StreamTopic, type TopicMessage } from '@shared';
+import { topicKey, type StreamTopic, type TopicMessage } from '@shared';
 import { StreamHub, type HubListener, type StreamStatus } from './stream-hub';
 
 let nextId = 0;

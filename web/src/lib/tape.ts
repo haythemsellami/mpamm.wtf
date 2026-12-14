@@ -1,0 +1,88 @@
+import { compareFillsDesc, type Fill } from '@shared';
+
+/** SWAP_TAPE source: the live buffer plus the older keyset pages fetched by
+ *  "load older", in chain order newest-first. Hot path (every fill): `older`
+ *  is sorted and strictly below `live` (carryOlder/landPage keep it so), so it
+ *  is a sorted live + older concat; only the live/older boundary is deduped
+ *  (live wins: its markouts are newer). */
+export function mergeTape(live: Fill[], older: Fill[]): Fill[] {
+  const sorted = [...live].sort(compareFillsDesc);
+  const last = sorted[sorted.length - 1];
+  let i = 0;
+  if (last) while (i < older.length && compareFillsDesc(older[i], last) <= 0) i++;
+  return i ? sorted.concat(older.slice(i)) : sorted.concat(older);
+}
+
+/** One page of `rows` (0-based `page`, clamped into range — a page that
+ *  shrank away under a live update shows the last one, never an empty table). */
+export function pageSlice<T>(rows: T[], page: number, size: number): { rows: T[]; page: number; pages: number } {
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  const p = Math.min(Math.max(0, Math.floor(page)), pages - 1);
+  return { rows: rows.slice(p * size, (p + 1) * size), page: p, pages };
+}
+
+/** Rows the live buffer holds; upsertFill evicts the oldest-inserted row past it. */
+export const FILL_BUFFER_CAP = 8000;
+
+/** Rows `older` may hold; past it the OLDEST tail is dropped. */
+export const OLDER_MAX = 20_000;
+
+/** `older` (newest first) capped at OLDER_MAX by dropping its oldest tail. */
+export const capOlder = (rows: Fill[], max = OLDER_MAX): Fill[] => (rows.length > max ? rows.slice(0, max) : rows);
+
+/** INVARIANT: live ∪ older is a contiguous prefix of the server order (newest
+ *  first); rows leave it only by reset or by the bounded oldest-tail trim.
+ *
+ *  `older` after the live buffer went from `prev` to `next`. `active` = older
+ *  rows exist or a page was requested (status is not idle). A row dropped from `prev` is carried
+ *  (prepended: it is newer than everything in older) iff it sorts older than
+ *  `next`'s oldest row; a dropped row inside next's range is a server-side
+ *  change (deletion, reorder), as is a reload sharing no row with prev (a gap
+ *  may separate them) -> reset to []. `bump` = reset or tail trim: the caller
+ *  bumps its generation so an in-flight page, requested below the old tail, is
+ *  discarded; the next LOAD OLDER resumes from the new tail via the keyset cursor.
+ *
+ *  "Reload shares no row with prev -> reset" is an invariant guard beyond the
+ *  carry rule: with no common row a gap may separate the two buffers, so
+ *  contiguity cannot be proven. */
+export function carryOlder(prev: Fill[], next: Fill[], older: Fill[], active = older.length > 0, max = OLDER_MAX): { older: Fill[]; bump: boolean } {
+  if (!active || prev === next) return { older, bump: false };
+  const ids = new Set(next.map((f) => f.id));
+  const dropped = prev.filter((f) => !ids.has(f.id));
+  if (!dropped.length) return { older, bump: false };
+  const oldest = next.reduce<Fill | null>((m, f) => (!m || compareFillsDesc(f, m) > 0 ? f : m), null);
+  if (dropped.length === prev.length || !oldest || dropped.some((f) => compareFillsDesc(f, oldest) <= 0))
+    return { older: [], bump: true };
+  const merged = [...dropped.sort(compareFillsDesc), ...older];
+  const capped = capOlder(merged, max);
+  return { older: capped, bump: capped !== merged };
+}
+
+export type OlderStatus = 'idle' | 'loading' | 'end' | 'error';
+export interface OlderState { older: Fill[]; gen: number; status: OlderStatus }
+export type OlderAction =
+  | { type: 'carry'; prev: Fill[]; live: Fill[] }
+  | { type: 'start' }
+  | { type: 'land'; page: Fill[]; gen: number }
+  | { type: 'fail'; gen: number };
+
+export const initialOlder: OlderState = { older: [], gen: 0, status: 'idle' };
+
+/** One reducer for carry + page landing, so a landed page is never overwritten
+ *  by a carry computed from a stale `older`. A page or failure requested under
+ *  an older generation (reset / tail trim since) is discarded. */
+export function olderReducer(s: OlderState, a: OlderAction, max = OLDER_MAX): OlderState {
+  switch (a.type) {
+    case 'carry': {
+      const c = carryOlder(a.prev, a.live, s.older, s.older.length > 0 || s.status !== 'idle', max);
+      if (c.older === s.older) return s;
+      return c.bump ? { older: c.older, gen: s.gen + 1, status: 'idle' } : { ...s, older: c.older };
+    }
+    case 'start':
+      return { ...s, status: 'loading' };
+    case 'land':
+      return a.gen === s.gen ? { ...s, older: capOlder([...s.older, ...a.page], max), status: a.page.length ? 'idle' : 'end' } : s;
+    case 'fail':
+      return a.gen === s.gen ? { ...s, status: 'error' } : s;
+  }
+}

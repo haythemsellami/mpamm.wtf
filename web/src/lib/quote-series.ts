@@ -1,4 +1,5 @@
 import { QUOTE_CHART_WINDOW_MS, type QuoteRow, type QuoteSnapshot } from '@shared';
+import { STALE_AFTER_MS } from './freshness';
 
 export interface QuotePoint {
   block: number;
@@ -55,14 +56,24 @@ export function appendQuoteSnapshot(
     if (last?.block === q.block) points[points.length - 1] = point;
     else points.push(point);
 
+    // keep the last sample before the cutoff (even an empty one): it anchors the level held across the left edge.
+    // A prefix scan tolerates a ts that steps back (block order and emission telemetry can mix) where a binary search cannot.
     const cutoff = ts - windowMs;
-    while (points.length > 1 && points[0].ts < cutoff) points.shift();
-    while (points.length > maxPoints) points.shift();
+    let drop = 0;
+    while (drop + 1 < points.length && points[drop + 1].ts < cutoff) drop++;
+    drop = Math.max(drop, points.length - maxPoints);
+    if (drop) points.splice(0, drop);
   }
 }
 
 /** Contiguous runs for a side/ribbon. A missing venue row, missing side, or
- *  skipped block breaks the path instead of drawing across unavailable data. */
+ *  skipped block breaks the path instead of drawing across unavailable data.
+ *
+ *  Points before `fromTs` are not dropped: the last one stays as the ANCHOR of
+ *  the run that continues into the window, so the level held across the left
+ *  edge is drawn from the edge instead of popping in at the first in-window
+ *  sample. A run made only of pre-window points is discarded, the venue's newest
+ *  run included: its last quote is older than the window, so nothing holds. */
 export function continuousQuoteRuns(
   points: readonly QuotePoint[],
   side: 'bid' | 'ask' | 'both',
@@ -71,29 +82,38 @@ export function continuousQuoteRuns(
   const runs: QuotePoint[][] = [];
   let run: QuotePoint[] = [];
   let prior: QuotePoint | undefined;
+  const flush = () => {
+    if (run.some((p) => p.ts >= fromTs)) runs.push(run);
+    run = [];
+  };
   for (const point of points) {
     const valuePresent = side === 'both'
       ? point.bid !== null && point.ask !== null
       : point[side] !== null;
-    const contiguous = prior !== undefined
-      && point.block === prior.block + 1
-      && point.ts >= prior.ts;
-    if (point.ts < fromTs || !valuePresent) {
-      if (run.length) runs.push(run);
-      run = [];
+    if (!valuePresent) {
+      flush();
       prior = point;
       continue;
     }
-    if (run.length && !contiguous) {
-      runs.push(run);
-      run = [];
-    }
-    run.push(point);
+    const contiguous = prior !== undefined
+      && point.block === prior.block + 1
+      && point.ts >= prior.ts;
+    if (run.length && !contiguous) flush();
+    // a pre-window point replaces the previous one: only the last one is the anchor
+    if (point.ts < fromTs) run = [point];
+    else run.push(point);
     prior = point;
   }
-  if (run.length) runs.push(run);
+  flush();
   return runs;
 }
+
+/** Where the newest level stops being drawn: held to the window edge `endTs`
+ *  (a quote holds until replaced), but no longer than the stale-badge threshold
+ *  past its own sample, so a stalled stream shows a gap instead of live-looking
+ *  flat lines. */
+export const holdEnd = (lastTs: number, endTs: number): number =>
+  Math.max(lastTs, Math.min(endTs, lastTs + STALE_AFTER_MS));
 
 /**
  * OFF-SCALE quotes. One backstop side (Capricorn's one-sided bid at −1529bps)

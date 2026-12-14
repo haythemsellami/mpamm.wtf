@@ -49,7 +49,7 @@ export type LbPassFactory = () => LbPager;
 
 const TOP_GROUPS = 12;   // the UI renders the top 12 groups by volume
 const TOP_SWAPS = 50;    // max TOP_SWAPS pill (TOP 10/25/50)
-const OUTLIERS = 18;     // OUTLIER_FEED depth (Markouts tab)
+const OUTLIERS = 90;     // OUTLIER_FEED depth: 5 pages of 18 (Markouts tab)
 const SPARK_POINTS = 80; // downsampled cumulative-PnL sparkline length
 
 const yieldLoop = (): Promise<void> => new Promise((r) => setImmediate(r));
