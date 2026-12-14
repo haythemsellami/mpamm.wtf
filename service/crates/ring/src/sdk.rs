@@ -4,22 +4,32 @@
 //! through a thread-local set by the reader thread (`set_watch`). The filter
 //! runs while the payload may still be overwritten; the SDK discards the copy
 //! (`Expired`) if that happened, so nothing half-read leaves this module.
+//!
+//! A state access's transaction index is not in its payload: the descriptor's
+//! flow tags carry it (and the account's index in the access list), so the
+//! filter reads the raw descriptor info as well as the payload.
 
 use std::{
     cell::RefCell,
+    ffi::CStr,
     io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
-use monad_event_ring::{DecodedEventRing, EventNextResult, EventPayloadResult, EventReader, EventRingPath};
+use arc_swap::ArcSwap;
+use monad_event_ring::{
+    DecodedEventRing, EventDecoder, EventDescriptorInfo, EventNextResult, EventPayloadResult, EventReader,
+    EventRingPath,
+};
 use monad_exec_events::{
-    ffi::monad_c_uint256_ne, ExecEventDecoder, ExecEventReaderExt, ExecEventRef, ExecEventRing, ExecEventType,
+    ffi::{self, monad_c_uint256_ne},
+    ExecEventDecoder, ExecEventReaderExt, ExecEventRef, ExecEventRing, ExecEventType,
 };
 
 use crate::{
-    event::{BlockStart, Event, Log, TxnHeader, TxnOutput, B32},
+    event::{AccessAt, AccountChange, Authorization, BlockStart, Event, Log, StorageWrite, TxnHeader, TxnOutput, B32},
     watch::WatchSet,
 };
 
@@ -33,8 +43,8 @@ thread_local! {
     static WATCH: RefCell<Arc<WatchSet>> = RefCell::new(Arc::new(WatchSet::default()));
 }
 
-/// Sets what this thread's reads copy out of the ring. Applied from the next
-/// event; callers swap it at a `BLOCK_START` so one block sees one set.
+/// Sets what this thread's reads copy out of the ring, from the next event.
+/// A live reader swaps it only at a `BLOCK_START` ([`poll_watched`]).
 pub fn set_watch(watch: Arc<WatchSet>) {
     WATCH.with(|w| *w.borrow_mut() = watch);
 }
@@ -46,8 +56,26 @@ fn u128_of(x: &monad_c_uint256_ne) -> u128 {
     u128::from(x.limbs[0]) | (u128::from(x.limbs[1]) << 64)
 }
 
-fn pick(event: ExecEventRef<'_>) -> Option<Event> {
-    match event {
+/// A native-endian uint256 (least significant limb first) as 32 big-endian
+/// bytes.
+fn be_of(x: &monad_c_uint256_ne) -> B32 {
+    let mut out = [0u8; 32];
+    for (i, limb) in x.limbs.iter().rev().enumerate() {
+        out[8 * i..8 * i + 8].copy_from_slice(&limb.to_be_bytes());
+    }
+    out
+}
+
+/// An index that doesn't fit is out of every block's range: the tracker
+/// marks its block incomplete rather than the event being dropped.
+fn index(i: impl TryInto<u32>) -> u32 {
+    i.try_into().unwrap_or(u32::MAX)
+}
+
+fn pick(info: EventDescriptorInfo<ExecEventDecoder>, bytes: &[u8]) -> Option<Event> {
+    let txn = info.flow_info.txn_idx.map(index);
+    let account = index(info.flow_info.account_idx);
+    match ExecEventDecoder::raw_to_event_ref(info, bytes) {
         ExecEventRef::BlockStart(s) => {
             let mut author = [0u8; 33];
             author[0] = 2 + (s.author.y_parity & 1);
@@ -66,6 +94,50 @@ fn pick(event: ExecEventRef<'_>) -> Option<Event> {
                 base_fee: u128_of(&s.eth_block_input.base_fee_per_gas),
                 gas_limit: s.eth_block_input.gas_limit,
                 txn_count: u32::try_from(s.eth_block_input.txn_count).unwrap_or(u32::MAX),
+                beneficiary: s.eth_block_input.beneficiary.bytes,
+                prev_randao: s.eth_block_input.prev_randao.bytes,
+                watch_gen: WATCH.with(|w| w.borrow().watch_gen),
+            })))
+        }
+        // A write the transaction kept (reverted writes never set
+        // `modified`), to a watched slot; reads and transient storage are
+        // skipped before anything is copied.
+        ExecEventRef::StorageAccess(s) => {
+            if !s.modified || s.transient || !WATCH.with(|w| w.borrow().wants_slot(&s.address.bytes, &s.key.bytes)) {
+                return None;
+            }
+            Some(Event::Storage(Box::new(StorageWrite {
+                at: AccessAt { context: s.access_context, txn, account, index: s.index },
+                address: s.address.bytes,
+                key: s.key.bytes,
+                start: s.start_value.bytes,
+                end: s.end_value.bytes,
+            })))
+        }
+        ExecEventRef::AccountAccess(a) => {
+            if !WATCH.with(|w| w.borrow().wants_account(&a.address.bytes)) {
+                return None;
+            }
+            Some(Event::Account(Box::new(AccountChange {
+                at: AccessAt { context: a.access_context, txn, account: a.index, index: 0 },
+                address: a.address.bytes,
+                prestate_nonce: a.prestate.nonce,
+                prestate_balance: be_of(&a.prestate.balance),
+                code_hash: a.prestate.code_hash.bytes,
+                balance: a.is_balance_modified.then(|| be_of(&a.modified_balance)),
+                nonce: a.is_nonce_modified.then_some(a.modified_nonce),
+            })))
+        }
+        // A signature that didn't recover authorizes nothing.
+        ExecEventRef::TxnAuthListEntry { txn_index, txn_auth_list_entry: e } => {
+            if !e.is_valid_authority || !WATCH.with(|w| w.borrow().wants_account(&e.authority.bytes)) {
+                return None;
+            }
+            Some(Event::Authorization(Box::new(Authorization {
+                txn_index: index(txn_index),
+                index: e.index,
+                authority: e.authority.bytes,
+                delegate: e.entry.address.bytes,
             })))
         }
         ExecEventRef::BlockReject(_) => Some(Event::BlockReject),
@@ -139,6 +211,40 @@ pub enum Polled {
 /// to the writer's newest event and the caller must treat in-flight state as
 /// incomplete.
 pub fn poll(reader: &mut Reader<'_>) -> Polled {
+    poll_with(reader, || {})
+}
+
+/// [`poll`] following a published watch set: a set published since
+/// `applied` takes effect just before the next `BLOCK_START` is read, never
+/// mid-block, so every block is copied with one set and carries its
+/// generation. A block copied with a smaller set than a publisher needed is
+/// recognisable by that generation alone.
+pub fn poll_watched(reader: &mut Reader<'_>, watch: &ArcSwap<WatchSet>, applied: &mut Arc<WatchSet>) -> Polled {
+    poll_with(reader, || {
+        let current = watch.load();
+        if !Arc::ptr_eq(&current, applied) {
+            *applied = Arc::clone(&current);
+            set_watch(Arc::clone(applied));
+        }
+    })
+}
+
+/// `BLOCK_START`'s event type, from the SDK's metadata table (indexed by
+/// type, naming each): the SDK keeps the constant itself private.
+fn block_start_type() -> u16 {
+    static TYPE: OnceLock<u16> = OnceLock::new();
+    *TYPE.get_or_init(|| {
+        (0..ffi::MONAD_EXEC_EVENT_COUNT)
+            // SAFETY: the table has MONAD_EXEC_EVENT_COUNT entries, each with a static C string.
+            .find(|&t| {
+                unsafe { CStr::from_ptr(ffi::g_monad_exec_event_metadata[t].c_name) }.to_bytes() == b"BLOCK_START"
+            })
+            .and_then(|t| u16::try_from(t).ok())
+            .expect("the SDK's event metadata names BLOCK_START")
+    })
+}
+
+fn poll_with(reader: &mut Reader<'_>, at_block_start: impl FnOnce()) -> Polled {
     match reader.next_descriptor() {
         EventNextResult::Gap => {
             reader.reset();
@@ -147,7 +253,10 @@ pub fn poll(reader: &mut Reader<'_>) -> Polled {
         EventNextResult::NotReady => Polled::Idle,
         EventNextResult::Ready(desc) => {
             let info = desc.info();
-            match desc.try_filter_map(pick) {
+            if info.event_type == block_start_type() {
+                at_block_start();
+            }
+            match desc.try_filter_map_raw(pick) {
                 EventPayloadResult::Expired => {
                     reader.reset();
                     Polled::Expired { seqno: info.seqno }
@@ -214,7 +323,7 @@ impl Ring {
     pub fn newest_block(&self) -> Option<u64> {
         let mut reader = self.ring.create_reader();
         let desc = reader.consensus_prev(Some(ExecEventType::BlockStart))?;
-        match desc.try_filter_map(pick) {
+        match desc.try_filter_map_raw(pick) {
             EventPayloadResult::Ready(Some(Event::BlockStart(s))) => Some(s.number),
             _ => None,
         }

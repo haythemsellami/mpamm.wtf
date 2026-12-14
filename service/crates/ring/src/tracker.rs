@@ -18,10 +18,20 @@
 //! height is `Missing`. The ring's order is relied on, not its timing: if a
 //! finalization arrives before its block finished executing, the tracker
 //! waits for `BLOCK_END` up to `finalize_wait_ns`.
+//!
+//! Each proposal also collects the watched state changes it made
+//! (`StateDiff`). Monad records a transaction's accesses as it commits, and
+//! transactions commit out of order, so the diff is sorted into block order
+//! at `BLOCK_END`; an access the block can't place (a transaction index out
+//! of range, a transaction access without one) makes the block incomplete
+//! rather than guessing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
-use crate::event::{BlockStart, Event, Log, TxnHeader, TxnOutput, B32};
+use crate::event::{AccessAt, BlockEnv, BlockStart, Event, Log, StateDiff, TxnHeader, TxnOutput, B32};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -72,6 +82,10 @@ pub struct Block {
     pub log_index: Vec<u32>,
     /// Logs emitted by the whole block, watched or not.
     pub log_count: u64,
+    /// Changes to watched state (`WatchSet::state` as of `start.watch_gen`),
+    /// in block order once the block has ended. Whole only when the block is
+    /// complete.
+    pub diff: Arc<StateDiff>,
 }
 
 impl Block {
@@ -89,11 +103,22 @@ impl Block {
             logs: Vec::new(),
             log_index: Vec::new(),
             log_count: 0,
+            diff: Arc::default(),
         }
     }
 
     pub fn is_complete(&self) -> bool {
         self.end.is_some() && !self.incomplete && !self.rejected
+    }
+
+    /// Whether a state access names a place in this block: a transaction
+    /// access its transaction, a prologue or epilogue access none.
+    fn places(&self, at: &AccessAt) -> bool {
+        match (at.context, at.txn) {
+            (AccessAt::TRANSACTION, Some(i)) => (i as usize) < self.txns.len(),
+            (AccessAt::PROLOGUE | AccessAt::EPILOGUE, None) => true,
+            _ => false,
+        }
     }
 
     /// Checks that every receipt (and header, if required) arrived, then
@@ -126,6 +151,12 @@ impl Block {
             let at = offsets[l.txn_index as usize] + u64::from(l.index_in_txn);
             self.log_index.push(u32::try_from(at).unwrap_or(u32::MAX));
         }
+        // Applying the writes in this order leaves every slot and account as
+        // the block did: the last writer in block order wins.
+        let diff = Arc::make_mut(&mut self.diff);
+        diff.storage.sort_by_key(|w| w.at);
+        diff.accounts.sort_by_key(|a| a.at);
+        diff.authorizations.sort_by_key(|a| (a.txn_index, a.index));
     }
 }
 
@@ -148,18 +179,30 @@ pub enum MissingReason {
     Fallback,
 }
 
+/// A proposal that finished executing (`BLOCK_END`).
+#[derive(Debug, Clone)]
+pub struct Executed {
+    pub id: B32,
+    pub number: u64,
+    pub hash: B32,
+    /// Links the proposal to the block it builds on.
+    pub parent_hash: B32,
+    pub proposal_ns: u128,
+    pub start_ns: u64,
+    pub end_ns: u64,
+    pub complete: bool,
+    /// The watch set generation the proposal was copied with.
+    pub watch_gen: u64,
+    pub env: BlockEnv,
+    /// Its watched state changes, in block order (whole only when
+    /// `complete`); the same diff its `Final` or `Abandoned` carries.
+    pub diff: Arc<StateDiff>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Output {
     /// A proposal finished executing (Proposed state).
-    Executed {
-        id: B32,
-        number: u64,
-        hash: B32,
-        proposal_ns: u128,
-        start_ns: u64,
-        end_ns: u64,
-        complete: bool,
-    },
+    Executed(Box<Executed>),
     Voted {
         id: B32,
         number: u64,
@@ -178,6 +221,11 @@ pub enum Output {
         number: u64,
         t_ns: u64,
     },
+    /// The reader lost events (a gap, an expired payload, a reopened ring)
+    /// or the writer could not record one: state followed from the ring is
+    /// no longer known to be whole. The affected heights still come out as
+    /// `Missing`; this says so at once.
+    Lost,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -260,6 +308,7 @@ impl Tracker {
         if let Some(b) = self.current.take().and_then(|id| self.blocks.get_mut(&id)) {
             b.incomplete = true;
         }
+        self.out.push(Output::Lost);
     }
 
     /// Advances time-based decisions (`finalize_wait_ns`) when no event arrives.
@@ -309,20 +358,51 @@ impl Tracker {
                     }
                 }
             }
+            Event::Storage(w) => {
+                if let Some(b) = self.current_mut() {
+                    if b.places(&w.at) {
+                        Arc::make_mut(&mut b.diff).storage.push(*w);
+                    } else {
+                        b.incomplete = true;
+                    }
+                }
+            }
+            Event::Account(a) => {
+                if let Some(b) = self.current_mut() {
+                    if b.places(&a.at) {
+                        Arc::make_mut(&mut b.diff).accounts.push(*a);
+                    } else {
+                        b.incomplete = true;
+                    }
+                }
+            }
+            Event::Authorization(a) => {
+                if let Some(b) = self.current_mut() {
+                    if (a.txn_index as usize) < b.txns.len() {
+                        Arc::make_mut(&mut b.diff).authorizations.push(*a);
+                    } else {
+                        b.incomplete = true;
+                    }
+                }
+            }
             Event::BlockEnd { hash, gas_used } => {
                 let require_headers = self.cfg.require_headers;
                 if let Some(b) = self.current.take().and_then(|id| self.blocks.get_mut(&id)) {
                     b.end = Some(BlockEnd { hash, gas_used, end_ns: t });
                     b.seal(require_headers);
-                    self.out.push(Output::Executed {
+                    self.out.push(Output::Executed(Box::new(Executed {
                         id: b.start.id,
                         number: b.start.number,
                         hash,
+                        parent_hash: b.start.parent_hash,
                         proposal_ns: b.start.proposal_ns,
                         start_ns: b.start_ns,
                         end_ns: t,
                         complete: b.is_complete(),
-                    });
+                        watch_gen: b.start.watch_gen,
+                        env: b.start.env(),
+                        diff: Arc::clone(&b.diff),
+                    })));
                 }
                 self.advance(t);
             }
@@ -347,6 +427,7 @@ impl Tracker {
                 if let Some(b) = self.current_mut() {
                     b.incomplete = true;
                 }
+                self.out.push(Output::Lost);
             }
         }
     }

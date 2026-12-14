@@ -12,6 +12,9 @@ pub mod follow;
 #[cfg(target_os = "linux")]
 pub mod sdk;
 
-pub use event::{hex, Addr, BlockStart, Event, Log, TxnHeader, TxnOutput, B32};
-pub use tracker::{Block, Config, MissingReason, Output, Stats, Tracker};
-pub use watch::{TopicFilter, WatchSet};
+pub use event::{
+    hex, AccessAt, AccountChange, Addr, Authorization, BlockEnv, BlockStart, Event, Log, StateDiff, StorageWrite,
+    TxnHeader, TxnOutput, B32,
+};
+pub use tracker::{Block, Config, Executed, MissingReason, Output, Stats, Tracker};
+pub use watch::{grow, StateFilter, TopicFilter, WatchSet};

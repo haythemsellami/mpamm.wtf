@@ -1,5 +1,5 @@
 use super::*;
-use crate::event::{Log, TxnHeader, TxnOutput};
+use crate::event::{AccountChange, Authorization, Log, StorageWrite, TxnHeader, TxnOutput};
 
 const WAIT: u64 = 2_000_000_000;
 
@@ -29,6 +29,9 @@ fn start(n: u64, variant: u8, parent: B32, txns: u32) -> Event {
         base_fee: 100,
         gas_limit: 30_000_000,
         txn_count: txns,
+        beneficiary: [5; 20],
+        prev_randao: [6; 32],
+        watch_gen: 0,
     }))
 }
 
@@ -71,14 +74,13 @@ fn block(t: &mut Tracker, n: u64, variant: u8, at: u64) {
 fn summary(outs: &[Output]) -> Vec<String> {
     outs.iter()
         .map(|o| match o {
-            Output::Executed { number, complete, .. } => {
-                format!("exec {number}{}", if *complete { "" } else { " incomplete" })
-            }
+            Output::Executed(e) => format!("exec {}{}", e.number, if e.complete { "" } else { " incomplete" }),
             Output::Voted { number, .. } => format!("voted {number}"),
             Output::Final(b) => format!("final {} v{}", b.start.number, b.start.id[31]),
             Output::Missing { number, reason } => format!("missing {number} {reason:?}"),
             Output::Abandoned(b) => format!("abandoned {} v{}", b.start.number, b.start.id[31]),
             Output::Verified { number, .. } => format!("verified {number}"),
+            Output::Lost => "lost".to_string(),
         })
         .collect()
 }
@@ -330,4 +332,229 @@ fn every_height_is_reported_exactly_once_in_order() {
     // Heights touched by the gap are the only missing ones; lost
     // finalizations were recovered from parent hashes.
     assert_eq!(t.stats().missing, (1..=200).filter(|n| n % 41 == 0).count() as u64);
+}
+
+const POOL: [u8; 20] = [0x70; 20];
+const SLOT: B32 = [0x51; 32];
+
+fn word(x: u8) -> B32 {
+    let mut w = [0u8; 32];
+    w[31] = x;
+    w
+}
+
+fn at(context: u8, txn: Option<u32>, index: u32) -> AccessAt {
+    AccessAt { context, txn, account: 0, index }
+}
+
+fn write(context: u8, txn: Option<u32>, key: B32, start: u8, end: u8) -> Event {
+    Event::Storage(Box::new(StorageWrite {
+        at: at(context, txn, 0),
+        address: POOL,
+        key,
+        start: word(start),
+        end: word(end),
+    }))
+}
+
+fn tx_write(txn: u32, start: u8, end: u8) -> Event {
+    write(AccessAt::TRANSACTION, Some(txn), SLOT, start, end)
+}
+
+fn balance(txn: u32, before: u8, after: u8) -> Event {
+    Event::Account(Box::new(AccountChange {
+        at: at(AccessAt::TRANSACTION, Some(txn), 0),
+        address: POOL,
+        prestate_nonce: 1,
+        prestate_balance: word(before),
+        code_hash: [0xc0; 32],
+        balance: Some(word(after)),
+        nonce: None,
+    }))
+}
+
+fn executed(outs: &[Output]) -> &Executed {
+    outs.iter()
+        .find_map(|o| match o {
+            Output::Executed(e) => Some(&**e),
+            _ => None,
+        })
+        .expect("executed")
+}
+
+/// What a slot holds after applying the writes in the order given.
+fn last_value(writes: &[StorageWrite]) -> Option<B32> {
+    writes.iter().rev().find(|w| w.address == POOL && w.key == SLOT).map(|w| w.end)
+}
+
+#[test]
+fn state_writes_of_parallel_transactions_come_out_in_block_order() {
+    let mut t = Tracker::new(Config::default(), None);
+    let mut s = start(10, 0, hash(9, 0), 4);
+    if let Event::BlockStart(b) = &mut s {
+        b.watch_gen = 7;
+    }
+    t.handle(s, 0);
+    // Monad commits transactions as their parallel executions validate: the
+    // ring has transaction 3's write first, the block prologue's in the
+    // middle and transaction 0's last. Block order is prologue, 0, 1, 2, 3,
+    // epilogue, and each write starts from the previous one's end.
+    t.handle(tx_write(3, 4, 9), 1);
+    t.handle(balance(2, 50, 40), 2);
+    t.handle(tx_write(1, 2, 3), 3);
+    t.handle(write(AccessAt::PROLOGUE, None, SLOT, 0, 1), 4);
+    t.handle(write(AccessAt::EPILOGUE, None, SLOT, 9, 10), 5);
+    t.handle(balance(0, 60, 50), 6);
+    t.handle(tx_write(2, 3, 4), 7);
+    t.handle(tx_write(0, 1, 2), 8);
+    t.handle(
+        Event::Authorization(Box::new(Authorization { txn_index: 3, index: 1, authority: POOL, delegate: [0xde; 20] })),
+        9,
+    );
+    t.handle(
+        Event::Authorization(Box::new(Authorization { txn_index: 1, index: 0, authority: POOL, delegate: [0; 20] })),
+        10,
+    );
+    for i in 0..4 {
+        t.handle(out(i, 0), 11);
+    }
+    t.handle(end(10, 0), 12);
+    let outs = t.take();
+    let e = executed(&outs);
+    assert!(e.complete);
+    assert_eq!(e.watch_gen, 7, "stamped with the generation it was copied with");
+    assert_eq!(e.parent_hash, hash(9, 0));
+    let diff = e.diff.clone();
+    assert_eq!(
+        e.env,
+        BlockEnv {
+            number: 10,
+            timestamp: 1_700_000_010,
+            beneficiary: [5; 20],
+            prev_randao: [6; 32],
+            base_fee: 100,
+            gas_limit: 30_000_000,
+        }
+    );
+    let chain: Vec<(u8, u8)> = diff.storage.iter().map(|w| (w.start[31], w.end[31])).collect();
+    assert_eq!(chain, [(0, 1), (1, 2), (2, 3), (3, 4), (4, 9), (9, 10)], "block order: each write starts at the last");
+    assert_eq!(last_value(&diff.storage), Some(word(10)), "the epilogue's write is the last");
+    let balances: Vec<(u8, u8)> =
+        diff.accounts.iter().map(|a| (a.prestate_balance[31], a.balance.unwrap()[31])).collect();
+    assert_eq!(balances, [(60, 50), (50, 40)]);
+    let auths: Vec<(u32, u32)> = diff.authorizations.iter().map(|a| (a.txn_index, a.index)).collect();
+    assert_eq!(auths, [(1, 0), (3, 1)]);
+
+    // The final block carries the very same diff and generation.
+    t.handle(fin(10, 0), 20);
+    let outs = t.take();
+    let Some(Output::Final(b)) = outs.iter().find(|o| matches!(o, Output::Final(_))) else { panic!("no final") };
+    assert!(Arc::ptr_eq(&b.diff, &diff));
+    assert_eq!(b.start.watch_gen, 7);
+}
+
+#[test]
+fn a_state_access_the_block_cannot_place_makes_it_incomplete() {
+    let cases: Vec<(&str, Event)> = vec![
+        ("transaction index out of range", tx_write(2, 0, 1)),
+        ("transaction access without an index", write(AccessAt::TRANSACTION, None, SLOT, 0, 1)),
+        ("prologue access with an index", write(AccessAt::PROLOGUE, Some(0), SLOT, 0, 1)),
+        ("unknown context", write(3, None, SLOT, 0, 1)),
+        ("account change out of range", balance(5, 1, 2)),
+        (
+            "authorization out of range",
+            Event::Authorization(Box::new(Authorization { txn_index: 2, index: 0, authority: POOL, delegate: POOL })),
+        ),
+    ];
+    for (what, ev) in cases {
+        let mut t = Tracker::new(Config::default(), None);
+        t.handle(start(10, 0, hash(9, 0), 2), 0);
+        t.handle(tx_write(0, 0, 1), 1);
+        t.handle(ev, 2);
+        t.handle(out(0, 0), 3);
+        t.handle(out(1, 0), 4);
+        t.handle(end(10, 0), 5);
+        t.handle(fin(10, 0), 6);
+        let outs = t.take();
+        assert!(!executed(&outs).complete, "{what}: executed incomplete");
+        assert_eq!(finals(&outs), ["missing 10 Incomplete"], "{what}");
+    }
+}
+
+#[test]
+fn competing_proposals_keep_their_own_diffs_and_the_loser_is_abandoned_with_its_own() {
+    let mut t = Tracker::new(Config::default(), None);
+    // Two proposals at height 10 write the same slot differently; a child
+    // of the first is executed before the second wins.
+    t.handle(start(10, 1, hash(9, 0), 1), 0);
+    t.handle(tx_write(0, 0, 11), 1);
+    t.handle(out(0, 0), 2);
+    t.handle(end(10, 1), 3);
+    t.handle(start(11, 1, hash(10, 1), 1), 4);
+    t.handle(tx_write(0, 11, 12), 5);
+    t.handle(out(0, 0), 6);
+    t.handle(end(11, 1), 7);
+    t.handle(start(10, 2, hash(9, 0), 1), 8);
+    t.handle(tx_write(0, 0, 22), 9);
+    t.handle(out(0, 0), 10);
+    t.handle(end(10, 2), 11);
+    let execs: Vec<(u64, B32, Option<B32>)> = t
+        .take()
+        .iter()
+        .filter_map(|o| match o {
+            Output::Executed(e) => Some((e.number, e.parent_hash, last_value(&e.diff.storage))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        execs,
+        [(10, hash(9, 0), Some(word(11))), (11, hash(10, 1), Some(word(12))), (10, hash(9, 0), Some(word(22)))]
+    );
+
+    t.handle(fin(10, 2), 20);
+    let outs = t.take();
+    let mut abandoned = Vec::new();
+    for o in &outs {
+        match o {
+            Output::Final(b) => assert_eq!(last_value(&b.diff.storage), Some(word(22)), "the winner's own write"),
+            Output::Abandoned(b) => abandoned.push((b.start.number, last_value(&b.diff.storage))),
+            _ => {}
+        }
+    }
+    assert_eq!(abandoned, [(10, Some(word(11)))]);
+    // The child of the loser is abandoned once its own height finalizes.
+    block(&mut t, 11, 0, 30);
+    t.handle(fin(11, 0), 40);
+    let lost_child: Vec<_> = t
+        .take()
+        .into_iter()
+        .filter_map(|o| match o {
+            Output::Abandoned(b) => Some((b.start.number, b.start.id[31], last_value(&b.diff.storage))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lost_child, [(11, 1, Some(word(12)))]);
+}
+
+#[test]
+fn lost_events_are_reported_at_once() {
+    let mut t = Tracker::new(Config::default(), None);
+    t.handle(start(10, 0, hash(9, 0), 1), 0);
+    t.handle(tx_write(0, 0, 1), 1);
+    t.gap();
+    assert_eq!(summary(&t.take()), ["lost"]);
+    // Events after the gap belong to a block whose start was lost: none of
+    // them lands on another block's diff.
+    t.handle(tx_write(0, 1, 2), 2);
+    t.handle(out(0, 0), 3);
+    t.handle(end(10, 0), 4);
+    assert!(t.take().is_empty(), "no executed output for a block that lost its tail");
+
+    t.handle(start(11, 0, hash(10, 0), 1), 10);
+    t.handle(Event::RecordError, 11);
+    t.handle(out(0, 0), 12);
+    t.handle(end(11, 0), 13);
+    let outs = t.take();
+    assert_eq!(summary(&outs), ["lost", "exec 11 incomplete"]);
+    assert_eq!(t.stats().record_errors, 1);
 }

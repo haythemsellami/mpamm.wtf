@@ -115,8 +115,8 @@ impl App {
     fn consume(&mut self) {
         for o in self.tracker.take() {
             match o {
-                Output::Executed { number, .. } => self.newest = Some(self.newest.map_or(number, |n| n.max(number))),
-                Output::Voted { .. } => {}
+                Output::Executed(e) => self.newest = Some(self.newest.map_or(e.number, |n| n.max(e.number))),
+                Output::Voted { .. } | Output::Lost => {}
                 Output::Final(b) => {
                     self.awaiting.insert(b.start.number, (Line::from_block(&b, "final"), b.start_ns, Instant::now()));
                 }

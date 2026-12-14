@@ -123,6 +123,9 @@ fn ring_block(n: u64, swaps: u32) -> Box<Block> {
             base_fee: 100,
             gas_limit: 1,
             txn_count: swaps,
+            beneficiary: [0; 20],
+            prev_randao: [0; 32],
+            watch_gen: 0,
         })),
         0,
     );

@@ -262,14 +262,15 @@ impl Pipeline {
     /// and each venue's exact quote-update gas.
     /// Rebuilds the watch set from the venues; when it grew, publishes it and
     /// has every block up to well past `number` read over RPC with it (the
-    /// reader runs a few blocks ahead of the pipeline).
+    /// reader runs a few blocks ahead of the pipeline). Merged into the
+    /// published set, never stored over it: the state mirror grows it too.
     fn grow_watch(&self, number: u64) -> bool {
         let Ok(w) = watch_of(&self.venues) else { return false };
-        if w == **self.watch.load() {
+        let (generation, grew) = mpamm_ring::grow(&self.watch, &w);
+        if !grew {
             return false;
         }
-        tracing::info!(target: "pipeline", "watch set grew to {} log address(es) at block {number}", w.logs.len());
-        self.watch.store(Arc::new(w));
+        tracing::info!(target: "pipeline", "watch set {generation} grew to {} log address(es) at block {number}", w.logs.len());
         self.refetch_through.fetch_max(number + 64, Ordering::Relaxed);
         true
     }

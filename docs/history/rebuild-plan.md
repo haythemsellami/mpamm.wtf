@@ -523,8 +523,16 @@ logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
       workspace already resolves `alloy-primitives` / `alloy-sol-types` 1.7.3: no bump and no
       Dockerfile or CI change. It adds 89 crates to the lock (`alloy-consensus` / `alloy-eips`
       2.8, pure-Rust `ark-bn254`, no gmp) and moves none
-- [ ] Measure `STORAGE_ACCESS` / `ACCOUNT_ACCESS` event volume on the live host with
-      `mpamm-reader`
+- [x] Measure `STORAGE_ACCESS` / `ACCOUNT_ACCESS` event volume on the live host with
+      `mpamm-reader`. 2026-12-14, node `v0.16.7` with only `--exec-event-ring`: the
+      `v0.16.5` crates match the ring's schema hash with 0 gaps across 397 blocks;
+      `STORAGE_ACCESS`, `ACCOUNT_ACCESS` and `TXN_AUTH_LIST_ENTRY` are emitted. Transaction
+      accesses always carry `txn_idx`; `BLOCK_PROLOGUE` has none (2 storage and 3 account
+      accesses on system addresses) and `BLOCK_EPILOGUE` none at all. Every `modified`
+      write has `start != end` and no transient one appeared; `code_hash` is never zero.
+      Known venue pools take ~10.4 writes a block (10.6 distinct slots mean, p99 23, max
+      29) plus 2.9 on registry tokens; decoding and bucketing cost the reader p50
+      87–134 µs a block
 - [x] Introduce `CallExecutor` in `mpamm-core` (`call_batch(&[CallSpec], BlockRef)`) and
       `RpcExecutor` in `mpamm-chain`; switch `QuoteCx.rpc` → `QuoteCx.exec`,
       `venues/src/chain.rs`, `quotes::Engine`, and `quotes::Depth` with zero behavior change.
@@ -536,18 +544,25 @@ logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
       on the public node matched the base build's rows at the same block for all 11. Fallback
       mode now also starts depth passes on the hosted heads (a watched curve used to freeze
       until the ring came back)
-- [ ] Extend `mpamm-ring`:
-  - [ ] Add `StateFilter` (`AllSlots` for propAMM pools/oracles/vaults, `Slots(HashSet<B32>)`
+- [x] Extend `mpamm-ring`. Done 2026-12-14: the SDK's recorded snapshot (30 re-executed
+      blocks, 14,246 storage writes, 25,530 account accesses) replays with every slot's
+      writes and every account's balance and nonce chaining from one access to the next,
+      within and across blocks. That snapshot already delivers transactions in block order;
+      the sort is the guarantee, not a fix observed there
+  - [x] Add `StateFilter` (`AllSlots` for propAMM pools/oracles/vaults, `Slots(HashSet<B32>)`
         for shared mega-contracts like `USDC`, `WMON`, and Uniswap v4 `PoolManager`) plus
-        monotonic `watch_gen` on `WatchSet`
-  - [ ] Swap `WATCH` strictly at `BLOCK_START` (removing `follow.rs`'s 10 ms mid-block swap)
+        monotonic `watch_gen` on `WatchSet`. Every publisher (discovery, rediscovery, the
+        mirror) goes through one atomic `grow`, which takes a new generation only when the
+        set grew
+  - [x] Swap `WATCH` strictly at `BLOCK_START` (removing `follow.rs`'s 10 ms mid-block swap)
         and stamp `watch_gen` on `Block` and `Output::Executed`
-  - [ ] Forward `desc.info().flow_info.txn_idx` into `sdk::pick`, filter out
+  - [x] Forward `desc.info().flow_info.txn_idx` into `sdk::pick`, filter out
         `!modified || transient` storage events, watch `TXN_AUTH_LIST_ENTRY` for EIP-7702
         changes, and capture `beneficiary` + `prev_randao` in `BlockStart`
-  - [ ] Sort per-block state diffs in `Tracker::seal` by `(access_context, txn_idx,
+  - [x] Sort per-block state diffs in `Tracker::seal` by `(access_context, txn_idx,
         access_index)` before emitting `Output::Executed` (unit tests for out-of-order txns,
-        forks, and ring gaps)
+        forks, and ring gaps). An access the block can't place makes it incomplete, and a
+        gap, expired payload, reopen or record error also emits `Output::Lost` at once
 - [ ] Build `service/crates/evm/` (`mpamm-evm`):
   - [ ] `StateMirror`: `FinalizedBase` + per-proposal `ProposedOverlay` chain keyed by
         `block_id` / `parent_hash`, immutable `CodeStore` by `code_hash`, 256-block hash

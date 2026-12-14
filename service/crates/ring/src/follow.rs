@@ -3,8 +3,10 @@
 //! which must not block (an unbounded channel).
 //!
 //! Reopens a recreated ring (node restart), positions itself for the
-//! tracker's next height on every (re)open, applies a new watch set as soon
-//! as the pipeline publishes one, and keeps live numbers in `FollowStats`.
+//! tracker's next height on every (re)open, applies a newly published watch
+//! set at the next `BLOCK_START` (never mid-block: a block is copied with one
+//! set, whose generation it carries), and keeps live numbers in
+//! `FollowStats`.
 
 use std::{
     path::PathBuf,
@@ -88,7 +90,18 @@ pub fn follow(
         let mut second_at = Instant::now();
 
         loop {
-            match sdk::poll(&mut reader) {
+            let before = Arc::as_ptr(&applied);
+            let polled = sdk::poll_watched(&mut reader, watch, &mut applied);
+            if !std::ptr::eq(before, Arc::as_ptr(&applied)) {
+                tracing::info!(
+                    target: "ring",
+                    "watch set {} from this block: {} log address(es), {} state account(s)",
+                    applied.watch_gen,
+                    applied.logs.len(),
+                    applied.state.len()
+                );
+            }
+            match polled {
                 Polled::Event { seqno, t_ns, event } => {
                     last_seqno = seqno;
                     stats.saw(seqno);
@@ -135,12 +148,6 @@ pub fn follow(
                 tracker.tick(now_ms() * 1_000_000);
                 for o in tracker.take() {
                     alive &= sink(o);
-                }
-                let current = watch.load();
-                if !Arc::ptr_eq(&current, &applied) {
-                    applied = current.clone();
-                    sdk::set_watch(applied.clone());
-                    tracing::info!(target: "ring", "watch set updated: {} log addresses", applied.logs.len());
                 }
                 if !alive || stop.load(Ordering::Relaxed) {
                     break 'outer;

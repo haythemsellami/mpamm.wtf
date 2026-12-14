@@ -109,8 +109,9 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                 follow(&cfg, tracker, &watch, &ring_stats, &stop, |o| match o {
                     Output::Final(b) => tx.send(Input::Final(b)).is_ok(),
                     Output::Missing { number, reason } => tx.send(Input::Missing { number, reason }).is_ok(),
-                    Output::Executed { id, number, hash, proposal_ns, .. } => {
-                        let _ = exec_tx.send((mpamm_core::BlockRef { number, id, hash }, proposal_ns));
+                    Output::Executed(e) => {
+                        let _ = exec_tx
+                            .send((mpamm_core::BlockRef { number: e.number, id: e.id, hash: e.hash }, e.proposal_ns));
                         true
                     }
                     _ => true,
@@ -423,17 +424,18 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                 }
                 discover_all(&rediscover_venues, &local, rediscover_hot.as_ref(), registry, false).await;
                 match watch_of(&rediscover_venues) {
-                    Ok(w) if w != **rediscover_watch.load() => {
+                    Ok(w) => {
                         let newest = rediscover_ring.newest_block.load(Ordering::Relaxed);
-                        refetch.fetch_max(newest + 3, Ordering::Relaxed);
-                        tracing::info!(
-                            "watch set grew to {} log address(es); blocks through {} read over RPC",
-                            w.logs.len(),
-                            newest + 3
-                        );
-                        rediscover_watch.store(Arc::new(w));
+                        let (generation, grew) = mpamm_ring::grow(&rediscover_watch, &w);
+                        if grew {
+                            refetch.fetch_max(newest + 3, Ordering::Relaxed);
+                            tracing::info!(
+                                "watch set {generation} grew to {} log address(es); blocks through {} read over RPC",
+                                w.logs.len(),
+                                newest + 3
+                            );
+                        }
                     }
-                    Ok(_) => {}
                     Err(e) => tracing::warn!("watch set after rediscovery: {e}; keeping the current one"),
                 }
             }
