@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use crate::{parse_b32, quantity, Rpc, RpcError, DATA_BYTES, MESSAGE_CHARS};
 
 /// One read-only call, as `eth_call` runs it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CallSpec {
     /// The caller and origin. `None` is `eth_call`'s default, the zero
     /// address, which Metric v1's attributed oracles require; Lunarbase's

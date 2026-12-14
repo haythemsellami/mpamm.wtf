@@ -1,0 +1,792 @@
+//! The mirror and the executor against a fake chain: a world per block hash
+//! (what the node would read there), proposals and final blocks handed to
+//! the mirror as the ring's tracker hands them, each diff holding only what
+//! the watch set copied when the block started. Calls run on the real
+//! `monad-evm2`, over small hand-assembled contracts.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+use alloy_primitives::{hex, keccak256, Address, Bytes, B256, U256};
+use arc_swap::ArcSwap;
+use async_trait::async_trait;
+use mpamm_chain::{call_outcome, RpcError};
+use mpamm_core::{BlockRef, CallExecutor, CallOutcome, CallSpec, VenueError};
+use mpamm_ring::{
+    tracker::BlockEnd, AccessAt, AccountChange, Authorization, Block, BlockStart, Executed, MissingReason, Output,
+    StateDiff, StateFilter, StorageWrite, WatchSet,
+};
+use parking_lot::Mutex;
+
+use crate::{Evm, EvmConfig, EvmExecutor, Fetch, Fetched, Mismatch, StateMirror};
+
+// Contracts.
+
+/// Returns the word in the slot its calldata names.
+const SLOT_OF_ARG: &[u8] = &[0x5f, 0x35, 0x54, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3];
+/// Returns CALLER, then ORIGIN.
+const WHO: &[u8] = &[0x33, 0x5f, 0x52, 0x32, 0x60, 0x20, 0x52, 0x60, 0x40, 0x5f, 0xf3];
+/// Returns TIMESTAMP.
+const CLOCK: &[u8] = &[0x42, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3];
+/// Returns BLOCKHASH(NUMBER - 1).
+const PARENT: &[u8] = &[0x60, 0x01, 0x43, 0x03, 0x40, 0x5f, 0x52, 0x60, 0x20, 0x5f, 0xf3];
+/// Jumps to itself until out of gas.
+const SPIN: &[u8] = &[0x5b, 0x5f, 0x56];
+/// INVALID.
+const BAD: &[u8] = &[0xfe];
+/// STATICCALLs the contract its slot 0 names with its own calldata, and
+/// returns the first word of the answer.
+const PROXY: &[u8] =
+    &[0x36, 0x5f, 0x5f, 0x37, 0x60, 0x20, 0x5f, 0x36, 0x5f, 0x5f, 0x54, 0x5a, 0xfa, 0x50, 0x60, 0x20, 0x5f, 0xf3];
+
+/// `revert(data)` for data shorter than 256 bytes.
+fn reverting(data: &[u8]) -> Vec<u8> {
+    let len = u8::try_from(data.len()).unwrap();
+    let mut code = vec![0x60, len, 0x60, 10, 0x5f, 0x39, 0x60, len, 0x5f, 0xfd];
+    code.extend_from_slice(data);
+    code
+}
+
+/// `Error(string)` revert data.
+fn error_string(reason: &str) -> Vec<u8> {
+    let mut d = vec![0x08, 0xc3, 0x79, 0xa0];
+    d.extend(word(32));
+    d.extend(word(reason.len() as u64));
+    let mut text = reason.as_bytes().to_vec();
+    text.resize(reason.len().div_ceil(32) * 32, 0);
+    d.extend(text);
+    d
+}
+
+fn word(v: u64) -> [u8; 32] {
+    U256::from(v).to_be_bytes()
+}
+
+fn a(n: u8) -> Address {
+    Address::repeat_byte(n)
+}
+
+fn call(to: Address, data: &[u8]) -> CallSpec {
+    CallSpec { from: None, to: to.into_array(), data: data.to_vec(), gas_limit: 8_000_000 }
+}
+
+fn slot_call(to: Address, slot: u64) -> CallSpec {
+    call(to, &word(slot))
+}
+
+fn returns(w: impl AsRef<[u8]>) -> CallOutcome {
+    CallOutcome::Return(w.as_ref().to_vec())
+}
+
+/// What the fake node answers when it isn't told otherwise.
+fn node_answer() -> CallOutcome {
+    returns(b"node")
+}
+
+// The chain.
+
+#[derive(Clone, Default)]
+struct World {
+    accounts: HashMap<Address, Fetched>,
+    storage: HashMap<(Address, U256), U256>,
+}
+
+impl World {
+    fn deploy(&mut self, at: Address, code: &[u8]) {
+        self.accounts.insert(at, Fetched { balance: U256::ZERO, nonce: 1, code: Bytes::copy_from_slice(code) });
+    }
+}
+
+/// What a read of the chain asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    Account(Address),
+    Slot(Address, U256),
+}
+
+#[derive(Default)]
+struct Chain {
+    worlds: Mutex<HashMap<B256, World>>,
+    /// Every read, with the block hash it was pinned to.
+    reads: Mutex<Vec<(B256, Read)>>,
+}
+
+impl Chain {
+    fn world(&self, at: B256) -> World {
+        self.worlds.lock().get(&at).cloned().unwrap_or_default()
+    }
+}
+
+impl Fetch for Chain {
+    fn accounts(&self, addrs: &[Address], at: B256) -> Result<Vec<Fetched>, String> {
+        let w = self.worlds.lock().get(&at).cloned().ok_or("no such block")?;
+        let mut reads = self.reads.lock();
+        Ok(addrs
+            .iter()
+            .map(|x| {
+                reads.push((at, Read::Account(*x)));
+                w.accounts.get(x).cloned().unwrap_or(Fetched { balance: U256::ZERO, nonce: 0, code: Bytes::new() })
+            })
+            .collect())
+    }
+
+    fn storage(&self, slots: &[(Address, U256)], at: B256) -> Result<Vec<U256>, String> {
+        let w = self.worlds.lock().get(&at).cloned().ok_or("no such block")?;
+        let mut reads = self.reads.lock();
+        Ok(slots
+            .iter()
+            .map(|(x, k)| {
+                reads.push((at, Read::Slot(*x, *k)));
+                w.storage.get(&(*x, *k)).copied().unwrap_or_default()
+            })
+            .collect())
+    }
+}
+
+type Answer = Box<dyn Fn(&World, &CallSpec, &BlockRef) -> CallOutcome + Send + Sync>;
+
+/// The local node: answers what it's asked from the world at the block.
+struct Node {
+    chain: Arc<Chain>,
+    answer: Answer,
+    calls: Mutex<Vec<(u64, CallSpec)>>,
+    storage_reads: AtomicUsize,
+}
+
+#[async_trait]
+impl CallExecutor for Node {
+    async fn call_batch(&self, calls: &[CallSpec], block: BlockRef) -> Result<Vec<CallOutcome>, VenueError> {
+        let w = self.chain.world(B256::from(block.hash));
+        self.calls.lock().extend(calls.iter().map(|c| (block.number, c.clone())));
+        Ok(calls.iter().map(|c| (self.answer)(&w, c, &block)).collect())
+    }
+
+    async fn storage_batch(
+        &self,
+        reads: &[([u8; 20], [u8; 32])],
+        block: BlockRef,
+    ) -> Result<Vec<Result<[u8; 32], String>>, VenueError> {
+        let w = self.chain.world(B256::from(block.hash));
+        self.storage_reads.fetch_add(reads.len(), Ordering::Relaxed);
+        Ok(reads
+            .iter()
+            .map(|(x, k)| {
+                Ok(w.storage
+                    .get(&(Address::from(*x), U256::from_be_bytes(*k)))
+                    .copied()
+                    .unwrap_or_default()
+                    .to_be_bytes())
+            })
+            .collect())
+    }
+
+    fn label(&self) -> &str {
+        "local"
+    }
+}
+
+/// A change a block makes.
+enum W {
+    Slot(Address, u64, u64),
+    /// The account's code becomes this, by a path the ring doesn't report
+    /// (a later access names the new code hash).
+    Code(Address, &'static [u8]),
+    /// An EIP-7702 authorization by the account, delegating to the other.
+    Delegate(Address, Address),
+}
+
+fn id(n: u8) -> [u8; 32] {
+    [n; 32]
+}
+
+/// A block's hash, unlike its consensus id.
+fn hash(n: u8) -> B256 {
+    let mut h = [n; 32];
+    h[0] = 0xee;
+    B256::from(h)
+}
+
+struct Net {
+    chain: Arc<Chain>,
+    watch: Arc<ArcSwap<WatchSet>>,
+    mirror: Arc<StateMirror>,
+    node: Arc<Node>,
+    evm: Arc<Evm>,
+    blocks: Mutex<HashMap<u8, (BlockStart, Arc<StateDiff>)>>,
+    finals: Mutex<HashSet<B256>>,
+    demotions: Arc<Mutex<Vec<Mismatch>>>,
+}
+
+impl Net {
+    /// Block 1 (height 100, timestamp 1000) holds `genesis` and is final.
+    fn new(genesis: World, shared: &[Address], sample: f64, answer: Answer) -> Self {
+        let chain = Arc::new(Chain::default());
+        let watch = Arc::new(ArcSwap::from_pointee(WatchSet { txn_headers: true, ..WatchSet::default() }));
+        let mirror = StateMirror::new(watch.clone(), chain.clone(), shared.iter().map(|x| x.into_array()));
+        let node = Arc::new(Node {
+            chain: chain.clone(),
+            answer,
+            calls: Mutex::default(),
+            storage_reads: AtomicUsize::new(0),
+        });
+        let demotions = Arc::new(Mutex::new(Vec::new()));
+        let seen = demotions.clone();
+        let evm = Evm::new(mirror.clone(), node.clone(), EvmConfig { threads: 2, shadow_sample: sample }, move |m| {
+            seen.lock().push(m.clone())
+        });
+        let net =
+            Self { chain, watch, mirror, node, evm, blocks: Mutex::default(), finals: Mutex::default(), demotions };
+        net.chain.worlds.lock().insert(hash(1), genesis);
+        net.add(1, 100, B256::ZERO, 1000, StateDiff::default(), 0);
+        net.finalize(1);
+        net
+    }
+
+    /// Hands the mirror proposal `n` (its world already recorded).
+    fn add(&self, n: u8, number: u64, parent: B256, ts: u64, diff: StateDiff, txns: u32) -> BlockRef {
+        let start = BlockStart {
+            id: id(n),
+            number,
+            round: number,
+            epoch: 1,
+            proposal_ns: 0,
+            author: [0; 33],
+            parent_hash: parent.0,
+            timestamp: ts,
+            base_fee: 100_000_000_000,
+            gas_limit: 200_000_000,
+            txn_count: txns,
+            beneficiary: [0xbe; 20],
+            prev_randao: [0x77; 32],
+            // As the reader stamps it: the set it copies the block with.
+            watch_gen: self.watch.load().watch_gen,
+        };
+        let diff = Arc::new(diff);
+        self.blocks.lock().insert(n, (start.clone(), diff.clone()));
+        self.mirror.apply(&Output::Executed(Box::new(Executed {
+            id: start.id,
+            number,
+            hash: hash(n).0,
+            parent_hash: parent.0,
+            proposal_ns: 0,
+            start_ns: 0,
+            end_ns: 0,
+            complete: true,
+            watch_gen: start.watch_gen,
+            env: start.env(),
+            diff,
+        })));
+        BlockRef { number, id: id(n), hash: hash(n).0 }
+    }
+
+    /// Proposal `n` on `parent` making `writes`, its diff what the watch
+    /// set copies now.
+    fn propose(&self, n: u8, parent: u8, ts: u64, writes: &[W]) -> BlockRef {
+        let number = self.blocks.lock()[&parent].0.number + 1;
+        let mut world = self.chain.world(hash(parent));
+        let watching = self.watch.load();
+        let mut diff = StateDiff::default();
+        for (txn, w) in writes.iter().enumerate() {
+            let at = AccessAt { context: AccessAt::TRANSACTION, txn: Some(txn as u32), account: 0, index: 0 };
+            match *w {
+                W::Slot(x, k, v) => {
+                    let (key, end) = (U256::from(k), U256::from(v));
+                    let start = world.storage.insert((x, key), end).unwrap_or_default();
+                    if watching.wants_slot(&x.into_array(), &key.to_be_bytes()) {
+                        diff.storage.push(StorageWrite {
+                            at,
+                            address: x.into_array(),
+                            key: key.to_be_bytes(),
+                            start: start.to_be_bytes(),
+                            end: end.to_be_bytes(),
+                        });
+                    }
+                }
+                W::Code(x, code) => {
+                    let acct = world.accounts.entry(x).or_insert(Fetched {
+                        balance: U256::ZERO,
+                        nonce: 1,
+                        code: Bytes::new(),
+                    });
+                    acct.code = Bytes::from_static(code);
+                    if watching.wants_account(&x.into_array()) {
+                        diff.accounts.push(AccountChange {
+                            at,
+                            address: x.into_array(),
+                            prestate_nonce: acct.nonce,
+                            prestate_balance: acct.balance.to_be_bytes(),
+                            code_hash: keccak256(code).0,
+                            balance: None,
+                            nonce: None,
+                        });
+                    }
+                }
+                W::Delegate(x, to) => {
+                    let acct = world.accounts.entry(x).or_insert(Fetched {
+                        balance: U256::ZERO,
+                        nonce: 0,
+                        code: Bytes::new(),
+                    });
+                    acct.nonce += 1;
+                    acct.code = [&[0xef, 0x01, 0x00][..], to.as_slice()].concat().into();
+                    if watching.wants_account(&x.into_array()) {
+                        diff.authorizations.push(Authorization {
+                            txn_index: txn as u32,
+                            index: 0,
+                            authority: x.into_array(),
+                            delegate: to.into_array(),
+                        });
+                    }
+                }
+            }
+        }
+        self.chain.worlds.lock().insert(hash(n), world);
+        self.add(n, number, hash(parent), ts, diff, writes.len() as u32)
+    }
+
+    fn block(&self, n: u8) -> Block {
+        let (start, diff) = self.blocks.lock()[&n].clone();
+        Block {
+            start,
+            start_ns: 0,
+            end: Some(BlockEnd { hash: hash(n).0, gas_used: 0, end_ns: 0 }),
+            qc_ns: None,
+            finalized_ns: None,
+            rejected: false,
+            incomplete: false,
+            txns: Vec::new(),
+            logs: Vec::new(),
+            log_index: Vec::new(),
+            log_count: 0,
+            diff,
+        }
+    }
+
+    fn finalize(&self, n: u8) {
+        self.finals.lock().insert(hash(n));
+        self.mirror.apply(&Output::Final(Box::new(self.block(n))));
+    }
+
+    fn abandon(&self, n: u8) {
+        self.mirror.apply(&Output::Abandoned(Box::new(self.block(n))));
+    }
+
+    fn at(&self, n: u8) -> BlockRef {
+        let number = self.blocks.lock()[&n].0.number;
+        BlockRef { number, id: id(n), hash: hash(n).0 }
+    }
+
+    fn venue(&self, name: &str) -> Arc<EvmExecutor> {
+        self.evm.executor(name)
+    }
+
+    fn node_calls(&self) -> usize {
+        self.node.calls.lock().len()
+    }
+
+    fn reads(&self) -> usize {
+        self.chain.reads.lock().len()
+    }
+
+    fn reads_since(&self, from: usize) -> Vec<(B256, Read)> {
+        self.chain.reads.lock()[from..].to_vec()
+    }
+
+    fn stat(&self, venue: &str, f: impl Fn(&crate::VenueView) -> u64) -> u64 {
+        self.evm.view().venues.iter().find(|v| v.venue == venue).map(f).unwrap_or(0)
+    }
+
+    /// Runs `calls` once at block 1 (they find their state unfollowed and
+    /// the node answers), then makes block `n` on it, copied with the
+    /// grown watch set, final: from there the mirror serves them.
+    async fn warm(&self, exec: &EvmExecutor, calls: &[CallSpec], n: u8) -> BlockRef {
+        let asked = self.node_calls();
+        let got = exec.call_batch(calls, self.at(1)).await.unwrap();
+        assert!(got.iter().all(|o| *o == node_answer()), "{got:?}");
+        assert_eq!(self.node_calls(), asked + calls.len(), "unfollowed state: the node answers");
+        self.propose(n, 1, 1001, &[]);
+        self.finalize(n);
+        self.at(n)
+    }
+}
+
+fn default_answer() -> Answer {
+    Box::new(|_, _, _| node_answer())
+}
+
+async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runs_calls_as_monad_rpc_runs_eth_call() {
+    let mut g = World::default();
+    let reason = error_string("maker: balance");
+    let reverts = reverting(&reason);
+    for (n, code) in [(0x11, SLOT_OF_ARG), (0x12, WHO), (0x13, CLOCK), (0x14, PARENT), (0x15, SPIN), (0x16, BAD)] {
+        g.deploy(a(n), code);
+    }
+    g.deploy(a(0x17), &reverts);
+    g.storage.insert((a(0x11), U256::from(0)), U256::from(7));
+    g.storage.insert((a(0x11), U256::from(5)), U256::from(9));
+    let net = Net::new(g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    let caller = [0x42; 20];
+    let calls = vec![
+        slot_call(a(0x11), 0),
+        slot_call(a(0x11), 5),
+        call(a(0x12), &[]),
+        CallSpec { from: Some(caller), ..call(a(0x12), &[]) },
+        call(a(0x13), &[]),
+        call(a(0x14), &[]),
+        call(a(0x15), &[]),
+        call(a(0x16), &[]),
+        call(a(0x17), &[]),
+        // No code there: an empty answer.
+        call(a(0x18), &[1, 2, 3]),
+    ];
+    net.warm(&exec, &calls, 2).await;
+    let p = net.propose(3, 2, 1234, &[]);
+    let asked = net.node_calls();
+    let got = exec.call_batch(&calls, p).await.unwrap();
+    assert_eq!(net.node_calls(), asked, "every call in process");
+    assert_eq!(exec.label(), "evm");
+
+    let pair = |x: [u8; 32], y: [u8; 32]| [x, y].concat();
+    let mut caller_word = [0u8; 32];
+    caller_word[12..].copy_from_slice(&caller);
+    let out_of_gas = call_outcome(Err(RpcError::Rpc { code: -32603, message: "out of gas".into(), data: None }));
+    let worded = |message: &str, data: &[u8]| {
+        call_outcome(Err(RpcError::Rpc { code: 3, message: message.into(), data: Some(hex::encode_prefixed(data)) }))
+    };
+    let want = vec![
+        returns(word(7)),
+        returns(word(9)),
+        // The zero address is caller and origin by default.
+        returns(pair([0; 32], [0; 32])),
+        returns(pair(caller_word, caller_word)),
+        returns(word(1234)),
+        returns(hash(2)),
+        out_of_gas,
+        // As monad-rpc words any other halt.
+        worded("execution reverted", &[]),
+        worded("execution reverted: maker: balance", &reason),
+        returns([]),
+    ];
+    assert_eq!(got, want);
+    // A venue's error text is the node's, whoever ran the call.
+    assert_eq!(got[8].clone().into_result(), worded("execution reverted: maker: balance", &reason).into_result());
+    assert_eq!(
+        got[8].clone().into_result().unwrap_err(),
+        "rpc error 3: execution reverted: maker: balance (reverted: maker: balance)"
+    );
+
+    // At the final block itself, BLOCKHASH reads the recorded hashes.
+    assert_eq!(exec.call_batch(&[call(a(0x14), &[])], net.at(2)).await.unwrap(), vec![returns(hash(1))]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn storage_reads_come_from_the_mirror() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    g.storage.insert((a(0x11), U256::from(3)), U256::from(30));
+    let net = Net::new(g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    let reads = [(a(0x11).into_array(), word(3)), (a(0x11).into_array(), word(4))];
+    // Unfollowed: the node answers, and the slots are followed from now on.
+    let got = exec.storage_batch(&reads, net.at(1)).await.unwrap();
+    assert_eq!(got, vec![Ok(word(30)), Ok(word(0))]);
+    assert_eq!(net.node.storage_reads.load(Ordering::Relaxed), 2);
+    net.propose(2, 1, 1001, &[]);
+    net.finalize(2);
+    let p = net.propose(3, 2, 1002, &[W::Slot(a(0x11), 4, 44)]);
+    let got = exec.storage_batch(&reads, p).await.unwrap();
+    assert_eq!(got, vec![Ok(word(30)), Ok(word(44))], "the proposal's own write");
+    assert_eq!(net.node.storage_reads.load(Ordering::Relaxed), 2, "no read of the node's");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn views_follow_forks_and_drop_abandoned_proposals() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    g.storage.insert((a(0x11), U256::ZERO), U256::from(1));
+    let net = Net::new(g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    let slot0 = [slot_call(a(0x11), 0)];
+    net.warm(&exec, &slot0, 2).await;
+    let reads_from = net.reads();
+    let left = net.propose(3, 2, 1002, &[W::Slot(a(0x11), 0, 11)]);
+    let right = net.propose(4, 2, 1002, &[W::Slot(a(0x11), 0, 22)]);
+    let on_left = net.propose(5, 3, 1003, &[]);
+    let asked = net.node_calls();
+    assert_eq!(exec.call_batch(&slot0, left).await.unwrap(), vec![returns(word(11))]);
+    assert_eq!(exec.call_batch(&slot0, right).await.unwrap(), vec![returns(word(22))]);
+    assert_eq!(exec.call_batch(&slot0, on_left).await.unwrap(), vec![returns(word(11))], "inherits its parent");
+    assert_eq!(net.node_calls(), asked);
+
+    // The right one lost its height: nothing is served at it any more.
+    net.abandon(4);
+    assert_eq!(exec.call_batch(&slot0, right).await.unwrap(), vec![node_answer()]);
+    net.finalize(3);
+    assert_eq!(exec.call_batch(&slot0, on_left).await.unwrap(), vec![returns(word(11))]);
+    let next = net.propose(6, 5, 1004, &[]);
+    assert_eq!(exec.call_batch(&slot0, next).await.unwrap(), vec![returns(word(11))]);
+    let finals = net.finals.lock().clone();
+    for (at, read) in net.reads_since(reads_from) {
+        assert!(finals.contains(&at), "{read:?} read at a proposal");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn state_is_served_only_from_a_final_block_copied_while_watching_it() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    g.storage.insert((a(0x11), U256::ZERO), U256::from(1));
+    let net = Net::new(g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    let slot0 = [slot_call(a(0x11), 0)];
+    // Block 2 rewrites the slot before anything watches it.
+    let b2 = net.propose(2, 1, 1001, &[W::Slot(a(0x11), 0, 3)]);
+    let gen0 = net.watch.load().watch_gen;
+    let reads_from = net.reads();
+    assert_eq!(exec.call_batch(&slot0, b2).await.unwrap(), vec![node_answer()]);
+    // The call ran once on reads at its own block, to find what it reads;
+    // none of them is kept.
+    let found = net.reads_since(reads_from);
+    assert!(!found.is_empty() && found.iter().all(|(at, _)| *at == hash(2)), "{found:?}");
+    let w = net.watch.load();
+    assert!(w.watch_gen > gen0);
+    assert_eq!(w.state.get(&a(0x11).into_array()), Some(&StateFilter::AllSlots));
+    drop(w);
+
+    // Block 3 is copied with the new set; blocks 1 and 2 weren't.
+    net.propose(3, 2, 1002, &[W::Slot(a(0x11), 9, 4)]);
+    let b4 = net.propose(4, 3, 1003, &[]);
+    let reads_from = net.reads();
+    assert_eq!(exec.call_batch(&slot0, b4).await.unwrap(), vec![node_answer()], "the base predates the watch");
+    net.finalize(2);
+    assert_eq!(exec.call_batch(&slot0, b4).await.unwrap(), vec![node_answer()], "so does block 2");
+    assert!(net.reads_since(reads_from).is_empty(), "a warming call isn't run at all");
+    net.finalize(3);
+    let asked = net.node_calls();
+    // Read at block 3, a final block copied with the new set: block 2's
+    // write, which the ring never copied, is in it.
+    assert_eq!(exec.call_batch(&slot0, b4).await.unwrap(), vec![returns(word(3))]);
+    assert_eq!(net.node_calls(), asked);
+    let read = net.reads_since(reads_from);
+    assert!(read.contains(&(hash(3), Read::Slot(a(0x11), U256::ZERO))), "{read:?}");
+    assert!(read.iter().all(|(at, _)| *at == hash(3)), "{read:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_slot_is_read_at_once_unless_the_contract_is_followed_by_slot() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    // A token: every transfer on the chain writes it.
+    g.deploy(a(0x21), SLOT_OF_ARG);
+    for k in [0, 9] {
+        g.storage.insert((a(0x11), U256::from(k)), U256::from(100 + k));
+        g.storage.insert((a(0x21), U256::from(k)), U256::from(200 + k));
+    }
+    let net = Net::new(g, &[a(0x21)], 0.0, default_answer());
+    let exec = net.venue("v");
+    net.warm(&exec, &[slot_call(a(0x11), 0), slot_call(a(0x21), 0)], 2).await;
+    let w = net.watch.load();
+    assert_eq!(w.state.get(&a(0x11).into_array()), Some(&StateFilter::AllSlots));
+    assert_eq!(w.state.get(&a(0x21).into_array()), Some(&StateFilter::Slots(HashSet::from([word(0)]))));
+    drop(w);
+
+    let p = net.propose(3, 2, 1002, &[]);
+    let got = exec.call_batch(&[slot_call(a(0x11), 0), slot_call(a(0x21), 0)], p).await.unwrap();
+    assert_eq!(got, vec![returns(word(100)), returns(word(200))]);
+    let (asked, reads_from) = (net.node_calls(), net.reads());
+    // Every slot of the pool is copied already: slot 9 is read at the base.
+    assert_eq!(exec.call_batch(&[slot_call(a(0x11), 9)], p).await.unwrap(), vec![returns(word(109))]);
+    assert_eq!(net.node_calls(), asked);
+    assert_eq!(net.reads_since(reads_from), vec![(hash(2), Read::Slot(a(0x11), U256::from(9)))]);
+    // The token's slot 9 isn't: the node answers, and it is followed now.
+    assert_eq!(exec.call_batch(&[slot_call(a(0x21), 9)], p).await.unwrap(), vec![node_answer()]);
+    assert_eq!(
+        net.watch.load().state.get(&a(0x21).into_array()),
+        Some(&StateFilter::Slots(HashSet::from([word(0), word(9)])))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_change_is_never_served_stale() {
+    let mut g = World::default();
+    g.deploy(a(0x13), CLOCK);
+    let net = Net::new(g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    let clock = [call(a(0x13), &[])];
+    // An account with no code yet, later delegated (EIP-7702) to the clock.
+    let eoa = [call(a(0x31), &[])];
+    net.warm(&exec, &[clock[0].clone(), eoa[0].clone()], 2).await;
+    let p3 = net.propose(3, 2, 1002, &[]);
+    assert_eq!(exec.call_batch(&clock, p3).await.unwrap(), vec![returns(word(1002))]);
+    assert_eq!(exec.call_batch(&eoa, p3).await.unwrap(), vec![returns([])]);
+
+    // A block finds the contract with other code than the base holds.
+    let p4 = net.propose(4, 3, 1003, &[W::Code(a(0x13), WHO)]);
+    let asked = net.node_calls();
+    assert_eq!(exec.call_batch(&clock, p4).await.unwrap(), vec![returns([0u8; 64])], "the new code runs");
+    assert_eq!(net.node_calls(), asked);
+    assert_eq!(net.mirror.view_stats().code_rereads, 1, "the base's header is read again");
+
+    // An authorization: the code after it is unknown until final.
+    let p5 = net.propose(5, 4, 1004, &[W::Delegate(a(0x31), a(0x13))]);
+    assert_eq!(exec.call_batch(&eoa, p5).await.unwrap(), vec![node_answer()]);
+    net.finalize(3);
+    net.finalize(4);
+    net.finalize(5);
+    let p6 = net.propose(6, 5, 1005, &[]);
+    let asked = net.node_calls();
+    // Read again at block 5: delegated to the contract, now WHO's code.
+    assert_eq!(exec.call_batch(&eoa, p6).await.unwrap(), vec![returns([0u8; 64])]);
+    assert_eq!(exec.call_batch(&clock, p6).await.unwrap(), vec![returns([0u8; 64])]);
+    assert_eq!(net.node_calls(), asked);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_ring_events_sends_every_call_to_the_node_until_a_final_block() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    g.storage.insert((a(0x11), U256::ZERO), U256::from(1));
+    let net = Net::new(g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    let slot0 = [slot_call(a(0x11), 0)];
+    net.warm(&exec, &slot0, 2).await;
+    let p3 = net.propose(3, 2, 1002, &[W::Slot(a(0x11), 0, 5)]);
+    assert_eq!(exec.call_batch(&slot0, p3).await.unwrap(), vec![returns(word(5))]);
+
+    for lost in [Output::Lost, Output::Missing { number: 103, reason: MissingReason::Timeout }] {
+        net.mirror.apply(&lost);
+        assert_eq!(exec.call_batch(&slot0, p3).await.unwrap(), vec![node_answer()], "{lost:?}");
+    }
+    net.mirror.invalidate("fallback mode");
+    assert_eq!(exec.call_batch(&slot0, p3).await.unwrap(), vec![node_answer()]);
+
+    // The next final block seeds a new base, read again from scratch.
+    let p4 = net.propose(4, 3, 1003, &[]);
+    net.finalize(3);
+    let reads_from = net.reads();
+    assert_eq!(exec.call_batch(&slot0, p4).await.unwrap(), vec![returns(word(5))]);
+    assert!(net.reads_since(reads_from).iter().all(|(at, _)| *at == hash(3)));
+    assert!(net.mirror.view_stats().invalidations >= 3);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unchanged_reads_reuse_the_last_answer() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    g.deploy(a(0x13), CLOCK);
+    g.deploy(a(0x19), PROXY);
+    g.storage.insert((a(0x11), U256::ZERO), U256::from(1));
+    // The proxy forwards to the pool.
+    g.storage.insert((a(0x19), U256::ZERO), U256::from_be_slice(a(0x11).as_slice()));
+    let net = Net::new(g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    let calls = [slot_call(a(0x11), 0), call(a(0x13), &[]), slot_call(a(0x19), 0)];
+    net.warm(&exec, &calls, 2).await;
+    let stat = |f: fn(&crate::VenueView) -> u64| net.stat("v", f);
+
+    let p3 = net.propose(3, 2, 1002, &[]);
+    let got = exec.call_batch(&calls, p3).await.unwrap();
+    assert_eq!(got, vec![returns(word(1)), returns(word(1002)), returns(word(1))]);
+    assert_eq!((stat(|v| v.executed), stat(|v| v.reused)), (3, 0));
+
+    // Same timestamp, a slot nobody read written: every answer holds.
+    let p4 = net.propose(4, 3, 1002, &[W::Slot(a(0x11), 5, 50)]);
+    assert_eq!(exec.call_batch(&calls, p4).await.unwrap(), got);
+    assert_eq!((stat(|v| v.executed), stat(|v| v.reused)), (3, 3));
+
+    // A new timestamp: only the clock runs again.
+    let p5 = net.propose(5, 4, 1003, &[]);
+    let got = exec.call_batch(&calls, p5).await.unwrap();
+    assert_eq!(got, vec![returns(word(1)), returns(word(1003)), returns(word(1))]);
+    assert_eq!((stat(|v| v.executed), stat(|v| v.reused)), (4, 5));
+
+    // The pool's slot written: the pool and the proxy that reads it run.
+    let p6 = net.propose(6, 5, 1003, &[W::Slot(a(0x11), 0, 42)]);
+    let got = exec.call_batch(&calls, p6).await.unwrap();
+    assert_eq!(got, vec![returns(word(42)), returns(word(1003)), returns(word(42))]);
+    assert_eq!((stat(|v| v.executed), stat(|v| v.reused)), (6, 6));
+
+    // A fork from before that write: its own state, not the last answer.
+    let fork = net.propose(7, 5, 1003, &[W::Slot(a(0x11), 0, 77)]);
+    let got = exec.call_batch(&calls, fork).await.unwrap();
+    assert_eq!(got, vec![returns(word(77)), returns(word(1003)), returns(word(77))]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shadow_difference_sends_the_venue_back_to_the_node() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    g.deploy(a(0x15), SPIN);
+    let reverts = reverting(&error_string("maker: balance"));
+    g.deploy(a(0x17), &reverts);
+    g.storage.insert((a(0x11), U256::ZERO), U256::from(1));
+    // The node answers as the EVM does, but: out of gas and the revert are
+    // errors it words its own way, and at height 103 it reads slot 0 wrong.
+    let answer: Answer = Box::new(|w, c, b| match c.to[0] {
+        0x11 => {
+            let v = w.storage.get(&(a(0x11), U256::from_be_slice(&c.data))).copied().unwrap_or_default();
+            returns(if b.number == 103 { v + U256::from(1) } else { v }.to_be_bytes::<32>())
+        }
+        0x15 => CallOutcome::Error("rpc error -32603: out of gas".into()),
+        _ => CallOutcome::Error("rpc error 3: execution reverted: a reason too long to word".into()),
+    });
+    let net = Net::new(g, &[], 1.0, answer);
+    let exec = net.venue("v");
+    let other = net.venue("w");
+    let calls = [slot_call(a(0x11), 0), call(a(0x15), &[]), call(a(0x17), &[])];
+    // Unfollowed: the node's own answers, nothing to compare.
+    exec.call_batch(&calls, net.at(1)).await.unwrap();
+    other.call_batch(&calls[..1], net.at(1)).await.unwrap();
+    net.propose(2, 1, 1001, &[]);
+    net.finalize(2);
+
+    let p3 = net.propose(3, 2, 1002, &[]);
+    let got = exec.call_batch(&calls, p3).await.unwrap();
+    assert_eq!(got[0], returns(word(1)));
+    assert!(matches!(&got[1], CallOutcome::Error(e) if e.contains("out of gas")));
+    assert!(matches!(got[2], CallOutcome::Revert(_)));
+    eventually("the shadow check", || net.stat("v", |v| v.shadowed) == 3).await;
+    assert_eq!(net.stat("v", |v| v.mismatched), 0, "errors on either side aren't compared");
+    assert!(!exec.demoted());
+
+    let p4 = net.propose(4, 3, 1003, &[]);
+    assert_eq!(exec.call_batch(&calls, p4).await.unwrap()[0], returns(word(1)));
+    eventually("the demotion", || exec.demoted()).await;
+    let demotions = net.demotions.lock().clone();
+    assert_eq!(demotions.len(), 1);
+    let m = &demotions[0];
+    assert_eq!((m.venue.as_str(), m.block, m.calls), ("v", 103, 1));
+    assert_eq!(m.to, hex::encode_prefixed(a(0x11)));
+    assert_eq!(m.evm, format!("returned {}", hex::encode_prefixed(word(1))));
+    assert_eq!(m.node, format!("returned {}", hex::encode_prefixed(word(2))));
+    assert_eq!(net.evm.demoted(), vec![("v".to_string(), Some(m.clone()))]);
+
+    // From now on the node answers this venue, and only this venue.
+    let p5 = net.propose(5, 4, 1004, &[]);
+    let asked = net.node_calls();
+    let executed = net.stat("v", |v| v.executed);
+    exec.call_batch(&calls, p5).await.unwrap();
+    assert_eq!(net.node_calls(), asked + calls.len());
+    assert_eq!(net.stat("v", |v| v.executed), executed);
+    assert_eq!(exec.label(), "local");
+    assert_eq!(other.call_batch(&calls[..1], p5).await.unwrap(), vec![returns(word(1))]);
+    assert!(!other.demoted());
+}
