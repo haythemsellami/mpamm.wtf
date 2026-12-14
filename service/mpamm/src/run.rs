@@ -160,6 +160,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         prices.spawn(Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(10)), Endpoints::default(), feeds_stop);
         let skip_local = Arc::new(AtomicBool::new(false));
         let quotes_skip = skip_local.clone();
+        let switching = Arc::new(parking_lot::Mutex::new(()));
         let fallback_stats = s.hot_url.as_ref().map(|_| Arc::new(crate::fallback::FallbackStats::default()));
         let pipeline = Pipeline {
             writer: writer.clone(),
@@ -358,6 +359,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                     pipeline: stats.clone(),
                     feed: feed_tx,
                     skip_local,
+                    switching: switching.clone(),
                     stats: fstats.clone(),
                     notes: notes_buffer.clone(),
                 }
@@ -373,11 +375,13 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         // While fallback mode feeds the engine and depth from the hosted
         // heads (`skip_local`), the ring's blocks are not quoted: two
         // drivers would skew the heads and send local hashes to the hosted
-        // node.
+        // node. A block is checked and handed on under the lock fallback
+        // mode switches the routing with, so none slips past a switch.
         let quotes = engine.clone();
         tokio::spawn(async move {
             while let Some((block, proposal_ns)) = exec_rx.recv().await {
                 let age_ms = mpamm_ring::live::now_ms() as f64 - proposal_ns as f64 / 1e6;
+                let _switching = switching.lock();
                 if age_ms < 2_000.0 && !quotes_skip.load(Ordering::Acquire) {
                     quotes.on_executed(block, proposal_ns);
                     depth.on_executed(block);

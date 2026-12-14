@@ -33,7 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mpamm_core::{BlockRef, Pricer, QuoteCx, Routes, Venue};
+use mpamm_core::{BlockRef, CallExecutor, Pricer, QuoteCx, Routes, Venue};
 use mpamm_pricing::Prices;
 use mpamm_registry::Registry;
 use mpamm_types::{DepthCurve, DepthPoint, DepthSnapshot, QuoteRow};
@@ -143,11 +143,22 @@ pub struct Pass {
     pub missed: Vec<(String, String)>,
 }
 
-/// A venue that quotes a requested market: its markets and display ids.
+/// A venue that quotes a requested market: where its reads run, its markets
+/// and display ids.
 struct Quoting {
     venue: Arc<dyn Venue>,
+    exec: Arc<dyn CallExecutor>,
     markets: Vec<String>,
     ids: Vec<String>,
+}
+
+/// The next pass: its head, the head's revision, the markets to compute and
+/// where each venue's reads run.
+struct Next {
+    block: BlockRef,
+    revision: u64,
+    markets: Vec<String>,
+    execs: Vec<Arc<dyn CallExecutor>>,
 }
 
 /// The newest executed block, and how often the tip was replaced or rolled
@@ -297,6 +308,16 @@ impl Depth {
         self.wake.notify_one();
     }
 
+    /// Forgets the head when its source switches (fallback mode's hosted
+    /// heads, or the ring's again): a head of one node is never read with
+    /// the other's routing. A pass at the old head publishes nothing, and
+    /// the next starts at the new source's first head.
+    pub fn reset_head(&self) {
+        let mut h = self.head.lock();
+        h.latest = None;
+        h.revision += 1;
+    }
+
     /// The scheduler: one pass at a time, at the newest head, for every
     /// demanded market not yet computed at that head. Runs for the life of
     /// the service.
@@ -311,32 +332,41 @@ impl Depth {
                 if let Some(t) = started {
                     tokio::time::sleep_until(t + self.min_interval).await;
                 }
-                let Some((block, revision, markets)) = self.next_pass(&mut served) else { break };
+                let Some(next) = self.next_pass(&mut served) else { break };
                 started = Some(tokio::time::Instant::now());
-                let frame = Arc::new(FramePricer::capture(&self.prices, self.registry).only_markets(&markets));
+                let markets = &next.markets;
+                let frame = Arc::new(FramePricer::capture(&self.prices, self.registry).only_markets(markets));
                 let wanted = |m: &str| markets.iter().any(|x| x == m);
                 let reference = self.prices.reference().quote(&self.grid, Some(&wanted), &self.prices.fees, now_ms());
-                let pass = self.pass(&markets, block, frame, reference).await;
-                self.publish(pass, block, revision);
+                let pass = self.pass_on(markets, next.block, frame, reference, next.execs).await;
+                self.publish(pass, next.block, next.revision);
             }
         }
     }
 
-    fn next_pass(&self, served: &mut HashMap<String, [u8; 32]>) -> Option<(BlockRef, u64, Vec<String>)> {
-        let (block, revision) = {
+    fn next_pass(&self, served: &mut HashMap<String, [u8; 32]>) -> Option<Next> {
+        // Each venue's executor is taken with the head it reads: fallback
+        // mode resets the head before it moves the routing, so a head is
+        // never read on the other node.
+        let (block, revision, execs) = {
             let h = self.head.lock();
-            (h.latest?, h.revision)
+            (h.latest?, h.revision, self.executors())
         };
         let demanded = self.demanded();
         served.retain(|m, _| demanded.contains(m));
-        let todo: Vec<String> = demanded.into_iter().filter(|m| served.get(m) != Some(&block.hash)).collect();
-        if todo.is_empty() {
+        let markets: Vec<String> = demanded.into_iter().filter(|m| served.get(m) != Some(&block.hash)).collect();
+        if markets.is_empty() {
             return None;
         }
-        for m in &todo {
+        for m in &markets {
             served.insert(m.clone(), block.hash);
         }
-        Some((block, revision, todo))
+        Some(Next { block, revision, markets, execs })
+    }
+
+    /// Where each venue's reads run now, in `venues` order.
+    fn executors(&self) -> Vec<Arc<dyn CallExecutor>> {
+        self.venues.iter().map(|v| self.routes.exec_for(v.id())).collect()
     }
 
     fn publish(&self, pass: Pass, block: BlockRef, revision: u64) {
@@ -378,13 +408,27 @@ impl Depth {
         frame: Arc<FramePricer>,
         reference: Vec<QuoteRow>,
     ) -> Pass {
+        self.pass_on(markets, block, frame, reference, self.executors()).await
+    }
+
+    /// A pass with each venue's reads on `execs` (in `venues` order).
+    async fn pass_on(
+        &self,
+        markets: &[String],
+        block: BlockRef,
+        frame: Arc<FramePricer>,
+        reference: Vec<QuoteRow>,
+        execs: Vec<Arc<dyn CallExecutor>>,
+    ) -> Pass {
         let t0 = Instant::now();
         let wanted = |m: &str| markets.iter().any(|x| x == m);
         let quoting: Vec<Quoting> = self
             .venues
             .iter()
-            .map(|v| Quoting {
+            .zip(execs)
+            .map(|(v, exec)| Quoting {
                 venue: v.clone(),
+                exec,
                 markets: v.markets(),
                 ids: v.meta().into_iter().map(|m| m.id).collect(),
             })
@@ -392,9 +436,8 @@ impl Depth {
             .collect();
         let mut jobs = tokio::task::JoinSet::new();
         for (i, q) in quoting.iter().enumerate() {
-            let exec = self.routes.exec_for(q.venue.id());
-            let (v, registry, grid, frame, deadline) =
-                (q.venue.clone(), self.registry, self.grid.clone(), frame.clone(), self.deadline);
+            let (v, exec, registry, grid, frame, deadline) =
+                (q.venue.clone(), q.exec.clone(), self.registry, self.grid.clone(), frame.clone(), self.deadline);
             jobs.spawn(async move {
                 let t = Instant::now();
                 let cx = QuoteCx { exec: &*exec, registry, pricer: &*frame, block };
