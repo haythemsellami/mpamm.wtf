@@ -1,10 +1,12 @@
 import { useId, useRef, useState } from 'react';
 import { C } from '../theme';
 
+const MENU_W = 232;
+
 /** The VENUES control: a filterable multi-select listbox (↑↓ move, Enter toggles, Esc closes); "all" / "none" act on the filtered rows.
  *  Focus stays in the filter input, so focus leaving the picker (Tab, a press outside) closes it. */
 export function VenuePicker({ venues, onToggle }: { venues: readonly { id: string; name: string; color: string; on: boolean }[]; onToggle: (id: string) => void }) {
-  const [open, setOpen] = useState(false), [q, setQ] = useState(''), [at, setAt] = useState(0), uid = useId();
+  const [open, setOpen] = useState(false), [q, setQ] = useState(''), [at, setAt] = useState(0), [side, setSide] = useState<'left' | 'right'>('right'), uid = useId();
   const root = useRef<HTMLDivElement>(null), trigger = useRef<HTMLButtonElement>(null), input = useRef<HTMLInputElement>(null);
   const rows = venues.filter((v) => v.name.toLowerCase().includes(q.trim().toLowerCase())), row = Math.min(at, rows.length - 1);
   const on = venues.filter((v) => v.on).length;
@@ -13,13 +15,19 @@ export function VenuePicker({ venues, onToggle }: { venues: readonly { id: strin
     <div ref={root} style={{ position: 'relative' }} onBlur={(e) => { if (!root.current?.contains(e.relatedTarget as Node)) setOpen(false); }}>
       {/* no focus on press: Safari/Firefox blur the filter with no relatedTarget, which would close and the click reopen */}
       <button ref={trigger} type="button" aria-haspopup="listbox" aria-expanded={open} aria-label={`${on}/${venues.length} venues`}
-        onMouseDown={(e) => e.preventDefault()} onClick={() => { if (open) return close(); setQ(''); setAt(0); setOpen(true); }}
+        onMouseDown={(e) => e.preventDefault()} onClick={(e) => {
+          if (open) return close();
+          // hang the menu from the trigger's left edge unless that runs it off the right of the screen (the focused
+          // filter would scroll the page sideways): the trigger ends the row on desktop and can sit mid-row on narrower screens
+          setSide(e.currentTarget.getBoundingClientRect().left + MENU_W > document.documentElement.clientWidth ? 'right' : 'left');
+          setQ(''); setAt(0); setOpen(true);
+        }}
         style={{ minWidth: 128, padding: '4px 9px', borderRadius: 4, cursor: 'pointer', fontSize: 11, color: C.text, border: `1px solid ${open ? C.accent : 'var(--pill-border)'}` }}>
         {on}/{venues.length} venues {open ? '▴' : '▾'}
       </button>
       {open && (
         <div className="venue-menu" onMouseDown={(e) => { if (e.target !== input.current) e.preventDefault(); }}
-          style={{ position: 'absolute', top: 'calc(100% + 4px)', zIndex: 30, background: C.panel, border: `1px solid ${C.line}`, fontSize: 11 }}>
+          style={{ position: 'absolute', top: 'calc(100% + 4px)', [side]: 0, width: `min(${MENU_W}px, calc(100vw - 16px))`, zIndex: 30, background: C.panel, border: `1px solid ${C.line}`, fontSize: 11 }}>
           <input ref={input} autoFocus role="combobox" aria-expanded aria-controls={`${uid}-l`} aria-activedescendant={rows[row] && `${uid}-${rows[row].id}`} aria-label="Filter venues" placeholder="filter venues"
             value={q} onChange={(e) => { setQ(e.target.value); setAt(0); }}
             onKeyDown={(e) => {

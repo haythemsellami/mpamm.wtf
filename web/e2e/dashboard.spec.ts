@@ -217,6 +217,23 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   await page.screenshot({ path: test.info().outputPath('shared-execution-history.png'), fullPage: true });
 });
 
+test('the venue menu opens on screen wherever the controls row puts its trigger', async ({ page }) => {
+  await page.goto('/');
+  // its own row on phones, beside ASSET and SIZE with and without room to its right, the end of the row on desktop
+  for (const width of [390, 560, 660, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.getByRole('button', { name: /venues$/ }).click();
+    await expect(page.getByRole('combobox', { name: 'Filter venues' })).toBeFocused();
+    const menu = (await page.getByRole('listbox', { name: 'Venues' }).boundingBox())!;
+    const view = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scrollX }));
+    // a menu past the right edge scrolls the whole page sideways to show the focused filter
+    expect(view.scrollX, `page scrolled sideways at ${width}px`).toBe(0);
+    expect(menu.x, `menu off the left edge at ${width}px`).toBeGreaterThanOrEqual(0);
+    expect(menu.x + menu.width, `menu off the right edge at ${width}px`).toBeLessThanOrEqual(view.width);
+    await page.keyboard.press('Escape');
+  }
+});
+
 test('xStock references show token/USD conversion', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
