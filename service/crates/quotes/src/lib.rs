@@ -240,8 +240,7 @@ impl Engine {
                 self.missed(id, block, proposal_ms, started, Outcome::Busy);
                 continue;
             }
-            // A job runs on the executor its venue had when it started, even
-            // if fallback mode moves the venue meanwhile.
+            // A job runs on the executor its venue had when it started.
             let exec = self.routes.exec_for(&id);
             let (me, v, frame, cex_rows) = (self.clone(), v.clone(), frame.clone(), cex_rows.clone());
             tokio::spawn(async move {

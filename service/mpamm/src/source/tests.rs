@@ -277,8 +277,6 @@ fn the_rpc_chip_names_the_node_the_hosted_fallback_or_down() {
         since_ms: Some(since),
         reason: Some("local node quiet".into()),
         hot_head: 0,
-        heads: 0,
-        last_head_ms: 0,
         fed: 0,
         entered: 1,
     };

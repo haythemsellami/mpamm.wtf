@@ -2,9 +2,9 @@
 //! (served by `mpamm-api` through the source). Answers 503 when something
 //! needs a human: the ring can't be opened, execution has gone quiet, or the
 //! pipeline has been held for 30 s. Fallback mode serving through a node
-//! outage (final blocks committing, hosted heads quoted) answers 200 with
-//! status `fallback`: the outage is the node's, and a deploy during it is
-//! healthy (deploy.sh rolls back on anything else).
+//! outage (final blocks committing from the hosted node; quotes wait for the
+//! ring) answers 200 with status `fallback`: the outage is the node's, and a
+//! deploy during it is healthy (deploy.sh rolls back on anything else).
 
 use std::{sync::Arc, time::Instant};
 
@@ -28,7 +28,7 @@ pub struct Health {
     pub fallback: Option<Arc<crate::fallback::FallbackStats>>,
     /// The database's copy off the host, when a Litestream binary is configured.
     pub replication: Option<Arc<crate::replication::ReplicationStats>>,
-    /// In-process quoting, when venues are configured for it.
+    /// In-process quoting: every venue's quotes (always set by the service).
     pub evm: Option<Arc<mpamm_evm::Evm>>,
 }
 
@@ -58,8 +58,8 @@ pub struct HealthBody {
     /// Replication: the copier's state, position and errors.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replication: Option<crate::replication::ReplicationView>,
-    /// In-process quoting: the state mirror, each venue's calls by who
-    /// answered them, and the shadow check's differences.
+    /// In-process quoting: the state mirror, each venue's reads answered or
+    /// not, and the shadow check's differences.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evm: Option<mpamm_evm::EvmView>,
 }
@@ -82,11 +82,9 @@ pub const NODE_QUIET_MS: u64 = 2_000;
 pub const RING_LAG_EVENTS: u64 = 500_000;
 /// No final block committed for this long (blocks finalize every ~400 ms).
 pub const NO_COMMIT_MS: u64 = 3_000;
-/// Fallback mode serves while it commits a final block and quotes a hosted
-/// head at least this often (its heads poll every 250 ms; a catch-up commits
-/// every block it reads).
+/// Fallback mode serves while it commits a final block at least this often
+/// (its finality polls every 250 ms; a catch-up commits every block it reads).
 pub const FALLBACK_COMMIT_MS: u64 = 30_000;
-pub const FALLBACK_HEAD_MS: u64 = 5_000;
 
 /// The active alerts (docs/history/rebuild-plan.md → M14): pure, for the tests.
 pub fn alerts(
@@ -176,10 +174,12 @@ pub fn status(
     ("ok", true)
 }
 
-/// Fallback mode on and doing the node's work: committing and quoting.
+/// Fallback mode on and doing the node's work it can: committing final
+/// blocks. Quotes wait for the ring (they are never read over RPC), so they
+/// don't count against it.
 pub fn fallback_serving(f: &crate::fallback::FallbackView, pipeline: &StatsView, now: u64) -> bool {
-    let fresh = |at: u64, within: u64| at > 0 && now.saturating_sub(at) <= within;
-    f.active && fresh(pipeline.last_commit_unix_ms, FALLBACK_COMMIT_MS) && fresh(f.last_head_ms, FALLBACK_HEAD_MS)
+    let last = pipeline.last_commit_unix_ms;
+    f.active && last > 0 && now.saturating_sub(last) <= FALLBACK_COMMIT_MS
 }
 
 /// The body, and whether the service is healthy (false answers 503).
@@ -210,9 +210,9 @@ pub fn body(h: &Health) -> (HealthBody, bool) {
         // Fail-open: an alert, never a 503 (quotes and trades don't depend on it).
         alerts.push(Alert { code: "replication_down", venue: None, msg: why });
     }
-    // A venue whose in-process answers differed from the node's: the node
-    // answers it now, so its quotes are right; the difference needs a human.
-    for (venue, mismatch) in h.evm.as_ref().map(|e| e.demoted()).unwrap_or_default() {
+    // A venue whose in-process answers differed from the node's in a shadow
+    // check: its quotes stay in process, and the difference needs a human.
+    for (venue, mismatch) in h.evm.as_ref().map(|e| e.mismatched()).unwrap_or_default() {
         let msg = mismatch.map_or_else(|| "its in-process answers differed from the node's".into(), |m| m.describe());
         alerts.push(Alert { code: "evm_mismatch", venue: Some(venue), msg });
     }
@@ -304,24 +304,22 @@ mod tests {
     }
 
     #[test]
-    fn fallback_serving_needs_fresh_commits_and_heads() {
+    fn fallback_serving_needs_fresh_commits_only() {
         let now = 1_000_000;
-        let fb = |active: bool, head: u64| crate::fallback::FallbackView {
+        let fb = |active: bool| crate::fallback::FallbackView {
             active,
             since_ms: None,
             reason: None,
             hot_head: 100,
-            heads: 1,
-            last_head_ms: head,
             fed: 1,
             entered: 1,
         };
-        assert!(fallback_serving(&fb(true, now - 300), &pipe(now - 2_000, None), now));
-        assert!(!fallback_serving(&fb(false, now - 300), &pipe(now - 2_000, None), now), "off");
-        assert!(!fallback_serving(&fb(true, now - 300), &pipe(now - 31_000, None), now), "not committing");
-        assert!(!fallback_serving(&fb(true, now - 300), &pipe(0, None), now), "nothing committed yet");
-        assert!(!fallback_serving(&fb(true, now - 6_000), &pipe(now - 2_000, None), now), "hosted heads stopped");
-        assert!(!fallback_serving(&fb(true, 0), &pipe(now - 2_000, None), now), "no head quoted yet");
+        // Quotes wait for the ring in fallback mode: commits alone serve.
+        assert!(fallback_serving(&fb(true), &pipe(now - 2_000, None), now));
+        assert!(fallback_serving(&fb(true), &pipe(now - 30_000, None), now));
+        assert!(!fallback_serving(&fb(false), &pipe(now - 2_000, None), now), "off");
+        assert!(!fallback_serving(&fb(true), &pipe(now - 30_001, None), now), "not committing");
+        assert!(!fallback_serving(&fb(true), &pipe(0, None), now), "nothing committed yet");
     }
 
     #[test]

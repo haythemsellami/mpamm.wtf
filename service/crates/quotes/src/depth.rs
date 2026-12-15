@@ -308,16 +308,6 @@ impl Depth {
         self.wake.notify_one();
     }
 
-    /// Forgets the head when its source switches (fallback mode's hosted
-    /// heads, or the ring's again): a head of one node is never read with
-    /// the other's routing. A pass at the old head publishes nothing, and
-    /// the next starts at the new source's first head.
-    pub fn reset_head(&self) {
-        let mut h = self.head.lock();
-        h.latest = None;
-        h.revision += 1;
-    }
-
     /// The scheduler: one pass at a time, at the newest head, for every
     /// demanded market not yet computed at that head. Runs for the life of
     /// the service.
@@ -345,9 +335,7 @@ impl Depth {
     }
 
     fn next_pass(&self, served: &mut HashMap<String, [u8; 32]>) -> Option<Next> {
-        // Each venue's executor is taken with the head it reads: fallback
-        // mode resets the head before it moves the routing, so a head is
-        // never read on the other node.
+        // Each venue's executor is taken with the head it reads.
         let (block, revision, execs) = {
             let h = self.head.lock();
             (h.latest?, h.revision, self.executors())

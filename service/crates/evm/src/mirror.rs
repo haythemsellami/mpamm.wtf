@@ -15,12 +15,19 @@
 //!
 //! The mirror serves an account or slot only once the ring copies its changes
 //! into every block a view spans. A quote that reads one it doesn't follow
-//! yet is answered by the node, and the key is added to the reader's watch
-//! set (`mpamm_ring::grow`, generation G): blocks read with generation G or
-//! later carry its changes, so it is served from the first base at or past
-//! G. Anything lost (a ring gap, a record error, a final block the ring
-//! couldn't deliver, fallback mode) invalidates the mirror: every venue reads
-//! the node until the next final block seeds a new base.
+//! yet goes unanswered (`NotReady`), and the key is added to the reader's
+//! watch set (`mpamm_ring::grow`, generation G): blocks read with generation
+//! G or later carry its changes, so it is served from the first base at or
+//! past G. To find every such key in one pass, a call reads them at its own
+//! block, each at most once per view and thread, and only the view keeps
+//! them: never the base.
+//! Anything lost (a ring gap, a record error, a final block the ring
+//! couldn't deliver, fallback mode) invalidates the mirror: no quote is
+//! answered until the next final block seeds a new base.
+//!
+//! The ring streams changes, not the state before them: the node is read
+//! only to hydrate the mirror (at a final block's hash for the base, at a
+//! view's block for a key not followed yet), never to answer a quote.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -262,6 +269,7 @@ struct Stats {
     seeded: AtomicU64,
     invalidations: AtomicU64,
     base_reads: AtomicU64,
+    unfollowed_reads: AtomicU64,
     code_rereads: AtomicU64,
     last_invalidation: Mutex<Option<String>>,
 }
@@ -285,8 +293,12 @@ pub struct MirrorView {
     pub seeded: u64,
     pub invalidations: u64,
     pub last_invalidation: Option<String>,
-    /// Entries read from the node at the base's hash.
+    /// Accounts and slots read from the node at the base's hash.
     pub base_reads: u64,
+    /// Accounts and slots not followed yet, read from the node at a view's
+    /// block (each at most once per view and thread). Both stay flat once
+    /// every venue is warm.
+    pub unfollowed_reads: u64,
     /// Accounts read again because a block saw another code hash.
     pub code_rereads: u64,
 }
@@ -354,8 +366,8 @@ impl StateMirror {
         }
     }
 
-    /// Forgets every state the mirror holds (code aside): quotes read the
-    /// node until the next final block seeds a new base.
+    /// Forgets every state the mirror holds (code aside): no quote is
+    /// answered until the next final block seeds a new base.
     pub fn invalidate(&self, why: &str) {
         let mut inner = self.inner.write();
         let held = inner.base.is_some() || !inner.overlays.is_empty();
@@ -367,13 +379,13 @@ impl StateMirror {
         *self.stats.last_invalidation.lock() = Some(why.to_string());
         // What caused it has its own note (a ring gap, fallback mode).
         if held {
-            tracing::info!(target: "evm", "state mirror invalidated: {why}; quotes read the node until the next final block");
+            tracing::info!(target: "evm", "state mirror invalidated: {why}; quotes wait for the next final block");
         }
     }
 
     fn executed(&self, e: &Executed) {
-        // A view through an incomplete proposal never resolves: its venues
-        // read the node for it.
+        // A view through an incomplete proposal never resolves: no quote of
+        // it is answered.
         if !e.complete {
             return;
         }
@@ -498,7 +510,31 @@ impl StateMirror {
         let watch_gen = chain.iter().map(|o| o.watch_gen).fold(base.watch_gen, u64::min);
         let mut bases: Vec<B256> = chain.iter().map(|o| o.hash).collect();
         bases.push(base.hash);
-        Some(View { mirror: self.clone(), epoch: inner.epoch, chain, bases, number, hash, env, watch_gen })
+        Some(View {
+            mirror: self.clone(),
+            epoch: inner.epoch,
+            chain,
+            bases,
+            number,
+            hash,
+            env,
+            watch_gen,
+            scratch_accounts: Mutex::default(),
+            scratch_slots: Mutex::default(),
+        })
+    }
+
+    /// Why there is no view of `block`: the reason its batch is unanswered.
+    pub(crate) fn no_view(&self, block: &BlockRef) -> String {
+        let at = format!("state mirror has no view of block {}", block.number);
+        let inner = self.inner.read();
+        match &inner.base {
+            Some(b) => format!("{at}: neither the base (block {}) nor a proposal on it the ring delivered", b.number),
+            None => match self.stats.last_invalidation.lock().as_deref() {
+                Some(why) => format!("{at}: invalidated ({why}), waiting for the next final block"),
+                None => format!("{at}: no final block yet"),
+            },
+        }
     }
 
     /// Records code read from the node under its hash; returns the account.
@@ -517,7 +553,6 @@ impl StateMirror {
         if inner.epoch == epoch {
             if let Some(base) = inner.base.as_mut().filter(|b| b.number == number) {
                 put(base);
-                self.stats.base_reads.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -539,6 +574,7 @@ impl StateMirror {
             invalidations: self.stats.invalidations.load(Ordering::Relaxed),
             last_invalidation: self.stats.last_invalidation.lock().clone(),
             base_reads: self.stats.base_reads.load(Ordering::Relaxed),
+            unfollowed_reads: self.stats.unfollowed_reads.load(Ordering::Relaxed),
             code_rereads: self.stats.code_rereads.load(Ordering::Relaxed),
         }
     }
@@ -559,6 +595,13 @@ pub(crate) struct View {
     /// The oldest watch generation among the blocks the view spans: a key
     /// followed since then is whole in it.
     pub watch_gen: u64,
+    /// What calls read at this block of state the mirror doesn't follow, so
+    /// a pass reads each such key once (a 1,224-call warming pass reads the
+    /// same slots over and over), or once per thread that misses it at the
+    /// same moment: the node isn't read under the lock. Dropped with the
+    /// view and never written to the base: the block may not be final.
+    scratch_accounts: Mutex<HashMap<Address, Option<Header>>>,
+    scratch_slots: Mutex<HashMap<(Address, U256), U256>>,
 }
 
 impl View {
@@ -610,6 +653,7 @@ impl View {
             Ok(h) => return Ok(h),
             Err(at) => at,
         };
+        self.mirror.stats.base_reads.fetch_add(1, Ordering::Relaxed);
         let f = self.mirror.fetch.accounts(&[a], at).map_err(Miss::Failed)?;
         let header = self.mirror.learn(&f[0]);
         self.mirror.keep(self.epoch, number, |b| {
@@ -630,6 +674,7 @@ impl View {
             Ok(v) => return Ok(v),
             Err(at) => at,
         };
+        self.mirror.stats.base_reads.fetch_add(1, Ordering::Relaxed);
         let v = self.mirror.fetch.storage(&[(a, k)], at).map_err(Miss::Failed)?[0];
         self.mirror.keep(self.epoch, number, |b| {
             b.storage.entry((a, k)).or_insert(v);
@@ -661,7 +706,9 @@ impl View {
             }
             (base.hash, base.number, accounts, slots)
         };
+        let stats = &self.mirror.stats;
         if !accounts.is_empty() {
+            stats.base_reads.fetch_add(accounts.len() as u64, Ordering::Relaxed);
             if let Ok(fs) = self.mirror.fetch.accounts(&accounts, at) {
                 let headers: Vec<Option<Header>> = fs.iter().map(|f| self.mirror.learn(f)).collect();
                 self.mirror.keep(self.epoch, number, |b| {
@@ -672,6 +719,7 @@ impl View {
             }
         }
         if !slots.is_empty() {
+            stats.base_reads.fetch_add(slots.len() as u64, Ordering::Relaxed);
             if let Ok(vs) = self.mirror.fetch.storage(&slots, at) {
                 self.mirror.keep(self.epoch, number, |b| {
                     for (k, v) in slots.iter().zip(vs) {
@@ -685,8 +733,8 @@ impl View {
     /// Each key in `keys` the mirror follows over the whole view, under one
     /// lock and without reading the node: what the view holds for it, or
     /// `None` where the base reads it first. A key it doesn't follow yet is
-    /// left out: a call that read one is still warming, and the node answers
-    /// it. An answer is reused only if every key it read still holds what it
+    /// left out: a call that read one is still warming, and has no answer.
+    /// An answer is reused only if every key it read still holds what it
     /// read.
     pub fn peek_all(&self, keys: impl IntoIterator<Item = Key>) -> HashMap<Key, Option<Seen>> {
         let inner = self.mirror.inner.read();
@@ -761,15 +809,28 @@ impl View {
 
     /// Reads at this block an account the mirror doesn't follow: what a call
     /// that can't be served reads to find everything else it would read.
-    /// Nothing read here is kept (the block may not be final).
+    /// Kept for the view's other calls only (the block may not be final).
     pub fn unfollowed_account(&self, a: Address) -> Result<Option<Header>, String> {
+        if let Some(h) = self.scratch_accounts.lock().get(&a) {
+            return Ok(*h);
+        }
+        self.mirror.stats.unfollowed_reads.fetch_add(1, Ordering::Relaxed);
         let f = self.mirror.fetch.accounts(&[a], self.hash)?;
-        Ok(self.mirror.learn(&f[0]))
+        let header = self.mirror.learn(&f[0]);
+        self.scratch_accounts.lock().insert(a, header);
+        Ok(header)
     }
 
-    /// A slot the mirror doesn't follow, read at this block (not kept).
+    /// A slot the mirror doesn't follow, read at this block (kept as an
+    /// account is).
     pub fn unfollowed_storage(&self, a: Address, k: U256) -> Result<U256, String> {
-        Ok(self.mirror.fetch.storage(&[(a, k)], self.hash)?[0])
+        if let Some(v) = self.scratch_slots.lock().get(&(a, k)) {
+            return Ok(*v);
+        }
+        self.mirror.stats.unfollowed_reads.fetch_add(1, Ordering::Relaxed);
+        let v = self.mirror.fetch.storage(&[(a, k)], self.hash)?[0];
+        self.scratch_slots.lock().insert((a, k), v);
+        Ok(v)
     }
 }
 

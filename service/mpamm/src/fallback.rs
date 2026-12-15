@@ -1,19 +1,8 @@
 //! Fallback mode (docs/architecture.md → Failure modes): when the local node
 //! stops, falls behind or its ring can't be read (a node upgrade the service
-//! build doesn't know yet), heads, quotes and final blocks come from the
-//! hosted hot node, a few hundred ms slower; when the local node is healthy
-//! again for a while, everything moves back.
+//! build doesn't know yet), final blocks come from the hosted hot node; when
+//! the local node is healthy again for a while, everything moves back.
 //!
-//! - Heads: the hot node's `latest` block, polled (its `monadNewHeads`
-//!   WebSocket can replace the poll), each new one quoted as the ring's
-//!   executed blocks are, with every venue's quote reads pinned to its hash on
-//!   the hot node (`Routes::enter_fallback`). Depth curves share the routing,
-//!   and the wrapper rates read the hot node too: the local one is down or
-//!   behind. The state mirror is invalidated (whatever the ring delivers
-//!   next seeds it again from a final block). Leaving restores the
-//!   configured routing, in-process venues included. Either switch resets
-//!   depth's head first, and the ring's blocks are handed on under the lock
-//!   the switch holds, so no head is read on the other node.
 //! - Trades: every height up to the hot node's `finalized` is handed to the
 //!   pipeline as a height to read over RPC (local skipped, hot, then
 //!   archive), so gas stays exact. The pipeline drops heights already
@@ -21,6 +10,12 @@
 //!   needs no handshake. At most `FEED_MAX` heights wait ahead of its cursor
 //!   (a long catch-up never queues the whole gap), and an empty store starts
 //!   at finality, as the ring starts at the tip: never at block 1.
+//! - The wrapper rates read the hot node too: the local one is down or behind.
+//! - Quotes are never read over RPC: every venue runs in process on the
+//!   ring's blocks (`mpamm-evm`), so quotes and depth curves pause with the
+//!   ring. The state mirror is invalidated on entry (nothing it held outlives
+//!   the outage); the ring's next final block seeds it again, and quotes
+//!   resume with the ring's first fresh blocks, before fallback mode ends.
 //!
 //! Detection is a pure state machine (`Detector`), driven every 250 ms.
 
@@ -34,7 +29,6 @@ use std::{
 };
 
 use mpamm_chain::{parse_b32, parse_quantity, Rpc};
-use mpamm_core::{CallExecutor, Routes};
 use mpamm_pipeline::{Input, Stats};
 use mpamm_ring::{live::FollowStats, MissingReason};
 use mpamm_types::NoteLevel;
@@ -145,9 +139,6 @@ pub struct FallbackStats {
     pub active: AtomicBool,
     pub since_ms: AtomicU64,
     pub hot_head: AtomicU64,
-    pub heads: AtomicU64,
-    /// When the last new hosted head was quoted (unix ms).
-    pub last_head_ms: AtomicU64,
     pub fed: AtomicU64,
     pub reason: Mutex<Option<String>>,
     pub entered: AtomicU64,
@@ -162,10 +153,7 @@ pub struct FallbackView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub hot_head: u64,
-    /// Heads quoted and heights handed to the pipeline, over this run.
-    pub heads: u64,
-    /// When the last new hosted head was quoted (unix ms; 0: never).
-    pub last_head_ms: u64,
+    /// Heights handed to the pipeline, over this run.
     pub fed: u64,
     /// Times fallback mode was entered.
     pub entered: u64,
@@ -179,8 +167,6 @@ impl FallbackStats {
             since_ms: active.then(|| self.since_ms.load(Ordering::Relaxed)),
             reason: if active { self.reason.lock().clone() } else { None },
             hot_head: self.hot_head.load(Ordering::Relaxed),
-            heads: self.heads.load(Ordering::Relaxed),
-            last_head_ms: self.last_head_ms.load(Ordering::Relaxed),
             fed: self.fed.load(Ordering::Relaxed),
             entered: self.entered.load(Ordering::Relaxed),
         }
@@ -188,31 +174,20 @@ impl FallbackStats {
 }
 
 pub struct Driver {
-    /// The hosted hot node: heads and finality.
+    /// The hosted hot node: its head and finality.
     pub hot: Rpc,
-    /// Every venue's quote and depth reads in fallback mode.
-    pub hot_exec: Arc<dyn CallExecutor>,
     /// The wrapper rates' client in fallback mode, and the local one they
     /// return to.
     pub hot_rates: Rpc,
     pub local_rates: Rpc,
-    /// The quote engine's and depth's routing.
-    pub routes: Arc<Routes>,
-    /// The in-process venues' state, if any: fallback mode drops it.
-    pub mirror: Option<Arc<mpamm_evm::StateMirror>>,
-    pub engine: Arc<mpamm_quotes::Engine>,
-    pub depth: Arc<mpamm_quotes::depth::Depth>,
+    /// The state every venue quotes from: fallback mode drops it.
+    pub mirror: Arc<mpamm_evm::StateMirror>,
     pub prices: Arc<mpamm_pricing::Prices>,
     pub ring: Arc<FollowStats>,
     pub pipeline: Arc<Stats>,
     pub feed: mpsc::UnboundedSender<Input>,
     /// Read by the pipeline's fetcher: skip the local node.
     pub skip_local: Arc<AtomicBool>,
-    /// Held to switch the routing, and by whatever hands the ring's blocks
-    /// to the quote engine and depth (`run.rs`) while it checks
-    /// `skip_local` and hands one on: no block is quoted with the other
-    /// node's routing.
-    pub switching: Arc<Mutex<()>>,
     pub stats: Arc<FallbackStats>,
     pub notes: Arc<NoteBuffer>,
 }
@@ -247,7 +222,6 @@ impl Driver {
     pub async fn run(self) {
         let mut d = Detector::default();
         let mut tick = tokio::time::interval(Duration::from_millis(250));
-        let mut last_head: Option<(u64, [u8; 32])> = None;
         let mut next_feed = 0u64;
         let mut polls = 0u64;
         loop {
@@ -281,27 +255,18 @@ impl Driver {
                         NoteLevel::Warn,
                         "fallback.enter",
                         None,
-                        &format!("fallback mode: {reason}; heads, quotes and final blocks from the hosted node"),
+                        &format!(
+                            "fallback mode: {reason}; final blocks from the hosted node, quotes paused until the ring is back"
+                        ),
                     );
                     *self.stats.reason.lock() = Some(reason);
                     self.stats.since_ms.store(now_ms(), Ordering::Relaxed);
                     self.stats.active.store(true, Ordering::Relaxed);
                     self.stats.entered.fetch_add(1, Ordering::Relaxed);
-                    // The ring's executed blocks stop reaching the quote
-                    // engine first: from here this driver alone feeds it.
-                    // Depth forgets the local head before its reads move.
-                    {
-                        let _switching = self.switching.lock();
-                        self.skip_local.store(true, Ordering::Release);
-                        self.depth.reset_head();
-                        self.routes.enter_fallback(self.hot_exec.clone());
-                    }
-                    if let Some(m) = &self.mirror {
-                        m.invalidate("fallback mode");
-                    }
+                    self.skip_local.store(true, Ordering::Release);
+                    self.mirror.invalidate("fallback mode");
                     self.prices.use_rpc(self.hot_rates.clone());
                     next_feed = 0;
-                    last_head = None;
                 }
                 Some(Transition::Exit) => {
                     let secs = now_ms().saturating_sub(self.stats.since_ms.load(Ordering::Relaxed)) / 1000;
@@ -314,32 +279,13 @@ impl Driver {
                         &format!("back on the local node after {secs} s in fallback mode"),
                     );
                     self.stats.active.store(false, Ordering::Relaxed);
-                    // Local reads are back before the ring's blocks are
-                    // quoted again: a local hash never goes to the hosted
-                    // node, nor a hosted head to the local one.
-                    {
-                        let _switching = self.switching.lock();
-                        self.depth.reset_head();
-                        self.routes.exit_fallback();
-                        self.prices.use_rpc(self.local_rates.clone());
-                        self.skip_local.store(false, Ordering::Release);
-                    }
+                    self.prices.use_rpc(self.local_rates.clone());
+                    self.skip_local.store(false, Ordering::Release);
                 }
                 None => {}
             }
             if !d.active() {
                 continue;
-            }
-            // Heads: each new proposed block, quoted on the hosted node.
-            if let Some(head) = block_tag(&self.hot, "latest").await {
-                if last_head != Some(head) {
-                    last_head = Some(head);
-                    self.stats.heads.fetch_add(1, Ordering::Relaxed);
-                    self.stats.last_head_ms.store(now_ms(), Ordering::Relaxed);
-                    let block = mpamm_core::BlockRef { number: head.0, id: head.1, hash: head.1 };
-                    self.engine.on_executed(block, u128::from(now_ms()) * 1_000_000);
-                    self.depth.on_executed(block);
-                }
             }
             // Final heights, handed to the pipeline in order.
             if let Some((finalized, _)) = block_tag(&self.hot, "finalized").await {
@@ -448,97 +394,27 @@ mod tests {
         assert!(!d.active());
     }
 
-    /// A venue quoting MON/USDC at fixed prices, recording which executor
-    /// and block each quote was handed.
-    struct Recording(Mutex<Vec<(String, [u8; 32])>>);
-
-    #[async_trait::async_trait]
-    impl mpamm_core::Venue for Recording {
-        fn id(&self) -> &str {
-            "stub"
-        }
-        fn meta(&self) -> Vec<mpamm_types::VenueMeta> {
-            vec![mpamm_types::VenueMeta {
-                id: "stub".into(),
-                name: "Stub".into(),
-                color: mpamm_types::ThemeColor { light: "#000".into(), dark: "#fff".into() },
-                kind: mpamm_types::VenueKind::Amm,
-                role: mpamm_types::VenueRole::Venue,
-                taker: None,
-                taker_bps: None,
-                since_utc: None,
-                quote_note: None,
-            }]
-        }
-        async fn discover(&self, _: &mpamm_core::ChainCx<'_>) -> Result<(), mpamm_core::VenueError> {
-            Ok(())
-        }
-        fn watch(&self) -> Result<mpamm_ring::WatchSet, mpamm_core::VenueError> {
-            Ok(mpamm_ring::WatchSet::default())
-        }
-        fn decode(
-            &self,
-            _: &mpamm_core::DecodeCx<'_>,
-            _: &mpamm_core::FinalBlock,
-        ) -> Result<Vec<mpamm_types::Fill>, mpamm_core::VenueError> {
-            Ok(vec![])
-        }
-        fn markets(&self) -> Vec<String> {
-            vec!["MON/USDC".into()]
-        }
-        async fn quote(
-            &self,
-            cx: &mpamm_core::QuoteCx<'_>,
-            sizes: &[f64],
-        ) -> Result<Vec<mpamm_types::QuoteRow>, mpamm_core::VenueError> {
-            self.0.lock().push((cx.exec.label().to_string(), cx.block.hash));
-            Ok(sizes
-                .iter()
-                .map(|&size_usd| mpamm_types::QuoteRow {
-                    venue_id: "stub".into(),
-                    market: "MON/USDC".into(),
-                    size_usd,
-                    bid_bps: -5.0,
-                    ask_bps: 5.0,
-                    bid_px: 0.0199,
-                    ask_px: 0.0201,
-                    spread_bps: 10.0,
-                    filled_full: true,
-                    one_sided: None,
-                    fee_bps: 0.0,
-                    cex_ask_bps: None,
-                    cex_bid_bps: None,
-                    ts: 0.0,
-                })
-                .collect())
-        }
-    }
-
-    /// A watched market's depth follows the hosted heads in fallback mode,
-    /// as it follows the ring's executed blocks otherwise, its venues read
-    /// on the hosted node, and never a head of one node on the other.
+    /// Fallback mode does the node's work that doesn't need it: final heights
+    /// for the pipeline from the hosted node, the mirror dropped, the local
+    /// node skipped. It never quotes there: the hosted node is asked for its
+    /// head and finality only, no head is quoted, and health still serves it
+    /// (`fallback`, 200) on its commits alone.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn depth_follows_the_hosted_heads_in_fallback_mode() {
+    async fn fallback_mode_commits_from_the_hosted_node_and_never_quotes_there() {
         use axum::{routing::post, Json, Router};
-        use mpamm_chain::RpcExecutor;
         use mpamm_pricing::{Fees, Prices};
-        use mpamm_quotes::{depth::Depth, Engine};
         use serde_json::Value;
 
-        // The hosted node: head 100, final 96; its head takes a second to
-        // read, longer than depth waits between passes.
-        let head_hash = format!("0x{}", "ab".repeat(32));
-        let hash = head_hash.clone();
+        // The hosted node: head 100, final 96; every method it is asked kept.
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = asked.clone();
         let node = move |Json(call): Json<Value>| {
-            let hash = hash.clone();
+            let seen = seen.clone();
             async move {
+                seen.lock().push(call["method"].as_str().unwrap_or_default().to_string());
                 let result = match (call["method"].as_str(), call["params"][0].as_str()) {
                     (Some("eth_blockNumber"), _) => json!("0x64"),
-                    (Some("eth_getBlockByNumber"), Some("latest")) => {
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                        json!({ "number": "0x64", "hash": hash })
-                    }
-                    (Some("eth_getBlockByNumber"), _) => {
+                    (Some("eth_getBlockByNumber"), Some("finalized")) => {
                         json!({ "number": "0x60", "hash": format!("0x{}", "cd".repeat(32)) })
                     }
                     _ => Value::Null,
@@ -550,30 +426,14 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, Router::new().route("/", post(node))).await.unwrap() });
 
-        let registry = mpamm_registry::Registry::get();
-        let prices = Prices::new(registry, Fees::default());
-        let local = Arc::new(RpcExecutor::new(Rpc::new("local", "http://127.0.0.1:9", Duration::from_secs(1))));
-        let routes = Arc::new(Routes::new(local));
-        let deadline = Duration::from_millis(150);
-        let engine = Engine::new(vec![], routes.clone(), prices.clone(), registry, deadline);
-        let venue = Arc::new(Recording(Mutex::new(Vec::new())));
-        let interval = Duration::from_millis(300);
-        let depth = Depth::new(vec![venue.clone()], routes.clone(), prices.clone(), registry, deadline, interval);
-        tokio::spawn(depth.clone().run());
-        let mut curves = depth.watch("MON/USDC");
-        // The ring's last blocks: one quoted, the next waiting out the
-        // interval when fallback mode starts.
-        let local = |n: u64, h: u8| mpamm_core::BlockRef { number: n, id: [h; 32], hash: [h; 32] };
-        depth.on_executed(local(98, 0x11));
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        depth.on_executed(local(99, 0x12));
-        // The ring's last event a minute ago: fallback from the first tick.
+        // The ring's last event a minute ago: fallback from the first tick,
+        // with blocks committed through 90.
         let ring = Arc::new(FollowStats::default());
         ring.ring_open.store(true, Ordering::Relaxed);
         ring.last_event_unix_ms.store(now_ms() - 60_000, Ordering::Relaxed);
-        let (feed, _pipeline) = mpsc::unbounded_channel();
-        let stats = Arc::new(FallbackStats::default());
-        // An in-process venue's state: nothing it held may outlive the switch.
+        let pipeline = Arc::new(Stats::default());
+        pipeline.cursor.store(90, Ordering::Relaxed);
+        let (feed, mut heights) = mpsc::unbounded_channel();
         struct NoNode;
         impl mpamm_evm::Fetch for NoNode {
             fn accounts(
@@ -593,47 +453,54 @@ mod tests {
         }
         let watch = Arc::new(arc_swap::ArcSwap::from_pointee(mpamm_ring::WatchSet::default()));
         let mirror = mpamm_evm::StateMirror::new(watch, Arc::new(NoNode), []);
+        let stats = Arc::new(FallbackStats::default());
+        let skip_local = Arc::new(AtomicBool::new(false));
         let driver = Driver {
             hot: Rpc::new("hot", url.clone(), Duration::from_secs(2)),
-            hot_exec: Arc::new(RpcExecutor::new(Rpc::new("hot", url.clone(), Duration::from_secs(2)))),
             hot_rates: Rpc::new("hot", url.clone(), Duration::from_secs(10)),
             local_rates: Rpc::new("local", "http://127.0.0.1:9", Duration::from_secs(10)),
-            routes: routes.clone(),
-            mirror: Some(mirror.clone()),
-            engine,
-            depth,
-            prices,
+            mirror: mirror.clone(),
+            prices: Prices::new(mpamm_registry::Registry::get(), Fees::default()),
             ring,
-            pipeline: Arc::new(Stats::default()),
+            pipeline: pipeline.clone(),
             feed,
-            skip_local: Arc::new(AtomicBool::new(false)),
-            switching: Arc::new(Mutex::new(())),
+            skip_local: skip_local.clone(),
             stats: stats.clone(),
             notes: NoteBuffer::new(),
         };
-        tokio::spawn(driver.run());
+        let task = tokio::spawn(driver.run());
 
-        let hosted = async {
-            loop {
-                curves.changed().await.unwrap();
-                let s: Value = serde_json::from_str(curves.borrow().as_deref().unwrap()).unwrap();
-                if s["blockHash"] == json!(head_hash) {
-                    return s;
-                }
+        let mut fed = Vec::new();
+        while fed.len() < 6 {
+            match tokio::time::timeout(Duration::from_secs(5), heights.recv()).await {
+                Ok(Some(Input::Missing { number, reason: MissingReason::Fallback })) => fed.push(number),
+                other => panic!("{other:?} after {fed:?}"),
             }
-        };
-        let snapshot = tokio::time::timeout(Duration::from_secs(5), hosted).await.expect("a snapshot at the head");
-        assert!(stats.active.load(Ordering::Relaxed));
-        assert_eq!(snapshot["asOfBlock"], json!(100));
-        assert_eq!(snapshot["venues"][0]["venueId"], json!("stub"), "{snapshot}");
-        assert_eq!(snapshot["missingVenues"], json!([]));
-        let seen = venue.0.lock().clone();
-        assert_eq!(seen.first(), Some(&("local".to_string(), [0x11; 32])), "{seen:?}");
-        assert_eq!(seen.last(), Some(&("hot".to_string(), [0xab; 32])), "{seen:?}");
-        // The local head waiting at the switch was dropped, not read on the
-        // hosted node.
-        assert!(seen.iter().all(|(label, hash)| (label == "hot") == (*hash == [0xab; 32])), "{seen:?}");
+        }
+        assert_eq!(fed, (91..=96).collect::<Vec<u64>>(), "past the cursor, through finality");
+        // A few more ticks: nothing else is asked of the hosted node.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        task.abort();
+        let view = stats.view();
+        assert!(view.active && skip_local.load(Ordering::Acquire));
+        assert_eq!((view.hot_head, view.fed), (100, 6));
         let m = mirror.view_stats();
         assert_eq!((m.invalidations, m.last_invalidation.as_deref()), (1, Some("fallback mode")));
+        let methods = asked.lock().clone();
+        assert!(
+            methods.iter().all(|m| m == "eth_blockNumber" || m == "eth_getBlockByNumber"),
+            "only the head and finality: {methods:?}"
+        );
+        // Committing from the hosted node is serving, with no head quoted.
+        let committed = mpamm_pipeline::StatsView {
+            cursor: 96,
+            last_commit_unix_ms: now_ms() - 1_000,
+            from_ring: 0,
+            from_rpc: 6,
+            trades: 0,
+            holds: 0,
+            held: None,
+        };
+        assert!(crate::health::fallback_serving(&view, &committed, now_ms()));
     }
 }

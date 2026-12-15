@@ -84,9 +84,20 @@ fn returns(w: impl AsRef<[u8]>) -> CallOutcome {
     CallOutcome::Return(w.as_ref().to_vec())
 }
 
-/// What the fake node answers when it isn't told otherwise.
+/// What the fake node answers when it isn't told otherwise: never a quote's
+/// answer.
 fn node_answer() -> CallOutcome {
     returns(b"node")
+}
+
+/// The reason a batch the mirror couldn't answer whole gave, which names
+/// `cause`.
+#[track_caller]
+fn not_ready<T: std::fmt::Debug>(r: Result<T, VenueError>, cause: &str) -> String {
+    match r {
+        Err(VenueError::NotReady(why)) if why.contains(cause) => why,
+        other => panic!("expected NotReady naming {cause:?}, got {other:?}"),
+    }
 }
 
 // The chain.
@@ -245,7 +256,8 @@ struct Net {
     evm: Arc<Evm>,
     blocks: Mutex<HashMap<u8, (BlockStart, Arc<StateDiff>)>>,
     finals: Mutex<HashSet<B256>>,
-    demotions: Arc<Mutex<Vec<Mismatch>>>,
+    /// The differences the executor reported.
+    mismatches: Arc<Mutex<Vec<Mismatch>>>,
 }
 
 impl Net {
@@ -275,13 +287,18 @@ impl Net {
             delay: Mutex::default(),
             skewed: Mutex::default(),
         });
-        let demotions = Arc::new(Mutex::new(Vec::new()));
-        let seen = demotions.clone();
-        let evm = Evm::new(mirror.clone(), node.clone(), EvmConfig { threads: 2, shadow_sample: sample }, move |m| {
-            seen.lock().push(m.clone())
-        });
+        let mismatches = Arc::new(Mutex::new(Vec::new()));
+        let seen = mismatches.clone();
+        // The node is given at any sample: it must never answer a quote, and
+        // only the shadow check asks it (none at sample 0).
+        let evm = Evm::new(
+            mirror.clone(),
+            Some(node.clone() as Arc<dyn CallExecutor>),
+            EvmConfig { threads: 2, shadow_sample: sample },
+            move |m| seen.lock().push(m.clone()),
+        );
         let net =
-            Self { chain, watch, mirror, node, evm, blocks: Mutex::default(), finals: Mutex::default(), demotions };
+            Self { chain, watch, mirror, node, evm, blocks: Mutex::default(), finals: Mutex::default(), mismatches };
         net.chain.worlds.lock().insert(hash(1), genesis);
         net.add(1, 100, B256::ZERO, 1000, StateDiff::default(), 0);
         net.finalize(1);
@@ -442,14 +459,14 @@ impl Net {
         self.evm.view().venues.iter().find(|v| v.venue == venue).map(f).unwrap_or(0)
     }
 
-    /// Runs `calls` once at block 1 (they find their state unfollowed and
-    /// the node answers), then makes block `n` on it, copied with the
-    /// grown watch set, final: from there the mirror serves them.
+    /// Runs `calls` once at block 1: they find their state unfollowed, so
+    /// the batch is unanswered and that state is followed from then on, and
+    /// nothing is asked of the node. Then makes block `n` on it, copied with
+    /// the grown watch set, final: from there the mirror serves them.
     async fn warm(&self, exec: &EvmExecutor, calls: &[CallSpec], n: u8) -> BlockRef {
         let asked = self.node_calls();
-        let got = exec.call_batch(calls, self.at(1)).await.unwrap();
-        assert!(got.iter().all(|o| *o == node_answer()), "{got:?}");
-        assert_eq!(self.node_calls(), asked + calls.len(), "unfollowed state: the node answers");
+        not_ready(exec.call_batch(calls, self.at(1)).await, "warming");
+        assert_eq!(self.node_calls(), asked, "unfollowed state: nothing asked of the node");
         self.propose(n, 1, 1001, &[]);
         self.finalize(n);
         self.at(n)
@@ -546,18 +563,18 @@ async fn storage_reads_come_from_the_mirror() {
     let net = Net::new(g, &[], 0.0, default_answer());
     let exec = net.venue("v");
     let reads = [3, 4, 5].map(|k| (a(0x11).into_array(), word(k)));
-    // Unfollowed: the node answers, and the slots are followed from now on.
-    let got = exec.storage_batch(&reads, net.at(1)).await.unwrap();
-    assert_eq!(got, vec![Ok(word(30)), Ok(word(0)), Ok(word(50))]);
-    assert_eq!(net.node.storage_reads.load(Ordering::Relaxed), 3);
-    assert_eq!((net.stat("v", |v| v.by_node), net.stat("v", |v| v.cold)), (3, 3));
+    // Unfollowed: unanswered, nothing asked of the node, and the slots are
+    // followed from now on.
+    not_ready(exec.storage_batch(&reads, net.at(1)).await, "3 of 3 read(s) unanswered");
+    assert_eq!(net.node.storage_reads.load(Ordering::Relaxed), 0);
+    assert_eq!((net.stat("v", |v| v.unserved), net.stat("v", |v| v.cold)), (3, 3));
     net.propose(2, 1, 1001, &[]);
     net.finalize(2);
     let p = net.propose(3, 2, 1002, &[W::Slot(a(0x11), 4, 44)]);
     let (batches, reads_from) = (net.chain.batches.load(Ordering::Relaxed), net.reads());
     let got = exec.storage_batch(&reads, p).await.unwrap();
     assert_eq!(got, vec![Ok(word(30)), Ok(word(44)), Ok(word(50))], "the proposal's own write");
-    assert_eq!(net.node.storage_reads.load(Ordering::Relaxed), 3, "no read of the node's");
+    assert_eq!(net.node.storage_reads.load(Ordering::Relaxed), 0, "no read of the node's");
     assert_eq!(net.stat("v", |v| v.executed), 3);
     // The slots the proposal didn't write, read at the base in one batch.
     assert_eq!(net.chain.batches.load(Ordering::Relaxed), batches + 1);
@@ -584,9 +601,12 @@ async fn views_follow_forks_and_drop_abandoned_proposals() {
     assert_eq!(exec.call_batch(&slot0, on_left).await.unwrap(), vec![returns(word(11))], "inherits its parent");
     assert_eq!(net.node_calls(), asked);
 
-    // The right one lost its height: nothing is served at it any more.
+    // The right one lost its height: nothing is served at it any more, and
+    // nothing is asked of the node instead.
     net.abandon(4);
-    assert_eq!(exec.call_batch(&slot0, right).await.unwrap(), vec![node_answer()]);
+    not_ready(exec.call_batch(&slot0, right).await, "no view of block 102");
+    not_ready(exec.storage_batch(&[(a(0x11).into_array(), word(0))], right).await, "no view of block 102");
+    assert_eq!((net.node_calls(), net.node.storage_reads.load(Ordering::Relaxed)), (0, 0));
     net.finalize(3);
     assert_eq!(exec.call_batch(&slot0, on_left).await.unwrap(), vec![returns(word(11))]);
     let next = net.propose(6, 5, 1004, &[]);
@@ -609,7 +629,7 @@ async fn state_is_served_only_from_a_final_block_copied_while_watching_it() {
     let b2 = net.propose(2, 1, 1001, &[W::Slot(a(0x11), 0, 3)]);
     let gen0 = net.watch.load().watch_gen;
     let reads_from = net.reads();
-    assert_eq!(exec.call_batch(&slot0, b2).await.unwrap(), vec![node_answer()]);
+    not_ready(exec.call_batch(&slot0, b2).await, "warming");
     // The call ran once on reads at its own block, to find what it reads;
     // none of them is kept.
     let found = net.reads_since(reads_from);
@@ -623,9 +643,10 @@ async fn state_is_served_only_from_a_final_block_copied_while_watching_it() {
     net.propose(3, 2, 1002, &[W::Slot(a(0x11), 9, 4)]);
     let b4 = net.propose(4, 3, 1003, &[]);
     let reads_from = net.reads();
-    assert_eq!(exec.call_batch(&slot0, b4).await.unwrap(), vec![node_answer()], "the base predates the watch");
+    // The base predates the watch, then so does block 2.
+    not_ready(exec.call_batch(&slot0, b4).await, "warming");
     net.finalize(2);
-    assert_eq!(exec.call_batch(&slot0, b4).await.unwrap(), vec![node_answer()], "so does block 2");
+    not_ready(exec.call_batch(&slot0, b4).await, "warming");
     assert!(net.reads_since(reads_from).is_empty(), "a warming call isn't run at all");
     net.finalize(3);
     let asked = net.node_calls();
@@ -664,8 +685,8 @@ async fn a_new_slot_is_read_at_once_unless_the_contract_is_followed_by_slot() {
     assert_eq!(exec.call_batch(&[slot_call(a(0x11), 9)], p).await.unwrap(), vec![returns(word(109))]);
     assert_eq!(net.node_calls(), asked);
     assert_eq!(net.reads_since(reads_from), vec![(hash(2), Read::Slot(a(0x11), U256::from(9)))]);
-    // The token's slot 9 isn't: the node answers, and it is followed now.
-    assert_eq!(exec.call_batch(&[slot_call(a(0x21), 9)], p).await.unwrap(), vec![node_answer()]);
+    // The token's slot 9 isn't: unanswered, and it is followed now.
+    not_ready(exec.call_batch(&[slot_call(a(0x21), 9)], p).await, "warming");
     assert_eq!(
         net.watch.load().state.get(&a(0x21).into_array()),
         Some(&StateFilter::Slots(HashSet::from([word(0), word(9)])))
@@ -695,7 +716,7 @@ async fn a_code_change_is_never_served_stale() {
 
     // An authorization: the code after it is unknown until final.
     let p5 = net.propose(5, 4, 1004, &[W::Delegate(a(0x31), a(0x13))]);
-    assert_eq!(exec.call_batch(&eoa, p5).await.unwrap(), vec![node_answer()]);
+    not_ready(exec.call_batch(&eoa, p5).await, "not yet final");
     net.finalize(3);
     net.finalize(4);
     net.finalize(5);
@@ -728,7 +749,7 @@ async fn state_the_reader_already_copies_is_followed_from_the_start() {
     assert_eq!(got, vec![returns(word(19)), returns(word(20))]);
     assert_eq!(net.node_calls(), 0, "served from the first final block");
     // The token's other slots aren't copied.
-    assert_eq!(exec.call_batch(&[slot_call(a(0x21), 9)], net.at(1)).await.unwrap(), vec![node_answer()]);
+    not_ready(exec.call_batch(&[slot_call(a(0x21), 9)], net.at(1)).await, "warming");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -745,7 +766,8 @@ async fn state_a_proposal_changed_is_served_only_once_the_mirror_follows_it() {
         WatchSet { state: HashMap::from([(a(0x11).into_array(), StateFilter::AllSlots)]), ..WatchSet::default() };
     mpamm_ring::grow(&net.watch, &pool);
     let p2 = net.propose(2, 1, 1001, &[W::Code(a(0x11), SLOT_OF_ARG), W::Slot(a(0x11), 0, 5)]);
-    assert_eq!(exec.call_batch(&slot0, p2).await.unwrap(), vec![node_answer()], "the base predates the copy");
+    // The base predates the copy.
+    not_ready(exec.call_batch(&slot0, p2).await, "warming");
     // Once final, the base holds neither: they are read at it.
     net.finalize(2);
     let p3 = net.propose(3, 2, 1002, &[]);
@@ -769,7 +791,8 @@ async fn a_contract_followed_by_slot_then_whole_serves_every_slot() {
         WatchSet { state: HashMap::from([(a(0x11).into_array(), StateFilter::AllSlots)]), ..WatchSet::default() };
     mpamm_ring::grow(&net.watch, &whole);
     let slot7 = [slot_call(a(0x11), 7)];
-    assert_eq!(exec.call_batch(&slot7, net.at(2)).await.unwrap(), vec![node_answer()], "not followed yet");
+    // Not followed yet.
+    not_ready(exec.call_batch(&slot7, net.at(2)).await, "warming");
     net.propose(3, 2, 1002, &[]);
     net.finalize(3);
     let p4 = net.propose(4, 3, 1003, &[]);
@@ -796,23 +819,31 @@ async fn code_is_read_at_the_block_when_the_base_cant_be_read() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn losing_ring_events_sends_every_call_to_the_node_until_a_final_block() {
+async fn losing_ring_events_leaves_every_call_unanswered_until_a_final_block() {
     let mut g = World::default();
     g.deploy(a(0x11), SLOT_OF_ARG);
     g.storage.insert((a(0x11), U256::ZERO), U256::from(1));
     let net = Net::new(g, &[], 0.0, default_answer());
     let exec = net.venue("v");
     let slot0 = [slot_call(a(0x11), 0)];
+    let slot0_word = [(a(0x11).into_array(), word(0))];
     net.warm(&exec, &slot0, 2).await;
     let p3 = net.propose(3, 2, 1002, &[W::Slot(a(0x11), 0, 5)]);
     assert_eq!(exec.call_batch(&slot0, p3).await.unwrap(), vec![returns(word(5))]);
 
-    for lost in [Output::Lost, Output::Missing { number: 103, reason: MissingReason::Timeout }] {
+    let missing = Output::Missing { number: 103, reason: MissingReason::Timeout };
+    let lost = [
+        (Output::Lost, "invalidated (the ring reader lost events)"),
+        (missing, "invalidated (final block 103 unusable from the ring"),
+    ];
+    for (lost, why) in lost {
         net.mirror.apply(&lost);
-        assert_eq!(exec.call_batch(&slot0, p3).await.unwrap(), vec![node_answer()], "{lost:?}");
+        not_ready(exec.call_batch(&slot0, p3).await, why);
+        not_ready(exec.storage_batch(&slot0_word, p3).await, why);
     }
     net.mirror.invalidate("fallback mode");
-    assert_eq!(exec.call_batch(&slot0, p3).await.unwrap(), vec![node_answer()]);
+    not_ready(exec.call_batch(&slot0, p3).await, "invalidated (fallback mode)");
+    assert_eq!((net.node_calls(), net.node.storage_reads.load(Ordering::Relaxed)), (0, 0), "nothing asked of the node");
 
     // The next final block seeds a new base, read again from scratch.
     let p4 = net.propose(4, 3, 1003, &[]);
@@ -867,7 +898,7 @@ async fn unchanged_reads_reuse_the_last_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shadow_difference_sends_the_venue_back_to_the_node() {
+async fn a_shadow_difference_is_reported_once_and_quotes_stay_in_process() {
     let mut g = World::default();
     g.deploy(a(0x11), SLOT_OF_ARG);
     g.deploy(a(0x15), SPIN);
@@ -889,9 +920,10 @@ async fn a_shadow_difference_sends_the_venue_back_to_the_node() {
     let exec = net.venue("v");
     let other = net.venue("w");
     let calls = [slot_call(a(0x11), 0), call(a(0x15), &[]), call(a(0x17), &[])];
-    // Unfollowed: the node's own answers, nothing to compare.
-    exec.call_batch(&calls, net.at(1)).await.unwrap();
-    other.call_batch(&calls[..1], net.at(1)).await.unwrap();
+    // Unfollowed: unanswered, so nothing to compare, and nothing asked.
+    not_ready(exec.call_batch(&calls, net.at(1)).await, "warming");
+    not_ready(other.call_batch(&calls[..1], net.at(1)).await, "warming");
+    assert_eq!(net.node_calls(), 0);
     net.propose(2, 1, 1001, &[]);
     net.finalize(2);
 
@@ -906,32 +938,36 @@ async fn a_shadow_difference_sends_the_venue_back_to_the_node() {
         0,
         "out of gas on both sides agrees; the node's other errors aren't compared"
     );
-    assert!(!exec.demoted());
+    assert!(net.evm.mismatched().is_empty());
 
     let p4 = net.propose(4, 3, 1003, &[]);
     assert_eq!(exec.call_batch(&calls, p4).await.unwrap()[0], returns(word(1)));
-    eventually("the demotion", || exec.demoted()).await;
-    let demotions = net.demotions.lock().clone();
-    assert_eq!(demotions.len(), 1);
-    let m = &demotions[0];
+    eventually("the difference", || !net.evm.mismatched().is_empty()).await;
+    let reported = net.mismatches.lock().clone();
+    assert_eq!(reported.len(), 1);
+    let m = &reported[0];
     assert_eq!((m.venue.as_str(), m.block, m.differing), ("v", 103, 1));
     assert_eq!((m.to.as_str(), m.read.as_str()), (hex::encode_prefixed(a(0x11)).as_str(), "call 0x00000000"));
     assert_eq!(m.evm, format!("returned {}", hex::encode_prefixed(word(1))));
     assert_eq!(m.node, format!("returned {}", hex::encode_prefixed(word(2))));
-    assert_eq!(net.evm.demoted(), vec![("v".to_string(), Some(m.clone()))]);
+    assert_eq!(net.evm.mismatched(), vec![("v".to_string(), Some(m.clone()))]);
 
-    // From now on the node answers this venue, and only this venue.
+    // The venue still quotes in process: its own answer, not the node's. A
+    // later difference is kept and counted, not reported again.
+    assert_eq!(exec.call_batch(&calls, p4).await.unwrap()[0], returns(word(1)));
+    assert_eq!(exec.label(), "evm");
+    eventually("the next difference", || net.evm.view().mismatches.len() == 2).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!((net.mismatches.lock().len(), net.stat("v", |v| v.mismatched)), (1, 2));
     let p5 = net.propose(5, 4, 1004, &[]);
-    let asked = net.node_calls();
-    let executed = net.stat("v", |v| v.executed);
-    exec.call_batch(&calls, p5).await.unwrap();
-    assert_eq!(net.node_calls(), asked + calls.len());
-    assert_eq!(net.stat("v", |v| v.executed), executed);
-    assert_eq!(exec.label(), "local");
     assert_eq!(other.call_batch(&calls[..1], p5).await.unwrap(), vec![returns(word(1))]);
-    assert!(!other.demoted());
+    eventually("the other venue's check", || net.stat("w", |v| v.shadowed) == 1).await;
+    assert_eq!(net.evm.mismatched().len(), 1, "only the venue that differed");
+    // Every call the node was asked, the shadow check asked.
+    let shadowed = net.stat("v", |v| v.shadowed) + net.stat("w", |v| v.shadowed);
+    assert_eq!((net.node_calls() as u64, shadowed), (10, 10));
     // A venue named twice is one venue.
-    assert!(net.venue("v").demoted());
+    net.venue("v");
     assert_eq!(net.evm.view().venues.iter().map(|v| v.venue.as_str()).collect::<Vec<_>>(), ["v", "w"]);
 }
 
@@ -956,50 +992,52 @@ async fn running_out_of_gas_on_one_side_only_is_a_difference() {
     let net = Net::new(g, &[], 1.0, answer);
     let (spin, slot) = (net.venue("spin"), net.venue("slot"));
     let (spins, reads) = ([call(a(0x15), &[])], [slot_call(a(0x11), 0)]);
-    spin.call_batch(&spins, net.at(1)).await.unwrap();
-    slot.call_batch(&reads, net.at(1)).await.unwrap();
+    not_ready(spin.call_batch(&spins, net.at(1)).await, "warming");
+    not_ready(slot.call_batch(&reads, net.at(1)).await, "warming");
     net.propose(2, 1, 1001, &[]);
     net.finalize(2);
     let p3 = net.propose(3, 2, 1002, &[]);
     let ran_out = spin.call_batch(&spins, p3).await.unwrap();
     assert!(matches!(&ran_out[0], CallOutcome::Error(e) if e.contains("out of gas")), "{ran_out:?}");
     assert_eq!(slot.call_batch(&reads, p3).await.unwrap(), vec![returns(word(0))]);
-    eventually("both demotions", || spin.demoted() && slot.demoted()).await;
-    let demotions = net.demotions.lock().clone();
-    let of = |v: &str| demotions.iter().find(|m| m.venue == v).map(|m| (m.evm.clone(), m.node.clone())).unwrap();
+    eventually("both differences", || net.evm.mismatched().len() == 2).await;
+    let reported = net.mismatches.lock().clone();
+    let of = |v: &str| reported.iter().find(|m| m.venue == v).map(|m| (m.evm.clone(), m.node.clone())).unwrap();
     let out_of_gas = "failed: rpc error -32603: out of gas".to_string();
     assert_eq!(of("spin"), (out_of_gas.clone(), format!("returned {}", hex::encode_prefixed(word(1)))));
     assert_eq!(of("slot"), (format!("returned {}", hex::encode_prefixed(word(0))), out_of_gas));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_storage_read_the_node_reads_otherwise_sends_the_venue_back() {
+async fn a_storage_read_the_node_reads_otherwise_is_a_difference() {
     let mut g = World::default();
     g.deploy(a(0x11), SLOT_OF_ARG);
     g.storage.insert((a(0x11), U256::from(3)), U256::from(30));
     let net = Net::new(g, &[], 1.0, default_answer());
     let exec = net.venue("v");
     let reads = [(a(0x11).into_array(), word(3))];
-    exec.storage_batch(&reads, net.at(1)).await.unwrap();
+    not_ready(exec.storage_batch(&reads, net.at(1)).await, "warming");
+    assert_eq!(net.node.storage_reads.load(Ordering::Relaxed), 0);
     net.propose(2, 1, 1001, &[]);
     net.finalize(2);
     let p3 = net.propose(3, 2, 1002, &[]);
     assert_eq!(exec.storage_batch(&reads, p3).await.unwrap(), vec![Ok(word(30))]);
     eventually("the shadow check", || net.stat("v", |v| v.shadowed) == 1).await;
-    assert!(!exec.demoted());
+    assert!(net.evm.mismatched().is_empty());
 
     // At height 103 the node reads every slot one higher.
     *net.node.skewed.lock() = Some(103);
     let p4 = net.propose(4, 3, 1003, &[]);
     assert_eq!(exec.storage_batch(&reads, p4).await.unwrap(), vec![Ok(word(30))]);
-    eventually("the demotion", || exec.demoted()).await;
-    let m = net.demotions.lock()[0].clone();
+    eventually("the difference", || !net.evm.mismatched().is_empty()).await;
+    let m = net.mismatches.lock()[0].clone();
     assert_eq!((m.block, m.read.as_str(), m.differing), (103, "slot 0x3", 1));
     let held = |w: [u8; 32]| format!("held {}", hex::encode_prefixed(w));
     assert_eq!((m.evm, m.node), (held(word(30)), held(word(31))));
-    let asked = net.node.storage_reads.load(Ordering::Relaxed);
-    assert_eq!(exec.storage_batch(&reads, p4).await.unwrap(), vec![Ok(word(31))], "the node answers now");
-    assert_eq!(net.node.storage_reads.load(Ordering::Relaxed), asked + 1);
+    // Still the mirror's word: the node is asked by the shadow check only.
+    assert_eq!(exec.storage_batch(&reads, p4).await.unwrap(), vec![Ok(word(30))]);
+    eventually("the next check", || net.stat("v", |v| v.shadowed) == 3).await;
+    assert_eq!(net.node.storage_reads.load(Ordering::Relaxed), 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1010,7 +1048,7 @@ async fn one_shadow_check_per_venue_waits_on_the_node_at_a_time() {
     let net = Net::new(g, &[], 1.0, reads_slots());
     let exec = net.venue("v");
     let slot0 = [slot_call(a(0x11), 0)];
-    exec.call_batch(&slot0, net.at(1)).await.unwrap();
+    not_ready(exec.call_batch(&slot0, net.at(1)).await, "warming");
     net.propose(2, 1, 1001, &[]);
     net.finalize(2);
     let p3 = net.propose(3, 2, 1002, &[]);
@@ -1026,7 +1064,7 @@ async fn one_shadow_check_per_venue_waits_on_the_node_at_a_time() {
     // Once the node answered, the next batch is checked.
     exec.call_batch(&slot0, p3).await.unwrap();
     eventually("the next check", || net.stat("v", |v| v.shadowed) == 2).await;
-    assert!(!exec.demoted());
+    assert!(net.evm.mismatched().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1047,12 +1085,14 @@ async fn one_pass_of_a_venue_at_a_time_reads_unfollowed_state() {
     let second = async {
         eventually("the first job's reads", || net.reads() > 0).await;
         let t = std::time::Instant::now();
-        let got = exec.call_batch(&calls, p2).await.unwrap();
+        let got = exec.call_batch(&calls, p2).await;
         (got, t.elapsed())
     };
     let (first, (second, took)) = tokio::join!(first, second);
-    assert!(first.unwrap().iter().chain(&second).all(|o| *o == node_answer()));
-    assert!(took < Duration::from_millis(100), "the node answered the second at once: {took:?}");
+    not_ready(first, "warming");
+    not_ready(second, "warming");
+    assert!(took < Duration::from_millis(100), "the second gave up at once: {took:?}");
+    assert_eq!(net.node_calls(), 0);
     let read = net.reads_since(0);
     assert!(!read.is_empty() && read.iter().all(|(at, _)| *at == hash(1)), "{read:?}");
     // The first found what its call reads, and the second what it reads first.
@@ -1070,7 +1110,8 @@ async fn a_pass_stops_at_its_next_read_once_nobody_waits_or_the_service_stops() 
     let net = Net::new(g, &[], 0.0, default_answer());
     let exec = net.venue("v");
     // 16 calls reading unfollowed state, each read of the node 40 ms: the
-    // whole pass would take about a second on the two threads.
+    // whole pass (33 reads, the caller's shared) would take most of a second
+    // on the two threads.
     *net.chain.pause.lock() = Duration::from_millis(40);
     let calls: Vec<CallSpec> = (0x40..0x50).map(|n| slot_call(a(n), 1)).collect();
     let gen0 = net.watch.load().watch_gen;
@@ -1081,13 +1122,14 @@ async fn a_pass_stops_at_its_next_read_once_nobody_waits_or_the_service_stops() 
     let read = net.chain.batches.load(Ordering::Relaxed);
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(net.chain.batches.load(Ordering::Relaxed), read, "stopped");
-    assert!(read < 16, "{read} reads of the pass's 48");
+    assert!(read < 16, "{read} reads of the pass's 33");
     // What it found unfollowed is followed: warming goes on across deadlines.
     let w = net.watch.load();
     assert!(w.watch_gen > gen0 && w.state.contains_key(&Address::ZERO.into_array()), "{:?}", w.state.keys());
     drop(w);
 
-    // At shutdown a pass stops the same way, and later batches read the node.
+    // At shutdown a pass stops the same way, and later batches are
+    // unanswered at once.
     let running = {
         let (exec, calls, at) = (exec.clone(), calls.clone(), net.at(1));
         tokio::spawn(async move { exec.call_batch(&calls, at).await })
@@ -1096,9 +1138,79 @@ async fn a_pass_stops_at_its_next_read_once_nobody_waits_or_the_service_stops() 
     let t = std::time::Instant::now();
     net.evm.shutdown(Duration::from_secs(5)).await;
     assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
-    let got = running.await.unwrap().unwrap();
-    assert!(got.iter().all(|o| *o == node_answer()), "{got:?}");
-    let (batches, asked) = (net.chain.batches.load(Ordering::Relaxed), net.node_calls());
-    assert_eq!(exec.call_batch(&calls[..1], net.at(1)).await.unwrap(), vec![node_answer()]);
-    assert_eq!((net.chain.batches.load(Ordering::Relaxed), net.node_calls()), (batches, asked + 1));
+    not_ready(running.await.unwrap(), "cut short");
+    let batches = net.chain.batches.load(Ordering::Relaxed);
+    not_ready(exec.call_batch(&calls[..1], net.at(1)).await, "stopping");
+    assert_eq!((net.chain.batches.load(Ordering::Relaxed), net.node_calls()), (batches, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_warming_pass_reads_each_unfollowed_key_once_and_never_keeps_it() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    g.storage.insert((a(0x11), U256::ZERO), U256::from(1));
+    // 40 proxies, all reading the pool's slot 0.
+    let proxies: Vec<Address> = (0x40..0x68).map(a).collect();
+    for p in &proxies {
+        g.deploy(*p, PROXY);
+        g.storage.insert((*p, U256::ZERO), U256::from_be_slice(a(0x11).as_slice()));
+    }
+    let net = Net::new(g, &[], 0.0, default_answer());
+    let exec = net.venue("v");
+    let calls: Vec<CallSpec> = proxies.iter().map(|p| slot_call(*p, 0)).collect();
+    // Block 2, not final, writes the pool's slot before anything follows it.
+    let b2 = net.propose(2, 1, 1001, &[W::Slot(a(0x11), 0, 5)]);
+    not_ready(exec.call_batch(&calls, b2).await, "40 of 40 read(s) unanswered");
+    // Each key once (or once per thread that missed it at the same moment),
+    // not once per call: 5 reads a call, 83 keys.
+    let read = net.reads_since(0);
+    assert!(read.iter().all(|(at, _)| *at == hash(2)), "{read:?}");
+    let times = |r: &Read| read.iter().filter(|(_, x)| x == r).count();
+    assert!((83..=86).contains(&read.len()), "{} reads", read.len());
+    assert!(read.iter().all(|(_, r)| times(r) <= 2), "{read:?}");
+    assert!(times(&Read::Slot(a(0x11), U256::ZERO)) >= 1);
+    let m = net.mirror.view_stats();
+    assert_eq!((m.unfollowed_reads, m.base_reads), (read.len() as u64, 0));
+    // Nothing read at the proposal is in the base, which holds final values
+    // only; nothing was asked of the node.
+    assert_eq!((m.base_block, m.accounts, m.slots), (Some(100), 0, 0));
+    assert_eq!((net.node_calls(), net.node.storage_reads.load(Ordering::Relaxed)), (0, 0));
+
+    // Block 3 on it is copied with the grown set: once both are final, the
+    // base reads everything at block 3's hash, block 2's write included.
+    let b3 = net.propose(3, 2, 1002, &[]);
+    net.finalize(2);
+    net.finalize(3);
+    let reads_from = net.reads();
+    let got = exec.call_batch(&calls, b3).await.unwrap();
+    assert!(got.iter().all(|o| *o == returns(word(5))), "{got:?}");
+    let read = net.reads_since(reads_from);
+    assert!(read.iter().all(|(at, _)| *at == hash(3)), "{read:?}");
+    let warm = net.mirror.view_stats();
+    assert_eq!((warm.unfollowed_reads, warm.base_reads, warm.slots), (m.unfollowed_reads, 83, 41));
+    // Warm: the next block reads nothing at all.
+    let p4 = net.propose(4, 3, 1003, &[]);
+    let reads_from = net.reads();
+    assert_eq!(exec.call_batch(&calls, p4).await.unwrap(), got);
+    assert!(net.reads_since(reads_from).is_empty());
+    assert_eq!(net.node_calls(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_node_quotes_are_answered_and_nothing_is_shadowed() {
+    let mut g = World::default();
+    g.deploy(a(0x11), SLOT_OF_ARG);
+    g.storage.insert((a(0x11), U256::ZERO), U256::from(7));
+    let net = Net::new(g, &[], 0.0, reads_slots());
+    // As the service makes it without a shadow sample: no node, so even a
+    // full sample checks nothing.
+    let evm = Evm::new(net.mirror.clone(), None, EvmConfig { threads: 1, shadow_sample: 1.0 }, |_| {});
+    let exec = evm.executor("v");
+    let slot0 = [slot_call(a(0x11), 0)];
+    let p = net.warm(&exec, &slot0, 2).await;
+    assert_eq!(exec.call_batch(&slot0, p).await.unwrap(), vec![returns(word(7))]);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let v = evm.view();
+    assert_eq!((v.shadow_sample, v.venues[0].executed, v.venues[0].shadowed), (0.0, 1, 0));
+    assert_eq!(net.node_calls(), 0);
 }

@@ -1,9 +1,10 @@
 //! Quote reads in process (docs/architecture.md → State mirror and
 //! `monad-evm2`, M17): the state the venues' quoters read, followed from the
 //! execution-event ring (`StateMirror`), and their calls executed on
-//! Category Labs' `monad-evm2` against it (`EvmExecutor`) instead of on the
-//! local node. Venues are routed here one by one (`evm_venues`); anything
-//! the mirror can't serve, and every venue in fallback mode, reads the node.
+//! Category Labs' `monad-evm2` against it (`EvmExecutor`). Every venue
+//! quotes here and none over RPC: a batch the mirror can't answer yet fails
+//! `NotReady`, and the node is read only to hydrate the mirror (and by the
+//! optional shadow check).
 
 mod exec;
 mod fetch;

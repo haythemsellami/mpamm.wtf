@@ -506,6 +506,9 @@ mod tests {
     /// Discovery answers per pool key; quotes per leg. Records what it read.
     struct Stub {
         unavailable: AtomicBool,
+        /// Quote batches fail whole, as the in-process executor fails them
+        /// while the state mirror warms.
+        warming: AtomicBool,
         states: States,
         quotes: Quotes,
         legs: Mutex<Vec<LegRead>>,
@@ -519,6 +522,7 @@ mod tests {
         ) -> Self {
             Self {
                 unavailable: AtomicBool::new(false),
+                warming: AtomicBool::new(false),
                 states: Box::new(states),
                 quotes: Box::new(quotes),
                 legs: Mutex::new(Vec::new()),
@@ -541,6 +545,9 @@ mod tests {
     #[async_trait]
     impl UniswapQuoteReads for Stub {
         async fn quote_legs(&self, legs: &[LegRead], block: BlockRef) -> Result<Vec<Option<U256>>, VenueError> {
+            if self.warming.load(Ordering::SeqCst) {
+                return Err(VenueError::NotReady("state mirror warming".into()));
+            }
             self.legs.lock().extend_from_slice(legs);
             self.pinned.lock().push(format!("{block:?}"));
             Ok(legs.iter().map(|l| (self.quotes)(l)).collect())
@@ -767,6 +774,25 @@ mod tests {
         }
         venue.quote_with(&reads, &prices, at, &[100.0]).await.unwrap();
         assert_eq!(sent(&reads), 2, "re-probed after {REPROBE_BLOCKS} blocks");
+    }
+
+    /// A batch the executor can't answer yet is the venue missing the block,
+    /// not its legs failing: none sits out, so the first answered batch asks
+    /// every leg.
+    #[tokio::test]
+    async fn a_batch_the_executor_cant_answer_yet_cools_no_leg() {
+        let prices = Prices(HashMap::from([("USDC", 1.0), ("MON", 0.02)]), HashMap::from([("MON/USDC", 0.02)]));
+        let reads = Stub::new(|_| None, |_| Some(U256::from(99_500_000u64)));
+        let venue = three_markets();
+        reads.warming.store(true, Ordering::SeqCst);
+        for n in 0..3 {
+            let err = venue.quote_with(&reads, &prices, block(n), &[100.0]).await.unwrap_err();
+            assert_eq!(err, VenueError::NotReady("state mirror warming".into()));
+        }
+        assert!(venue.cold.lock().is_empty());
+        reads.warming.store(false, Ordering::SeqCst);
+        venue.quote_with(&reads, &prices, block(3), &[100.0]).await.unwrap();
+        assert_eq!(reads.legs.lock().len(), 2, "both MON/USDC legs");
     }
 
     #[tokio::test]

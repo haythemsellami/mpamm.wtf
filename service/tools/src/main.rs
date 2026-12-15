@@ -184,8 +184,8 @@ enum Cmd {
         rpc: String,
     },
     /// Venues quoted at one final block in process (`monad-evm2` over a
-    /// state mirror read at its hash) and on the node, compared call by call
-    /// and row by row: the check before a venue goes into `evm_venues`.
+    /// state mirror read at its hash, as the service quotes every venue) and
+    /// on the node, compared call by call and row by row.
     EvmParity {
         /// Venues checked (default: every venue).
         #[arg(long, value_delimiter = ',')]

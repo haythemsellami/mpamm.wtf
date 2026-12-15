@@ -299,29 +299,6 @@ async fn a_late_venue_is_missing_only_from_its_pass() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_reset_head_waits_for_the_next_source_and_drops_the_pass_at_the_old() {
-    let a = Stub::new("a", &[MON], 100, false);
-    let d = depth(vec![a.clone()], 1_000);
-    let rx = d.watch(MON);
-    d.on_executed(block(10, 1));
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    // Mid-pass, a newer head waits; then the routing switches.
-    d.on_executed(block(11, 2));
-    d.reset_head();
-    settle().await;
-    assert_eq!(a.calls(), 1, "no pass at a head from before the switch");
-    assert!(rx.borrow().is_none(), "the pass in flight publishes nothing");
-    assert_eq!(d.view().dropped, 1);
-    // The new source's first head, lower or not, is taken.
-    d.on_executed(block(10, 9));
-    settle().await;
-    assert_eq!(a.seen.lock().iter().map(|(b, _)| *b).collect::<Vec<_>>(), [10, 10]);
-    let s = json(&rx);
-    assert_eq!(s["blockHash"], format!("0x{}", "09".repeat(32)));
-    assert_eq!(s["revision"], 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_pass_whose_block_is_replaced_publishes_nothing() {
     let a = Stub::new("a", &[MON], 100, false);
     let d = depth(vec![a.clone()], 1_000);

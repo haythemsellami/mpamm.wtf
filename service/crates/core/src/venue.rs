@@ -17,7 +17,9 @@ use crate::{CallExecutor, FinalBlock};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VenueError {
     /// The venue can't say yet what it watches (discovery hasn't resolved
-    /// it): the cursor holds rather than tail an incomplete source set.
+    /// it): the cursor holds rather than tail an incomplete source set. From
+    /// a quote's executor: the state mirror can't answer the batch yet (it
+    /// is warming, or has no view of the block); the quote misses the block.
     NotReady(String),
     /// Decoding a block failed as a whole: the cursor holds and the block is
     /// retried. A single malformed log is skipped by the venue instead.

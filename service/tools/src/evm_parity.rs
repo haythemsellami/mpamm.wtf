@@ -1,16 +1,19 @@
 //! `evm-parity`: venues quoted at one final block both ways, in process
 //! (`mpamm-evm`: a state mirror read at that block's hash, every call run on
-//! `monad-evm2`) and on the node, compared call by call (return and revert
-//! bytes, errors as worded) and row by row. The check a venue passes before
-//! it goes into `evm_venues`. Every read is pinned to the block's hash, so
-//! any node that holds the block serves, but warming reads one key at a time:
-//! a public endpoint's rate limit makes that slow.
+//! `monad-evm2`, as the service quotes every venue) and on the node,
+//! compared call by call (return and revert bytes, errors as worded) and row
+//! by row. Every read is pinned to the block's hash, so any node that holds
+//! the block serves, but warming reads one key at a time: a public
+//! endpoint's rate limit makes that slow. The node is asked at most 500
+//! calls at a time: monad-rpc refuses past 1000 `eth_call`s in flight.
 //!
-//! Without the ring nothing moves the mirror past the block, so it is seeded
-//! again at the same block once the first quote has grown its watch set (as
-//! the next final block would live), until every call is answered in process.
-//! Each venue is discovered fresh for each quote, so a cooldown one quote
-//! sets can't change the other's calls.
+//! What a venue reads is recorded from its quote on the node. In process, a
+//! batch the mirror can't answer whole is `NotReady` and has the mirror
+//! follow what it read; without the ring nothing moves the mirror past the
+//! block, so it is seeded again at the same block (as the next final block
+//! would be live), until every call is answered in process. Each venue is
+//! discovered fresh for each quote, so a cooldown one quote sets can't
+//! change the other's calls.
 
 use std::{
     collections::HashMap,
@@ -148,23 +151,29 @@ impl Fetch for Memo {
 /// A storage read and its answer.
 type SlotRead = (([u8; 20], [u8; 32]), Result<[u8; 32], String>);
 
-/// An executor that keeps every call and storage read it answered.
+/// An executor that keeps every call and storage read it answered, and the
+/// first batch it couldn't answer.
 struct Recording {
     inner: Arc<dyn CallExecutor>,
     calls: Mutex<Vec<(CallSpec, CallOutcome)>>,
     slots: Mutex<Vec<SlotRead>>,
+    failed: Mutex<Option<VenueError>>,
 }
 
 impl Recording {
     fn new(inner: Arc<dyn CallExecutor>) -> Self {
-        Self { inner, calls: Mutex::default(), slots: Mutex::default() }
+        Self { inner, calls: Mutex::default(), slots: Mutex::default(), failed: Mutex::default() }
+    }
+
+    fn fail(&self, e: &VenueError) {
+        self.failed.lock().get_or_insert_with(|| e.clone());
     }
 }
 
 #[async_trait]
 impl CallExecutor for Recording {
     async fn call_batch(&self, calls: &[CallSpec], block: BlockRef) -> Result<Vec<CallOutcome>, VenueError> {
-        let out = self.inner.call_batch(calls, block).await?;
+        let out = self.inner.call_batch(calls, block).await.inspect_err(|e| self.fail(e))?;
         self.calls.lock().extend(calls.iter().cloned().zip(out.iter().cloned()));
         Ok(out)
     }
@@ -174,7 +183,7 @@ impl CallExecutor for Recording {
         reads: &[([u8; 20], [u8; 32])],
         block: BlockRef,
     ) -> Result<Vec<Result<[u8; 32], String>>, VenueError> {
-        let out = self.inner.storage_batch(reads, block).await?;
+        let out = self.inner.storage_batch(reads, block).await.inspect_err(|e| self.fail(e))?;
         self.slots.lock().extend(reads.iter().copied().zip(out.iter().cloned()));
         Ok(out)
     }
@@ -183,6 +192,46 @@ impl CallExecutor for Recording {
         self.inner.label()
     }
 }
+
+/// Calls (or storage reads) per request to the node: its executor sends a
+/// request's batches at once, and monad-rpc refuses past 1000 `eth_call`s in
+/// flight (ThogAMM quotes with 1,224).
+const NODE_CHUNK: usize = 500;
+
+/// The node, asked `NODE_CHUNK` reads at a time, one request after another.
+struct Chunked(RpcExecutor);
+
+#[async_trait]
+impl CallExecutor for Chunked {
+    async fn call_batch(&self, calls: &[CallSpec], block: BlockRef) -> Result<Vec<CallOutcome>, VenueError> {
+        let mut out = Vec::with_capacity(calls.len());
+        for chunk in calls.chunks(NODE_CHUNK) {
+            out.extend(self.0.call_batch(chunk, block).await?);
+        }
+        Ok(out)
+    }
+
+    async fn storage_batch(
+        &self,
+        reads: &[([u8; 20], [u8; 32])],
+        block: BlockRef,
+    ) -> Result<Vec<Result<[u8; 32], String>>, VenueError> {
+        let mut out = Vec::with_capacity(reads.len());
+        for chunk in reads.chunks(NODE_CHUNK) {
+            out.extend(self.0.storage_batch(chunk, block).await?);
+        }
+        Ok(out)
+    }
+
+    fn label(&self) -> &str {
+        CallExecutor::label(&self.0)
+    }
+}
+
+/// Rounds a venue gets to warm in process: the first finds what its reads
+/// read, the next is answered (more for a call whose path depends on state
+/// the round before found).
+const ROUNDS: usize = 5;
 
 fn describe(o: &CallOutcome) -> String {
     match o {
@@ -200,19 +249,13 @@ async fn discovered(id: &str, rpc: &Rpc, registry: &'static Registry) -> Result<
 
 /// One venue's rows, sorted, as JSON; without `ts`, the clock when the
 /// venue made them.
-async fn rows(v: &dyn Venue, cx: &QuoteCx<'_>, sizes: &[f64]) -> Value {
-    match v.quote(cx, sizes).await {
-        Ok(mut rows) => {
-            rows.sort_by(|a, b| {
-                (a.market.as_str(), a.size_usd.to_bits()).cmp(&(b.market.as_str(), b.size_usd.to_bits()))
-            });
-            for r in &mut rows {
-                r.ts = 0.0;
-            }
-            serde_json::to_value(rows).unwrap()
-        }
-        Err(e) => json!({ "error": e.to_string() }),
+async fn rows(v: &dyn Venue, cx: &QuoteCx<'_>, sizes: &[f64]) -> Result<Value, VenueError> {
+    let mut rows = v.quote(cx, sizes).await?;
+    rows.sort_by(|a, b| (a.market.as_str(), a.size_usd.to_bits()).cmp(&(b.market.as_str(), b.size_usd.to_bits())));
+    for r in &mut rows {
+        r.ts = 0.0;
     }
+    Ok(serde_json::to_value(rows).unwrap())
 }
 
 /// Venue by venue, in order: a report each; fails if anything differed.
@@ -229,8 +272,9 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
         slots: Mutex::default(),
     };
     let mirror = StateMirror::new(watch.clone(), Arc::new(fetch), registry.tokens.values().map(|t| t.address_bytes()));
-    let node: Arc<dyn CallExecutor> = Arc::new(RpcExecutor::new(rpc.clone()));
-    let evm = Evm::new(mirror.clone(), node.clone(), EvmConfig { threads: 4, shadow_sample: 0.0 }, |_| {});
+    let node: Arc<dyn CallExecutor> = Arc::new(Chunked(RpcExecutor::new(rpc.clone())));
+    // As the service quotes: no node behind the executor.
+    let evm = Evm::new(mirror.clone(), None, EvmConfig { threads: 4, shadow_sample: 0.0 }, |_| {});
     let seed = || mirror.apply(&h.finalized(watch.load().watch_gen));
     seed();
     let ids: Vec<String> = if a.venues.is_empty() {
@@ -244,31 +288,46 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
     let mut failed = Vec::new();
     for id in &ids {
         let exec: Arc<dyn CallExecutor> = evm.executor(id);
-        // What the venue reads: its first quote, answered by the node, has the
-        // mirror follow all of it.
-        let warm = Recording::new(exec.clone());
+        // What the venue reads: its quote on the node, recorded.
+        let read = Recording::new(node.clone());
         let v = discovered(id, &rpc, registry).await?;
-        let _ = v.quote(&QuoteCx { exec: &warm, registry, pricer: &pricer, block }, sizes).await;
-        let specs: Vec<CallSpec> = warm.calls.lock().iter().map(|(s, _)| s.clone()).collect();
-        let slots: Vec<([u8; 20], [u8; 32])> = warm.slots.lock().iter().map(|(r, _)| *r).collect();
-        // Seeded again at the block with the grown set, until every call
-        // and storage read is answered in process.
+        let _ = v.quote(&QuoteCx { exec: &read, registry, pricer: &pricer, block }, sizes).await;
+        // A batch the node failed leaves the recording short, and warming
+        // what it holds would check nothing.
+        if let Some(e) = read.failed.lock().take() {
+            return Err(format!("{id}: node: {e}"));
+        }
+        let specs: Vec<CallSpec> = read.calls.lock().iter().map(|(s, _)| s.clone()).collect();
+        let slots: Vec<([u8; 20], [u8; 32])> = read.slots.lock().iter().map(|(r, _)| *r).collect();
+        // In process: unanswered while the mirror warms, each round having it
+        // follow what the reads found unfollowed, then seeded again at the
+        // block with the grown set, until every call and storage read is
+        // answered in process.
         let mut rounds = 0;
-        let run_ms = loop {
-            seed();
+        let warmed = loop {
             rounds += 1;
-            let before = stat(id).map_or(0, |s| s.by_node);
             let t = Instant::now();
-            exec.call_batch(&specs, block).await.map_err(|e| format!("{id}: {e}"))?;
+            let calls = exec.call_batch(&specs, block).await;
             let ms = t.elapsed().as_secs_f64() * 1e3;
-            exec.storage_batch(&slots, block).await.map_err(|e| format!("{id}: {e}"))?;
-            if stat(id).map_or(0, |s| s.by_node) == before || rounds == 5 {
-                break ms;
+            match (calls, exec.storage_batch(&slots, block).await) {
+                (Ok(ours), Ok(_)) => break Ok((ours, ms)),
+                (Err(VenueError::NotReady(why)), _) | (_, Err(VenueError::NotReady(why))) => {
+                    if rounds == ROUNDS {
+                        break Err(why);
+                    }
+                    seed();
+                }
+                (Err(e), _) | (_, Err(e)) => return Err(format!("{id}: {e}")),
             }
         };
-        let by_node_before = stat(id).map_or(0, |s| s.by_node);
-        let ours = exec.call_batch(&specs, block).await.map_err(|e| format!("{id}: {e}"))?;
-        let in_process = stat(id).map_or(0, |s| s.by_node) == by_node_before;
+        let (ours, run_ms) = match warmed {
+            Ok(answered) => answered,
+            Err(why) => {
+                println!("{}", json!({ "venue": id, "calls": specs.len(), "rounds": rounds, "notReady": why }));
+                failed.push(id.clone());
+                continue;
+            }
+        };
         let theirs = node.call_batch(&specs, block).await.map_err(|e| format!("{id}: node: {e}"))?;
         let differ: Vec<Value> = specs
             .iter()
@@ -292,12 +351,20 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
         // answered there, another on the node.
         let in_evm = Recording::new(exec.clone());
         let on_node = Recording::new(node.clone());
+        let as_json = |r: Result<Value, VenueError>| r.unwrap_or_else(|e| json!({ "error": e.to_string() }));
         let c = discovered(id, &rpc, registry).await?;
-        let by_node_before = stat(id).map_or(0, |s| s.by_node);
+        let unserved = stat(id).map_or(0, |s| s.unserved);
         let evm_rows = rows(c.as_ref(), &QuoteCx { exec: &in_evm, registry, pricer: &pricer, block }, sizes).await;
-        let quote_in_process = stat(id).map_or(0, |s| s.by_node) == by_node_before;
+        // Venues word a batch's NotReady their own way (ThogAMM's reads it
+        // as a failed batch): every read answered is the executor's count.
+        let quote_in_process = stat(id).map_or(0, |s| s.unserved) == unserved;
+        let evm_rows = as_json(evm_rows);
         let b = discovered(id, &rpc, registry).await?;
-        let node_rows = rows(b.as_ref(), &QuoteCx { exec: &on_node, registry, pricer: &pricer, block }, sizes).await;
+        let node_rows =
+            as_json(rows(b.as_ref(), &QuoteCx { exec: &on_node, registry, pricer: &pricer, block }, sizes).await);
+        if let Some(e) = on_node.failed.lock().take() {
+            return Err(format!("{id}: node: {e}"));
+        }
         let slots_equal = *in_evm.slots.lock() == *on_node.slots.lock();
         let calls_equal = *in_evm.calls.lock() == *on_node.calls.lock();
         let s = stat(id);
@@ -306,7 +373,6 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
             "calls": specs.len(),
             "outcomes": kinds(&ours),
             "rounds": rounds,
-            "inProcess": in_process,
             "evmRunMs": (run_ms * 100.0).round() / 100.0,
             "differing": differing,
             "differ": differ,
@@ -318,10 +384,10 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
             "rowsEqual": evm_rows == node_rows,
             "executed": s.as_ref().map_or(0, |s| s.executed),
             "reused": s.as_ref().map_or(0, |s| s.reused),
-            "byNode": s.as_ref().map_or(0, |s| s.by_node),
+            "unserved": s.as_ref().map_or(0, |s| s.unserved),
         });
         println!("{report}");
-        if differing > 0 || !in_process || !quote_in_process || !slots_equal || !calls_equal || evm_rows != node_rows {
+        if differing > 0 || !quote_in_process || !slots_equal || !calls_equal || evm_rows != node_rows {
             if evm_rows != node_rows {
                 eprintln!("{id}: rows differ\n  evm:  {evm_rows}\n  node: {node_rows}");
             }
@@ -330,8 +396,9 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
     }
     let m = mirror.view_stats();
     eprintln!(
-        "mirror: {} account(s), {} slot(s), {} code(s) read at block {}; following {} account(s), {} slot(s) by slot",
-        m.accounts, m.slots, m.code, h.number, m.followed_accounts, m.followed_slots
+        "mirror: {} account(s), {} slot(s), {} code(s) read at block {}; following {} account(s), {} slot(s) by \
+         slot; {} base read(s), {} unfollowed read(s)",
+        m.accounts, m.slots, m.code, h.number, m.followed_accounts, m.followed_slots, m.base_reads, m.unfollowed_reads
     );
     if failed.is_empty() {
         eprintln!("{} venue(s): every call and row identical in process and on the node", ids.len());
