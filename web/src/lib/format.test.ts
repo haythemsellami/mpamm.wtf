@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtAmt, fmtAmtFull, fmtLag, fmtLagMs, fmtPx, fmtUsd, fmtVolUsd, takerFeeLabel } from './format';
+import { fmtAmt, fmtAmtFull, fmtLag, fmtLagMs, fmtPx, fmtUsd, fmtVolUsd, pathOf, segs, takerFeeLabel } from './format';
 
 /**
  * With the token's decimals, an amount is rendered EXACTLY as it traded —
@@ -251,5 +251,12 @@ describe('fmtLagMs — a venue’s LAG in the QUOTE legend', () => {
     expect(fmtLagMs(undefined)).toBe('—'); // absent from the stats row
     expect(fmtLagMs(null)).toBe('—');
     expect(fmtLagMs(Number.NaN)).toBe('—');
+  });
+});
+
+describe('pathOf/segs', () => {
+  it('joins 0.1-resolution points', () => {
+    expect(pathOf([[0, 1.04], [10.06, 2]])).toBe('M0.0,1.0 L10.1,2.0');
+    expect(segs([[1, 2]])).toBe('1.0,2.0');
   });
 });
