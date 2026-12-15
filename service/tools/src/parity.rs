@@ -377,7 +377,7 @@ mod tests {
             utc_day: d.into(),
             by_venue: rows
                 .iter()
-                .map(|(v, swaps, usd)| (v.to_string(), VenueDaily { swaps: *swaps, usd: *usd }))
+                .map(|(v, swaps, usd)| (v.to_string(), VenueDaily { swaps: *swaps, usd: *usd, lp_pnl_usd: None }))
                 .collect(),
             partial: false,
         };

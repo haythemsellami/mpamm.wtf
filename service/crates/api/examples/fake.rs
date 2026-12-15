@@ -342,7 +342,10 @@ async fn main() -> std::io::Result<()> {
         let by_venue = MODELS[..3]
             .iter()
             .map(|m| {
-                (m.id.to_string(), VenueDaily { usd: rng.range(2e5, 2e6), swaps: rng.range(500.0, 5000.0) as u64 })
+                (
+                    m.id.to_string(),
+                    VenueDaily { usd: rng.range(2e5, 2e6), swaps: rng.range(500.0, 5000.0) as u64, lp_pnl_usd: None },
+                )
             })
             .collect();
         volume.push(DailyVolume { utc_day: utc_day(ts), by_venue, partial: false });

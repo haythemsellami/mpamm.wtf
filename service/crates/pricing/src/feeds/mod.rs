@@ -401,7 +401,14 @@ impl Exchanges for At<'_> {
     }
     fn settled_mid(&self, cex: Cex, symbol: &str) -> f64 {
         // A closed market's last price stays its value however long ago.
-        self.feeds.exchange(cex).mid_at(symbol, self.t_ms, f64::INFINITY).unwrap_or(0.0)
+        let ex = self.feeds.exchange(cex);
+        let m = ex.mid_at(symbol, self.t_ms, f64::INFINITY).unwrap_or(0.0);
+        if m > 0.0 || cex != Cex::Kraken {
+            return m;
+        }
+        // As `Exchange::settled_mid` live: a Kraken market closed at
+        // `t_ms` keeps the last good mid before the closure marker.
+        ex.read(symbol, |s| s.history.last_positive_at(self.t_ms)).flatten().unwrap_or(0.0)
     }
 }
 

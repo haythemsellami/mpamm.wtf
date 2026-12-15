@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 use tokio::sync::watch;
 
 use crate::{
+    archives::STALE_BASE_MS,
     feeds::{binance, bybit, kraken, now_ms, Feeds},
     prints::FillTimePrices,
     reference::{Fees, Reference},
@@ -103,17 +104,29 @@ impl Prices {
 
     /// The pricer for a block whose trades happened at `at_ms`.
     pub fn at(&self, at_ms: f64) -> AtPricer<'_> {
-        AtPricer { p: self, at_ms, now_ms: now_ms() as f64 }
+        AtPricer { p: self, at_ms, now_ms: now_ms() as f64, live_fallback: true }
+    }
+
+    /// The pricer for a closed day: as `at`, but a price the history and the
+    /// prints do not have at `at_ms` stays unknown (0) instead of falling
+    /// back to today's live quote. A print only counts within
+    /// `STALE_BASE_MS` of `at_ms`, so a restart after midnight (whose prints
+    /// are near live) never prices the day at the wrong time.
+    pub fn closed_at(&self, at_ms: f64) -> AtPricer<'_> {
+        AtPricer { p: self, at_ms, now_ms: now_ms() as f64, live_fallback: false }
     }
 }
 
 /// Prices as of one block's time: the exchange history at that time when it
-/// reaches back that far, else the chain's own prints when they are nearer
-/// in time than now, else the live price.
+/// reaches back that far, else the chain's own prints when they are near
+/// enough, else the live price (unless `live_fallback` is off, for a closed
+/// day: then a print must be within `STALE_BASE_MS` of it and the price
+/// otherwise stays unknown).
 pub struct AtPricer<'a> {
     p: &'a Prices,
     at_ms: f64,
     now_ms: f64,
+    live_fallback: bool,
 }
 
 impl AtPricer<'_> {
@@ -125,8 +138,19 @@ impl AtPricer<'_> {
         if v > 0.0 {
             return v;
         }
-        if let Some(v) = self.p.prints.lock().usd_at(base, self.at_ms, self.now_ms) {
+        let printed = if self.live_fallback {
+            // A live block takes the print nearer to it than now.
+            self.p.prints.lock().usd_at(base, self.at_ms, self.now_ms)
+        } else {
+            // A closed day takes only a print made at its close: a restart
+            // after midnight has prints near live, which must not price it.
+            self.p.prints.lock().usd_at_close(base, self.at_ms, STALE_BASE_MS)
+        };
+        if let Some(v) = printed {
             return v;
+        }
+        if !self.live_fallback {
+            return 0.0;
         }
         let live = self.p.reference();
         if settled {
@@ -170,6 +194,29 @@ impl Pricer for AtPricer<'_> {
 mod tests {
     use super::*;
     use crate::feeds::bybit as by;
+    use mpamm_types::{Fill, FillCategory, Side};
+
+    fn print(market: &str, px: f64, ts: f64) -> Fill {
+        Fill {
+            id: format!("{market}-{ts}"),
+            venue_id: "v".into(),
+            market: market.into(),
+            side: Side::Buy,
+            category: FillCategory::Direct,
+            usd: 1.0,
+            base_amount: 1.0,
+            exec_px: px,
+            px_approx: false,
+            tx_hash: "0x".into(),
+            to: "x".into(),
+            router: None,
+            pool: "p".into(),
+            block_number: 1,
+            ts,
+            markouts_bps: vec![],
+            time_source: None,
+        }
+    }
 
     #[test]
     fn a_block_is_priced_as_of_its_own_time() {
@@ -195,5 +242,24 @@ mod tests {
         let old = p.at((t - 3_600_000) as f64);
         assert!((old.usd_for_token("WMON", 100.0) - 4.0).abs() < 1e-9, "live when nothing nearer");
         p.prints.lock().usd_at("MON", 0.0, 0.0);
+    }
+
+    #[test]
+    fn a_restart_after_midnight_does_not_price_the_closed_day() {
+        // The day closed at 00:00Z; the check runs at 02:10Z after a restart,
+        // so the history starts this morning and the only print is near live.
+        let close = 1_800_000_000_000.0;
+        let now = close + 2.0 * 3_600_000.0 + 600_000.0;
+        let p = Prices::new(Registry::get(), Fees::default());
+        p.observe(&[print("MON/USDC", 0.030, now)]);
+        assert_eq!(
+            p.closed_at(close).usd_per_token("MON"),
+            0.0,
+            "a print made 2 h after the close is not the day's close price"
+        );
+        // A print made at the close is still accepted.
+        let at_close = Prices::new(Registry::get(), Fees::default());
+        at_close.observe(&[print("MON/USDC", 0.030, close + 60_000.0)]);
+        assert!(at_close.closed_at(close).usd_per_token("MON") > 0.0);
     }
 }
