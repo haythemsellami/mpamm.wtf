@@ -2,8 +2,8 @@
 //! what the dashboard reads, built from the service's own parts.
 //!
 //! - Quote frames: the engine's per-venue answers assembled per block
-//!   (`frames`), kept for the Execution tab's chart and statistics
-//!   (`history`).
+//!   (`frames`), kept for the Execution tab's chart, statistics and each
+//!   venue's LAG behind its reference (`history`, `lag`).
 //! - The tape: trades as the pipeline commits them, and again when their
 //!   markouts arrive (the client upserts by id).
 //! - Volume: re-read from the store after a block with trades; the stream
@@ -22,6 +22,7 @@
 
 mod frames;
 mod history;
+mod lag;
 
 use std::{
     collections::{HashMap, VecDeque},

@@ -10,9 +10,17 @@ import { PairPicker, groupPairs } from '../components/PairPicker';
 import { QuoteCanvas } from '../components/QuoteCanvas';
 import { SizeAvailabilityHint } from '../components/SizeAvailabilityHint';
 import { DepthCurveChart, type DepthVenue } from '../components/DepthCurve';
-import { sgn, sizeLabel } from '../lib/format';
+import { fmtLagMs, sgn, sizeLabel } from '../lib/format';
 
 const DEFAULT_MARKETS = ['MON/USDC', 'BTC/USDC', 'ETH/USDC'];
+/** The QUOTE legend's grid: VENUE · SPREAD · BID · ASK · vs CEX · LAG. On a
+ *  phone the legend spans the screen and LAG would come out of the venue
+ *  names, so the gaps and the slack in vs CEX and LAG narrow instead. */
+const legendGrid = (mobile: boolean) => ({
+  display: 'grid',
+  gridTemplateColumns: mobile ? '1fr 42px 42px 42px 44px 36px' : '1fr 42px 42px 42px 50px 46px',
+  gap: mobile ? '2px 4px' : '2px 6px',
+});
 
 /** Depth updates repaint only this small subtree. Keeping them out of the
  *  dashboard context avoids re-rendering the quote grid, tape and navigation
@@ -137,6 +145,9 @@ export function ExecutionTab() {
   // tightest = tightest genuinely-executable quote (full-size + two-sided), by
   // id — baselines are a comparison overlay, never ★-eligible, nor late rows.
   const tight = legend.find((x) => !x.oneSided && x.full && !x.baseline && !x.late)?.id;
+  // LAG is the service's estimate, served with the shared statistics: the same
+  // for every viewer from the first load, and nothing more on the stream.
+  const lagStats = d.quoteStats?.market === pair && d.quoteStats.sizeUsd === size ? d.quoteStats.rows : [];
 
   // BID_ASK_DEPTH — the active venues, resolved to the id/label/colour the
   // toggle row uses. The chart derives its lines AND its legend from exactly
@@ -281,16 +292,17 @@ export function ExecutionTab() {
           <div style={{ flex: 1, minWidth: 0 }}>
             <QuoteCanvas />
           </div>
-          {/* width/vs-CEX column is our approved divergence; venue names come
-              straight from the registry. Layout matches the design. */}
-          <div style={{ flex: 'none', width: mobile ? 'auto' : 382, margin: mobile ? '10px 4px 4px' : '6px 8px 0 14px', background: C.overlay, border: `1px solid ${C.line}`, padding: '8px 10px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 42px 42px 42px 50px', gap: '2px 6px', fontSize: 8.5, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line}` }}>
+          {/* width and the vs-CEX and LAG columns are our approved divergence;
+              venue names come straight from the registry. Layout matches the design. */}
+          <div style={{ flex: 'none', width: mobile ? 'auto' : 434, margin: mobile ? '10px 4px 4px' : '6px 8px 0 14px', background: C.overlay, border: `1px solid ${C.line}`, padding: '8px 10px' }}>
+            <div style={{ ...legendGrid(mobile), fontSize: 8.5, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line}` }}>
               <div>VENUE</div><div style={{ textAlign: 'right' }}>SPREAD</div><div style={{ textAlign: 'right' }}>BID</div><div style={{ textAlign: 'right' }}>ASK</div><div style={{ textAlign: 'right' }}>vs CEX</div>
+              <div style={{ textAlign: 'right' }} title={`Delay of the venue’s mid behind the ${ref?.name ?? 'reference'} mid, estimated by the service over the last ~60 s of blocks from the correlation of their block-to-block moves (up to 25 blocks). Not quote age. 0ms when the venue leads; — when the correlation is weak or the moves are too small.`}>LAG</div>
             </div>
             {legend.map((r) => (
-              <div key={r.id} data-late={r.late || undefined}
+              <div key={r.id} data-legend-venue={r.id} data-late={r.late || undefined}
                 title={r.late ? `missed the last ${r.late} block${r.late > 1 ? 's' : ''}: these are its last quotes, greyed until it quotes again (hidden after 3 blocks)` : undefined}
-                style={{ display: 'grid', gridTemplateColumns: '1fr 42px 42px 42px 50px', gap: '2px 6px', fontSize: 11, padding: '4px 0', alignItems: 'center', opacity: r.late ? 0.45 : 1 }}>
+                style={{ ...legendGrid(mobile), fontSize: 11, padding: '4px 0', alignItems: 'center', opacity: r.late ? 0.45 : 1 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <span style={{ width: 8, height: 8, borderRadius: 2, background: r.color, flex: 'none' }} />
                   <span style={{ color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{r.name}</span>
@@ -310,6 +322,9 @@ export function ExecutionTab() {
                 <div style={{ textAlign: 'right', color: r.hasAsk ? C.green : C.faint2 }}>{r.hasAsk ? sgn(r.ask) : 'n/a'}</div>
                 <div style={{ textAlign: 'right', color: r.vsCex == null ? C.faint2 : r.vsCex > 0.05 ? C.red : r.vsCex < -0.05 ? C.green : C.dim, fontWeight: 600 }}>
                   {r.vsCex == null ? '—' : sgn(r.vsCex)}
+                </div>
+                <div data-lag style={{ textAlign: 'right', color: C.dim }}>
+                  {r.id === ref?.id ? '' : fmtLagMs(lagStats.find((s) => s.venueId === r.id)?.lagMs)}
                 </div>
               </div>
             ))}

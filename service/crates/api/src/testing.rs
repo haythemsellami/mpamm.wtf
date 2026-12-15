@@ -29,6 +29,9 @@ pub struct FakeData {
     /// Quote frames `quote_history` filters by market and size.
     pub history: Vec<QuoteSnapshot>,
     pub stats: Option<QuoteStatsResponse>,
+    /// Each venue's LAG on the statistics the fake computes: the service
+    /// estimates it from its frames, the fake only states it.
+    pub lag_ms: HashMap<String, f64>,
     /// The recent tape, in any order.
     pub fills: Vec<Fill>,
     pub volume: Vec<DailyVolume>,
@@ -145,6 +148,7 @@ impl FakeSource {
             full_quotes_unavailable: false,
             history: vec![],
             stats: None,
+            lag_ms: HashMap::new(),
             fills: vec![],
             volume: vec![],
             gas: GasResponse::default(),
@@ -233,7 +237,8 @@ impl ApiSource for FakeSource {
     }
 
     /// The fixed answer when one is set for this selection; otherwise
-    /// statistics of the full-size, two-sided spreads in `history`.
+    /// statistics of the full-size, two-sided spreads in `history`, with
+    /// `lag_ms`.
     fn quote_stats(&self, market: &str, size_usd: f64) -> QuoteStatsResponse {
         let d = self.data.lock();
         if let Some(s) = d.stats.clone().filter(|s| s.market == market && s.size_usd == size_usd) {
@@ -262,6 +267,7 @@ impl ApiSource for FakeSource {
                     avg,
                     sd,
                     n: s.len() as u64,
+                    lag_ms: d.lag_ms.get(venue).copied(),
                 }
             })
             .collect();

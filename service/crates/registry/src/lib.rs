@@ -285,6 +285,13 @@ impl Registry {
         self.assets.get(base).map_or(Cex::Bybit, |a| a.cex)
     }
 
+    /// The exchange whose taker rows benchmark a market (`refCexOf`): its
+    /// base asset's. A stable cross has none: its mid is a ratio of its
+    /// legs' books, and it has no exchange rows.
+    pub fn ref_cex_of(&self, pair: &Pair) -> Option<Cex> {
+        (!pair.stable_cross).then(|| self.cex_for_base(&pair.base))
+    }
+
     /// The books a stable's USDT-terms price is read from, for a stable
     /// cross's legs (today's `stableLegBooks`): none for Tether's own USDT
     /// (it is 1), the Binance `<STABLE>USDT` book, or Kraken's
@@ -336,6 +343,12 @@ mod tests {
         assert_eq!(r.stable_leg_books("USDC"), Some(vec![(Cex::Binance, "USDCUSDT")]));
         assert_eq!(r.stable_leg_books("AUSD"), Some(vec![(Cex::Kraken, "AUSD/USD"), (Cex::Kraken, "USDT/USD")]));
         assert_eq!(r.stable_leg_books("WBTC"), None, "no cross of any kind");
+        let ref_cex = |m: &str| r.ref_cex_of(r.pair_of(m).unwrap());
+        assert_eq!(ref_cex("USDC/AUSD"), None, "a stable cross has no exchange rows");
+        assert_eq!(
+            (ref_cex("MON/USDC"), ref_cex("BTC/MON"), ref_cex("SPYx/USDC")),
+            (Some(Cex::Bybit), Some(Cex::Binance), Some(Cex::Kraken))
+        );
     }
 
     #[test]

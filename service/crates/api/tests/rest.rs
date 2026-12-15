@@ -206,29 +206,36 @@ async fn quote_stats_validates_the_selection() {
     assert_eq!(r.header("cache-control"), Some("no-store"));
     let body = r.json();
     assert_eq!((body["rows"].clone(), body["windowMs"].clone()), (json!([]), json!(300_000.0)));
+    let row = |venue: &str, lag_ms: Option<f64>| QuoteStatsRow {
+        venue_id: venue.into(),
+        p5: 1.0,
+        p25: 2.0,
+        p50: 3.0,
+        p75: 4.0,
+        p95: 5.0,
+        avg: 3.0,
+        sd: 1.0,
+        n: 5,
+        lag_ms,
+    };
     let stats = QuoteStatsResponse {
         market: "MON/USDC".into(),
         size_usd: 1000.0,
         as_of: 5.0,
         window_ms: 300_000.0,
         revision: 0,
-        rows: vec![QuoteStatsRow {
-            venue_id: "poe".into(),
-            p5: 1.0,
-            p25: 2.0,
-            p50: 3.0,
-            p75: 4.0,
-            p95: 5.0,
-            avg: 3.0,
-            sd: 1.0,
-            n: 5,
-        }],
+        rows: vec![row("poe", Some(850.0)), row("bybit", None)],
     };
     s.source.with(|d| d.stats = Some(stats));
     let (_, body) = get_json(&s.router, "/api/quotes/stats?market=MON%2FUSDC&size=1000").await;
     assert_eq!(
-        body["rows"][0],
-        json!({ "venueId": "poe", "p5": 1.0, "p25": 2.0, "p50": 3.0, "p75": 4.0, "p95": 5.0, "avg": 3.0, "sd": 1.0, "n": 5 })
+        body["rows"],
+        json!([
+            { "venueId": "poe", "p5": 1.0, "p25": 2.0, "p50": 3.0, "p75": 4.0, "p95": 5.0, "avg": 3.0, "sd": 1.0, "n": 5,
+              "lagMs": 850.0 },
+            { "venueId": "bybit", "p5": 1.0, "p25": 2.0, "p50": 3.0, "p75": 4.0, "p95": 5.0, "avg": 3.0, "sd": 1.0, "n": 5 }
+        ]),
+        "a row without a lag (the reference's) leaves lagMs out"
     );
     // the size passes as a number however the query spells it
     let (status, _) = get_json(&s.router, "/api/quotes/stats?market=MON%2FUSDC&size=1e3").await;

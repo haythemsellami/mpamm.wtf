@@ -1,7 +1,9 @@
-//! The Execution tab's two windows: the last minute of quote frames,
-//! replayed to a page that opens the tab, and five minutes of executable
-//! spreads, summarized per venue for the rolling statistics. Only numeric
-//! spreads live the five minutes; whole frames age out with the chart.
+//! The Execution tab's windows: the last minute of quote frames, replayed to
+//! a page that opens the tab; five minutes of executable spreads, summarized
+//! per venue for the rolling statistics; and the newest blocks' mids, for
+//! each venue's LAG behind its market's reference (`lag`), served with those
+//! statistics. Only numeric spreads live the five minutes; whole frames age
+//! out with the chart, and mids once no LAG window can reach them.
 //!
 //! A frame at a height already recorded, or with a higher revision, replaces
 //! everything from its height on (a new proposal at that height, or a
@@ -10,7 +12,9 @@
 use std::collections::{HashMap, VecDeque};
 
 use mpamm_registry::Registry;
-use mpamm_types::{QuoteSnapshot, QuoteStatsResponse, QuoteStatsRow};
+use mpamm_types::{QuoteRow, QuoteSnapshot, QuoteStatsResponse, QuoteStatsRow};
+
+use super::lag;
 
 pub const QUOTE_CHART_WINDOW_MS: f64 = 60_000.0;
 pub const QUOTE_STATS_WINDOW_MS: f64 = 300_000.0;
@@ -24,10 +28,23 @@ struct SpreadFrame {
     values: Vec<(u32, f64)>,
 }
 
+/// One block's mids for LAG, by the same columns: the reference's under
+/// its own, and each venue's two-sided mid.
+struct MidFrame {
+    block: u64,
+    /// Emission time: what `now` filters on.
+    ts: f64,
+    /// Proposal time: block spacing without quoting or emission jitter.
+    lag_ts: f64,
+    /// Sorted by column.
+    mids: Vec<(u32, f64)>,
+}
+
 pub struct ExecutionHistory {
     registry: &'static Registry,
     quotes: VecDeque<QuoteSnapshot>,
     spreads: VecDeque<SpreadFrame>,
+    mids: VecDeque<MidFrame>,
     /// (market, size bits) → venue → column.
     columns: HashMap<(String, u64), Vec<(String, u32)>>,
     column_count: u32,
@@ -39,12 +56,26 @@ fn frame_ts(q: &QuoteSnapshot) -> f64 {
     q.frame.as_ref().map_or(q.ts, |f| f.emitted_at)
 }
 
+/// The pair-terms mid a reference row's bps are quoted against: either
+/// side recovers it.
+fn reference_mid(row: &QuoteRow) -> Option<f64> {
+    let mid = if row.bid_px > 0.0 {
+        row.bid_px / (1.0 + row.bid_bps / 1e4)
+    } else if row.ask_px > 0.0 {
+        row.ask_px / (1.0 + row.ask_bps / 1e4)
+    } else {
+        return None;
+    };
+    (mid.is_finite() && mid > 0.0).then_some(mid)
+}
+
 impl ExecutionHistory {
     pub fn new(registry: &'static Registry) -> Self {
         Self {
             registry,
             quotes: VecDeque::new(),
             spreads: VecDeque::new(),
+            mids: VecDeque::new(),
             columns: HashMap::new(),
             column_count: 0,
             cache: HashMap::new(),
@@ -72,18 +103,27 @@ impl ExecutionHistory {
             }
         }
         self.revision = revision;
-        let mut values = Vec::new();
+        let (mut values, mut mids) = (Vec::new(), Vec::new());
         for row in &quote.rows {
-            let ok = self.registry.pair_of(&row.market).is_some()
-                && self.registry.sizes_usd.contains(&row.size_usd)
-                && row.filled_full
+            let Some(pair) = self.registry.pair_of(&row.market) else { continue };
+            if !self.registry.sizes_usd.contains(&row.size_usd) {
+                continue;
+            }
+            let usable = row.filled_full
                 && row.one_sided != Some(true)
                 && row.bid_px > 0.0
                 && row.ask_px > 0.0
                 && row.bid_px.is_finite()
                 && row.ask_px.is_finite()
                 && row.spread_bps.is_finite();
-            if !ok {
+            // The market's exchange row carries the mid every row's bps are
+            // quoted against, usable for spreads or not: LAG's reference.
+            let mid = if self.registry.ref_cex_of(pair).is_some_and(|c| c.id() == row.venue_id) {
+                reference_mid(row)
+            } else {
+                usable.then_some(0.5 * (row.bid_px + row.ask_px))
+            };
+            if !usable && mid.is_none() {
                 continue;
             }
             let cols = self.columns.entry((row.market.clone(), row.size_usd.to_bits())).or_default();
@@ -96,10 +136,18 @@ impl ExecutionHistory {
                     c
                 }
             };
-            values.push((col, row.spread_bps));
+            if usable {
+                values.push((col, row.spread_bps));
+            }
+            if let Some(m) = mid {
+                mids.push((col, m));
+            }
         }
+        mids.sort_unstable_by_key(|&(c, _)| c);
         self.quotes.push_back(quote.clone());
         self.spreads.push_back(SpreadFrame { block: quote.block, ts, values });
+        let lag_ts = quote.proposal_ts.unwrap_or(ts);
+        self.mids.push_back(MidFrame { block: quote.block, ts, lag_ts, mids });
         self.prune(now);
     }
 
@@ -117,7 +165,8 @@ impl ExecutionHistory {
     }
 
     /// Each venue's spread distribution over the last five minutes: the
-    /// shared interpolated percentiles, population standard deviation.
+    /// shared interpolated percentiles, population standard deviation; and
+    /// its LAG behind the market's reference, which has none itself.
     pub fn stats(&mut self, market: &str, size: f64, now: f64) -> QuoteStatsResponse {
         self.prune(now);
         let key = (market.to_string(), size.to_bits());
@@ -127,6 +176,12 @@ impl ExecutionHistory {
             }
         }
         let columns = self.columns.get(&key);
+        // A stable cross has no exchange row: no venue has a LAG.
+        let reference = self
+            .registry
+            .pair_of(market)
+            .and_then(|p| self.registry.ref_cex_of(p))
+            .and_then(|cex| columns.into_iter().flatten().find(|(v, _)| v == cex.id()).map(|(_, c)| *c));
         let mut rows = Vec::new();
         for (venue, col) in columns.into_iter().flatten() {
             let mut values: Vec<f64> = self
@@ -157,6 +212,7 @@ impl ExecutionHistory {
                 avg,
                 sd,
                 n: n as u64,
+                lag_ms: reference.filter(|r| r != col).and_then(|r| self.lag_ms(r, *col, now)),
             });
         }
         let out = QuoteStatsResponse {
@@ -174,10 +230,24 @@ impl ExecutionHistory {
         out
     }
 
+    /// A venue's LAG behind the reference's column, from the newest blocks
+    /// up to `now`.
+    fn lag_ms(&self, reference: u32, venue: u32, now: f64) -> Option<f64> {
+        let mid = |f: &MidFrame, col: u32| f.mids.binary_search_by_key(&col, |&(c, _)| c).ok().map(|i| f.mids[i].1);
+        let samples: Vec<lag::Sample> = self
+            .mids
+            .iter()
+            .filter(|f| f.ts <= now)
+            .map(|f| lag::Sample { block: f.block, ts: f.lag_ts, reference: mid(f, reference), venue: mid(f, venue) })
+            .collect();
+        lag::lag_ms(&samples)
+    }
+
     /// Drops every frame from `from_block` on.
     pub fn invalidate(&mut self, from_block: u64, revision: u64) {
         self.quotes.retain(|q| q.block < from_block);
         self.spreads.retain(|f| f.block < from_block);
+        self.mids.retain(|f| f.block < from_block);
         self.revision = revision;
         self.cache.clear();
     }
@@ -189,11 +259,19 @@ impl ExecutionHistory {
         while self.spreads.front().is_some_and(|f| f.ts <= now - SPREAD_RETENTION_MS) {
             self.spreads.pop_front();
         }
+        // A LAG window reaches back W blocks from the newest one.
+        if let Some(newest) = self.mids.back().map(|f| f.block) {
+            while self.mids.front().is_some_and(|f| f.block + (lag::W as u64) < newest) {
+                self.mids.pop_front();
+            }
+        }
         self.cache.retain(|_, c| now - c.as_of < STATS_CACHE_MS);
         if self.spreads.is_empty() {
             self.columns.clear();
             self.column_count = 0;
             self.cache.clear();
+            // Their columns are gone, and will be handed out again.
+            self.mids.clear();
         }
     }
 }
@@ -236,6 +314,21 @@ mod tests {
         }
     }
 
+    /// An exchange's row, its bps quoted against `mid`.
+    fn exchange(market: &str, mid: f64) -> QuoteRow {
+        let (bid_px, ask_px) = (mid * (1.0 - 1.5e-4), mid * (1.0 + 1.5e-4));
+        QuoteRow { bid_bps: -1.5, ask_bps: 1.5, bid_px, ask_px, ..row("bybit", market, 1000.0, 3.0) }
+    }
+
+    /// A venue's two-sided row around `mid`.
+    fn quoting(venue: &str, market: &str, mid: f64) -> QuoteRow {
+        QuoteRow { bid_px: mid * (1.0 - 2e-4), ask_px: mid * (1.0 + 2e-4), ..row(venue, market, 1000.0, 4.0) }
+    }
+
+    fn poe_lag(h: &mut ExecutionHistory, market: &str, now: f64) -> Option<f64> {
+        h.stats(market, 1000.0, now).rows.iter().find(|r| r.venue_id == "poe").expect("poe's statistics").lag_ms
+    }
+
     #[test]
     fn the_chart_keeps_a_minute_and_filters_the_selection() {
         let mut h = ExecutionHistory::new(Registry::get());
@@ -249,6 +342,70 @@ mod tests {
         assert_eq!(got.len(), 150, "60 s of 400 ms frames");
         assert!(got.iter().all(|q| q.rows.len() == 1 && q.rows[0].size_usd == 1000.0));
         assert!(h.history("MON/USDC", 1000.0, now - 1_000.0).iter().all(|q| q.ts <= now - 1_000.0), "no future frames");
+        assert_eq!(h.mids.len(), lag::W + 1, "mids only for the blocks a LAG window reaches");
+    }
+
+    #[test]
+    fn stats_carry_each_venues_lag_behind_the_reference() {
+        use super::super::lag::tests::{shifted, walk};
+        let mut h = ExecutionHistory::new(Registry::get());
+        let t0 = 2_000_000.0;
+        let mon = walk(1, 200);
+        let poe = shifted(&mon, 3, 2);
+        let mut now = t0;
+        for i in 0..mon.len() {
+            // The exchange's walk fills every other block: its mid is the
+            // reference all the same. A stable cross has no exchange row, so a
+            // row named after one there is not its reference.
+            let partial = QuoteRow { filled_full: i % 2 == 0, ..exchange("MON/USDC", mon[i]) };
+            let rows = vec![
+                quoting("poe", "MON/USDC", poe[i]),
+                partial,
+                quoting("poe", "USDC/AUSD", poe[i]),
+                exchange("USDC/AUSD", mon[i]),
+            ];
+            // Proposals 400 ms apart, frames emitted three at a time: block
+            // time comes from the proposals.
+            now = t0 + (i / 3 + 1) as f64 * 1_200.0 + (i % 3) as f64 * 10.0;
+            let q = QuoteSnapshot { proposal_ts: Some(t0 + i as f64 * 400.0), ..frame(100 + i as u64, now, 0, rows) };
+            h.record(&q, now);
+        }
+        let got = poe_lag(&mut h, "MON/USDC", now).expect("poe trails the reference");
+        assert!((got - 1_200.0).abs() <= 200.0, "3 blocks late: {got}");
+        let st = h.stats("MON/USDC", 1000.0, now);
+        let bybit = st.rows.iter().find(|r| r.venue_id == "bybit").expect("the reference has statistics");
+        assert_eq!((bybit.n, bybit.lag_ms), (101, None), "the walks that filled, and never a LAG");
+        assert_eq!(poe_lag(&mut h, "USDC/AUSD", now), None);
+    }
+
+    #[test]
+    fn a_replacement_or_rollback_drops_its_blocks_from_the_lag_window() {
+        use super::super::lag::tests::{shifted, walk};
+        let mut h = ExecutionHistory::new(Registry::get());
+        let (mon, t0) = (walk(2, 200), 3_000_000.0);
+        let poe = shifted(&mon, 3, 3);
+        // Block 100 + i: poe's mid scaled by `scale`.
+        let rows =
+            |i: usize, scale: f64| vec![quoting("poe", "MON/USDC", scale * poe[i]), exchange("MON/USDC", mon[i])];
+        let at = |i: usize| t0 + i as f64 * 400.0;
+        for i in 0..120 {
+            h.record(&frame(100 + i as u64, at(i), 0, rows(i, 1.0)), at(i));
+        }
+        assert!(poe_lag(&mut h, "MON/USDC", at(119)).is_some());
+        // A second proposal at 219: one frame per height, with its own mids.
+        h.record(&frame(219, at(119) + 50.0, 0, rows(119, 2.0)), at(119) + 50.0);
+        assert!(h.mids.iter().map(|f| f.block).eq(100..220));
+        assert!(h.mids.back().unwrap().mids.iter().any(|&(_, m)| (m / (2.0 * poe[119]) - 1.0).abs() < 1e-12));
+        // A rollback to 140 under a new revision: the blocks from it go, and
+        // the new 140, proposed now, starts the window again.
+        h.record(&frame(140, at(120), 1, rows(40, 1.0)), at(120));
+        assert!(h.mids.iter().map(|f| f.block).eq(100..141));
+        assert_eq!(poe_lag(&mut h, "MON/USDC", at(120)), None);
+        // The new branch's blocks read again once there are enough.
+        for i in 41..110 {
+            h.record(&frame(100 + i as u64, at(i + 80), 1, rows(i, 1.0)), at(i + 80));
+        }
+        assert!(poe_lag(&mut h, "MON/USDC", at(189)).is_some());
     }
 
     #[test]
@@ -309,6 +466,6 @@ mod tests {
         assert!(h.history("MON/USDC", 1000.0, 70_000.0).is_empty(), "past the chart window");
         assert_eq!(h.stats("MON/USDC", 1000.0, 70_000.0).rows.len(), 1, "still in the stats window");
         assert!(h.stats("MON/USDC", 1000.0, 400_000.0).rows.is_empty());
-        assert!(h.columns.is_empty() && h.column_count == 0);
+        assert!(h.columns.is_empty() && h.column_count == 0 && h.mids.is_empty());
     }
 }

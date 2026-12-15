@@ -438,6 +438,10 @@ export interface QuoteStatsRow {
   venueId: string;
   p5: number; p25: number; p50: number; p75: number; p95: number;
   avg: number; sd: number; n: number;
+  /** How far the venue's mid trails the pair's reference mid (ms), estimated
+   *  by the service over the newest ~60 s of blocks. Never on the reference's
+   *  own row; absent when the correlation is too weak to say. */
+  lagMs?: number;
 }
 
 export interface QuoteStatsResponse {

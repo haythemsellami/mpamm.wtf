@@ -203,6 +203,15 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   expect(reference.n).toBeGreaterThanOrEqual(8);
   await expect.poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n'))).toBeGreaterThanOrEqual(reference.n);
   await expect(page.locator('canvas[data-quote]')).toBeVisible();
+  // LAG rides the same statistics: a venue's estimate, a dash without one,
+  // and nothing on the reference's own row.
+  const lagMs = (venueId: string) => stats.rows.find((row: { venueId: string }) => row.venueId === venueId)?.lagMs;
+  expect([lagMs('poe'), lagMs('clober-vault'), lagMs('metric'), lagMs('bybit')]).toEqual([400, 1300, undefined, undefined]);
+  const lag = (venueId: string) => page.locator(`[data-legend-venue="${venueId}"] [data-lag]`);
+  await expect(lag('poe')).toHaveText('400ms');
+  await expect(lag('clober-vault')).toHaveText('1.3s');
+  await expect(lag('metric')).toHaveText('—');
+  await expect(lag('bybit')).toHaveText('');
 
   // A new browser context has no local samples or shared worker. It must see
   // the existing server window immediately, rather than start its own count.

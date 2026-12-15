@@ -8,7 +8,8 @@
 //! WEB_DIST=../web/dist cargo run -p mpamm-api --example fake   # serves the built app too
 //! ```
 //!
-//! Quotes every 300 ms for a handful of markets, state each second, depth
+//! Quotes every 300 ms for a handful of markets (their rolling statistics
+//! with a fixed LAG per venue), state each second, depth
 //! curves, a fill every second or so (with markouts and curves), 30 days of
 //! volume and gas (estimated up to a cutover 12 days back, exact after it),
 //! and leaderboards and markout curves recomputed from the fills with the
@@ -389,6 +390,12 @@ async fn main() -> std::io::Result<()> {
         d.gas = GasResponse::from_days(gas);
         d.fills = fills;
         d.quotes = first;
+        // As the service would estimate them; Metric's correlation is too
+        // weak to read, so the legend shows both kinds of cell.
+        d.lag_ms = [("poe", 400.0), ("clober-vault", 1_300.0), ("uniswap-v4", 850.0)]
+            .into_iter()
+            .map(|(venue, ms)| (venue.to_string(), ms))
+            .collect();
     });
     aggregate(&source, &curves, now);
 

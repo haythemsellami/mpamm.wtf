@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { QuoteSnapshot, VenueMeta } from '@shared';
+import type { QuoteRow, QuoteSnapshot, QuoteStatsResponse, QuoteStatsRow, VenueMeta } from '@shared';
 import { ExecutionTab } from './Execution';
 
 const { dashboard, commits } = vi.hoisted(() => ({ dashboard: {} as Record<string, unknown>, commits: { depth: 0 } }));
@@ -48,5 +48,33 @@ describe('ExecutionTab depth curve', () => {
     Object.assign(dashboard, { venueToggles: { a: false } });
     frame(2);
     expect(commits.depth - base).toBe(1);
+  });
+});
+
+describe('ExecutionTab LAG column', () => {
+  const cex: VenueMeta = { id: 'cex', name: 'CEX', color: { light: '#222222', dark: '#dddddd' }, kind: 'cex', role: 'reference' };
+  const row = (venueId: string): QuoteRow => ({
+    venueId, market: 'MON/USDC', sizeUsd: 100, bidBps: -5, askBps: 5, bidPx: 0.9995, askPx: 1.0005, spreadBps: 10,
+    filledFull: true, feeBps: 0, ts: 1,
+  });
+  const stat = (venueId: string, lagMs?: number): QuoteStatsRow => ({
+    venueId, p5: 1, p25: 1, p50: 1, p75: 1, p95: 1, avg: 1, sd: 0, n: 5, ...(lagMs === undefined ? {} : { lagMs }),
+  });
+  const lag = (id: string) => document.querySelector(`[data-legend-venue="${id}"] [data-lag]`)?.textContent;
+
+  it("shows the service's estimate for the selection, and nothing on the reference", () => {
+    const stats: QuoteStatsResponse = {
+      market: 'MON/USDC', sizeUsd: 100, asOf: 1, windowMs: 300_000, revision: 0, rows: [stat('a', 1_250), stat('cex')],
+    };
+    Object.assign(dashboard, {
+      venues: [venue, cex], venueToggles: { a: true, cex: true }, referenceFor: () => cex,
+      quotes: { block: 1, monUsd: 1, ts: 1, rows: [row('a'), row('cex')] }, quoteStats: stats,
+    });
+    act(() => root.render(<ExecutionTab />));
+    expect([lag('a'), lag('cex')]).toEqual(['1.3s', '']);
+    // statistics of another size say nothing about this one
+    Object.assign(dashboard, { quoteStats: { ...stats, sizeUsd: 1000 } });
+    act(() => root.render(<ExecutionTab />));
+    expect(lag('a')).toBe('—');
   });
 });

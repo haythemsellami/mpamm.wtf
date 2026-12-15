@@ -160,6 +160,11 @@ pub struct QuoteStatsRow {
     pub avg: f64,
     pub sd: f64,
     pub n: u64,
+    /// How far the venue's mid trails the pair's reference mid, ms, over
+    /// the newest ~60 s of blocks. Never on the reference's own row, and
+    /// absent when the correlation is too weak to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lag_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -558,10 +563,15 @@ mod tests {
 
     #[test]
     fn stats_depth_and_gas_match_todays_shapes() {
-        round_trip::<QuoteStatsResponse>(json!({
+        let s: QuoteStatsResponse = round_trip(json!({
             "market": "MON/USDC", "sizeUsd": 1000, "asOf": 1700000000000u64, "windowMs": 300000, "revision": 0,
-            "rows": [{ "venueId": "poe", "p5": 1, "p25": 2, "p50": 3, "p75": 4, "p95": 5, "avg": 3, "sd": 1.2, "n": 5 }]
+            "rows": [
+                { "venueId": "poe", "p5": 1, "p25": 2, "p50": 3, "p75": 4, "p95": 5, "avg": 3, "sd": 1.2, "n": 5,
+                  "lagMs": 850 },
+                { "venueId": "bybit", "p5": 1, "p25": 2, "p50": 3, "p75": 4, "p95": 5, "avg": 3, "sd": 1.2, "n": 5 }
+            ]
         }));
+        assert_eq!((s.rows[0].lag_ms, s.rows[1].lag_ms), (Some(850.0), None), "no lag stays absent, not 0");
         let d: DepthSnapshot = round_trip(json!({
             "blockHash": "0x01", "revision": 1, "missingVenues": ["clober"], "market": "MON/USDC", "asOfBlock": 7,
             "refMid": 0.024, "ts": 100,
