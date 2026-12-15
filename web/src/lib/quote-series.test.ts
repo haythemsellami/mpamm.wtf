@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuoteSnapshot } from '@shared';
 import { STALE_AFTER_MS } from './freshness';
-import { appendQuoteSnapshot, bestBidAsk, bpsAt, continuousQuoteRuns, holdEnd, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
+import { appendQuoteSnapshot, bestBidAsk, bpsAt, continuousQuoteRuns, heldAt, holdEnd, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
 
 function snapshot(block: number, ts: number, venues: string[]): QuoteSnapshot {
   return {
@@ -165,6 +165,21 @@ describe('bpsAt', () => {
     const gap: QuotePoint[] = [pts[0], { ...pts[1], block: 5 }];
     expect(bpsAt(gap, 150)).toBeNull();
     expect(bpsAt(gap, 100)?.bid).toBeCloseTo(-100, 6);
+  });
+});
+
+describe('heldAt', () => {
+  const pts: QuotePoint[] = [{ block: 1, ts: 100, bid: 99, ask: 101, mid: 100 }, { block: 2, ts: 200, bid: 100, ask: 102, mid: 101 }];
+  it('never holds the newest level past NOW, where the chart draws nothing', () => {
+    expect(heldAt(pts, 700, 900)).toBe(pts[1]);
+    expect(heldAt(pts, 900, 900)).toBe(pts[1]);
+    expect(heldAt(pts, 901, 900)).toBeUndefined(); // blank space past NOW, though the quote is not stale yet
+    expect(heldAt(pts, 901)).toBe(pts[1]); // without NOW: the stale threshold alone, as bpsAt reads it
+  });
+  it('drops a stalled newest level and a level across a skipped block', () => {
+    expect(heldAt(pts, 201 + STALE_AFTER_MS, 5_000)).toBeUndefined();
+    expect(heldAt([pts[0], { ...pts[1], block: 5 }], 150, 5_000)).toBeUndefined();
+    expect(heldAt(pts, 50, 5_000)).toBeUndefined();
   });
 });
 

@@ -174,16 +174,3 @@ describe('SpanTracker', () => {
     expect(e.mn).toBeGreaterThan(10); expect(e.mn).toBeLessThan(12);
   });
 });
-
-describe('SpanTracker held steps', () => {
-  it('ease both ways toward the target and report when they have arrived', () => {
-    const t = new SpanTracker();
-    t.step('k', { mn: 0, mx: 10 }, 0, true);
-    const up = t.step('k', { mn: 0, mx: 20 }, 100, true);
-    expect(up.mx).toBeGreaterThan(10); expect(up.mx).toBeLessThan(20); expect(t.settled).toBe(false);
-    let st = up;
-    for (let n = 2; n < 80; n++) st = t.step('k', { mn: 0, mx: 20 }, n * 100, true);
-    expect(st).toEqual({ mn: 0, mx: 20 }); expect(t.settled).toBe(true);
-    expect(t.step('k', { mn: 0, mx: 5 }, 8_100, true).mx).toBeLessThan(20); // inward too, after an idle gap, without snapping
-  });
-});

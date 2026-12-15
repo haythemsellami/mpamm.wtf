@@ -3,18 +3,20 @@ import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } fr
 import { QUOTE_CHART_WINDOW_MS, type QuoteRow, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
 import { hexA, venueColor, CH, type Theme } from '../theme';
-import { bestBidAsk, bpsAt, continuousQuoteRuns, type BestPoint, holdEnd, offScaleLimitBps, pointAt, quoteDistanceBps, quoteFrameTime, windowOf, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
+import { bestBidAsk, bpsAt, continuousQuoteRuns, type BestPoint, heldAt, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, windowOf, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
 import { QuoteClock, SpanTracker, dashCell, dashesOf, type Span } from '../lib/quote-viewport';
-import { clampTime, panTime, panValue, scaleValue, wheelFactor, zoomTime, type HeldView } from '../lib/quote-view';
+import { panTime, panValue, scaleValue, timeWindow, wheelFactor, zoomTime, type QuoteView } from '../lib/quote-view';
 import { STALE_AFTER_MS } from '../lib/freshness';
 import { setChartPrefs, setHoverTs, snapTs, useChartPrefs, useHoverTs } from '../lib/chart-prefs';
 import { clamp01 } from '../lib/math';
 import { chartViewUrl } from '../lib/chart-view-route';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
+/** the view a chart opens on and resets to: the whole window, NOW on the right edge, prices fitted */
+const DEFAULT_VIEW: QuoteView = { win: QUOTE_WINDOW_MS, offset: 0, y: null };
 /** repaint caps on a 60 Hz display: 30 fps while the reader hovers, drags or zooms (and a second after), 20 fps idle. The
- *  trace moves about 15 px/s, so idle is about a pixel per paint; a narrow chart, where a shift stays under
- *  MIN_SHIFT_PX longer, paints less often still. */
+ *  whole window's trace moves about 15 px/s, so idle is about a pixel per paint; a narrow chart, where a shift stays under
+ *  MIN_SHIFT_PX longer, paints less often still, and a zoomed one, which moves faster, at the cap. */
 const FRAME_MS = 33, IDLE_MS = 50;
 const MIN_SHIFT_PX = 0.5;
 const DASHED = [3, 3], NO_DASH: number[] = [], DASHES: number[] = [], BEST_SIDES = ['ask', 'bid'] as const;
@@ -71,19 +73,22 @@ function buildScene(
 ): Scene | null {
   const runsOf = (points: readonly QuotePoint[], side: 'bid' | 'ask' | 'mid' | 'both', last: QuotePoint | undefined): Run[] =>
     continuousQuoteRuns(points, side, startTs).map((run) => ({ points: run, live: run.at(-1) === last }));
+  // The window keeps moving until the next build (a data frame, or STALE_AFTER_MS into a stall), so a view panned back draws
+  // that far past its right edge: its lines reach the edge until then. Only what is on screen counts toward the range.
+  const toTs = endTs + STALE_AFTER_MS;
   // the reference venue is drawn as its mid line, not as a bid/ask pair
   const refV = active.find((v) => v.role === 'reference');
   const drawn = active.flatMap((venue) => {
     const s = series[venue.id];
     if (!s || venue === refV) return [];
-    const last = s.points.at(-1), points = windowOf(s.points, startTs, endTs);
+    const last = s.points.at(-1), points = windowOf(s.points, startTs, toTs);
     return [{ venue, points, last, ask: runsOf(points, 'ask', last), bid: runsOf(points, 'bid', last) }];
   });
   // off-scale sides (lib/quote-series: OFF_SCALE_FACTOR) stay out of the
   // domain; they are drawn pinned to the edge and labelled. The CEX reference
   // counts toward the median (tight sides pull the limit down) but not toward
   // the venue minimum, so it stays in the input even though it is not drawn here.
-  const refLine = refV && series[refV.id] ? [{ points: windowOf(series[refV.id].points, startTs, endTs), reference: true }] : [];
+  const refLine = refV && series[refV.id] ? [{ points: windowOf(series[refV.id].points, startTs, toTs), reference: true }] : [];
   const limit = offScaleLimitBps([...drawn, ...refLine], startTs);
   const offScale = (px: number, mid: number | null) => limit !== null && (quoteDistanceBps(px, mid) ?? 0) > limit;
   // The range comes from the drawn runs, so a pre-window level is counted only
@@ -107,7 +112,7 @@ function buildScene(
   // (a reference the user toggled off hides its mid line; only a pair with no reference at all falls back)
   const midSrc = refV && series[refV.id]?.points.some((p) => p.mid !== null) ? series[refV.id]
     : refV || !hasRef ? series[drawn[0]?.venue.id ?? ''] : undefined;
-  const mid = midSrc ? runsOf(windowOf(midSrc.points, startTs, endTs), 'mid', midSrc.points.at(-1)) : [];
+  const mid = midSrc ? runsOf(windowOf(midSrc.points, startTs, toTs), 'mid', midSrc.points.at(-1)) : [];
   for (const run of mid) for (const p of run.points) {
     if (p.ts > endTs) break;
     if (p.mid! < mn) mn = p.mid!;
@@ -170,10 +175,10 @@ function sideY(g: Geo, point: QuotePoint, side: 'bid' | 'ask' | 'mid'): number {
   const px = point[side]!;
   return g.limit !== null && (quoteDistanceBps(px, point.mid) ?? 0) > g.limit ? (px > point.mid! ? g.padT : g.bot) : yOf(g, px);
 }
-/** where the run's last level stops (`holdEnd` for a live run) */
+/** where the run's last level stops (`holdEnd` for a live run, which ends at NOW when the view has room past it) */
 function runEnd(g: Geo, run: Run): number {
   const last = run.points[run.points.length - 1].ts;
-  return run.end ?? (run.live ? holdEnd(last, g.endTs) : last);
+  return run.end ?? (run.live ? holdEnd(last, Math.min(g.endTs, g.liveEnd)) : last);
 }
 /** A dashed run: dashes sit on the absolute-time grid, so they stay on the same times as the chart scrolls, zooms or
  *  rescales (setLineDash restarts at the path's left end); a step inside a dash stays at its sample's x. */
@@ -262,9 +267,11 @@ function line(ctx: CanvasRenderingContext2D, g: Geo, runs: readonly Run[], side:
  * Canvas size and devicePixelRatio are re-read each paint, so resize and
  * monitor moves need no listeners.
  *
- * Drag, wheel, pinch or the toolbar take a HELD view (`quote-view`) that stops
- * following the market and repaints only when owed; double-click or the follow
- * button resumes.
+ * Drag, wheel, pinch and the toolbar change the VIEW (`quote-view`): the time
+ * span, how far its right edge sits from NOW, and an explicit price range. It
+ * never holds a time, so quotes keep streaming at any zoom or pan. Reset view or
+ * a double-click restores the default; a double-click on the price axis only
+ * fits prices again.
  *
  * `fill`: the pop-out window (`chart-view-route`), where the chart takes the whole viewport; there and in full screen a
  * title and a colour-key legend overlay the plot.
@@ -285,8 +292,8 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
   // `plotW`: the last paint's plot width; `builtAt`: wall time of the last scene build; `raf`: the static-mode frame;
   // `last`: time of the last paint; `wake` / `active`: the reader interacted (lifts the cap to FRAME_MS for a second)
   const motion = useRef({ animating: false, visible: true, dirty: false, owed: false, pending: false, plotW: 0, builtAt: 0, raf: 0, last: -Infinity, wake: false, active: -Infinity });
-  const held = useRef<HeldView | null>(null);
-  const [isHeld, setIsHeld] = useState(false);
+  const view = useRef<QuoteView>(DEFAULT_VIEW);
+  const [changed, setChanged] = useState(false); // the view is not DEFAULT_VIEW: Reset view shows
   const wrap = useRef<HTMLDivElement | null>(null);
   const box = useRef<HTMLDivElement | null>(null);
   const [full, setFull] = useState(false);
@@ -294,9 +301,7 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
   const geo = useRef<Geo>({ w: 0, h: 0, padL: 10, padR: 58, padT: 12, padB: 22, bot: 0, plotW: 1, plotH: 1, y: { mn: 0, mx: 1 }, liveEnd: 0, startTs: 0, win: 1, endTs: 0, limit: null, oldest: 0 });
   const timeView = (now: number) => {
     const liveEnd = clock.endAt(now);
-    const h = held.current;
-    if (!h) return { liveEnd, win: QUOTE_WINDOW_MS, end: liveEnd };
-    return { liveEnd, ...clampTime(h.win, h.end, { liveEnd, maxWin: QUOTE_WINDOW_MS, oldest: geo.current.oldest }) };
+    return { liveEnd, ...timeWindow(view.current, { liveEnd, maxWin: QUOTE_WINDOW_MS, oldest: geo.current.oldest }) };
   };
 
   const draw = () => {
@@ -330,12 +335,9 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     const { end: endTs, win: WIN, liveEnd } = timeView(now);
     const startTs = endTs - WIN;
 
-    // value axis eases toward this window's range; growth snaps, shrink eases.
+    // value axis: the reader's range, else it eases toward this window's range; growth snaps, shrink eases.
     // A market's first span and any span in its SPAN_SETTLE_MS window snap; after that shrink eases (long gaps snap via easeSpan).
-    // A held view with no explicit range eases both ways and paints only when owed: keep it coming until the range arrives.
-    const hv = held.current;
-    const { mn, mx } = hv?.y ?? spans.step(scene.key, scene.range, now, !!hv);
-    if (hv && !hv.y && !spans.settled) owe();
+    const { mn, mx } = view.current.y ?? spans.step(scene.key, scene.range, now);
 
     ctx.font = '9px "JetBrains Mono", monospace';
     // Tick precision comes from the STEP BETWEEN GRIDLINES, never the absolute
@@ -437,24 +439,26 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
       ctx.fillStyle = ch.label; ctx.fillRect(lx, bot + 3, lw, 14);
       ctx.fillStyle = ch.panel; ctx.textAlign = 'center'; ctx.fillText(label, lx + lw / 2, bot + 13);
     } else if (cr) { cross.current = null; setHoverTs(null); } // its sample scrolled out: the legends go back to live
-    // axis tags: the reference mid price and the best bid/ask as bps off it, at the hovered sample (else the latest)
-    const hts = hov ? snapTs(hov.ts) : endTs;
-    const best = pointAt(scene.bestPts, hts);
-    const refMid = scene.midPts.length ? pointAt(scene.midPts, hts)?.mid : null;
+    // axis tags: the reference mid price and the best bid/ask as bps off it, at the hovered sample, else the newest drawn time
+    // (NOW, or the right edge of a view panned back); only where their level is drawn, so none past NOW or once the stream stalls
+    const hts = hov ? snapTs(hov.ts) : Math.min(endTs, liveEnd);
+    const best = heldAt(scene.bestPts, hts, liveEnd);
+    const refMid = heldAt(scene.midPts, hts, liveEnd)?.mid ?? null;
     const mid = refMid ?? (best?.bid != null && best.ask != null ? (best.bid + best.ask) / 2 : null);
+    const sideText = (px: number) => (mid != null ? bpLabel(px, mid) : px.toFixed(tickDp + 1)); // a one-sided quote with no mid shows its price
     TAGS.length = 0;
     if (mid != null) {
       // a fallback mid (no reference sample here) is the best-quote average, not the reference price: ink it as theme text
       TAG_MID.y = Math.min(bot, Math.max(padT, yOf(g, mid))); TAG_MID.text = mid.toFixed(tickDp + 1); TAG_MID.bg = refMid != null ? refColor : ch.fg;
       TAGS.push(TAG_MID);
-      if (best?.bid != null) {
-        TAG_BID.y = Math.min(bot, Math.max(padT, yOf(g, best.bid))); TAG_BID.text = bpLabel(best.bid, mid); TAG_BID.bg = inkOf(best.bidV, d.venuesById, d.theme, ch.fg);
-        TAGS.push(TAG_BID);
-      }
-      if (best?.ask != null) {
-        TAG_ASK.y = Math.min(bot, Math.max(padT, yOf(g, best.ask))); TAG_ASK.text = bpLabel(best.ask, mid); TAG_ASK.bg = inkOf(best.askV, d.venuesById, d.theme, ch.fg);
-        TAGS.push(TAG_ASK);
-      }
+    }
+    if (best?.bid != null) {
+      TAG_BID.y = Math.min(bot, Math.max(padT, yOf(g, best.bid))); TAG_BID.text = sideText(best.bid); TAG_BID.bg = inkOf(best.bidV, d.venuesById, d.theme, ch.fg);
+      TAGS.push(TAG_BID);
+    }
+    if (best?.ask != null) {
+      TAG_ASK.y = Math.min(bot, Math.max(padT, yOf(g, best.ask))); TAG_ASK.text = sideText(best.ask); TAG_ASK.bg = inkOf(best.askV, d.venuesById, d.theme, ch.fg);
+      TAGS.push(TAG_ASK);
     }
     drawTags(ctx, g, TAGS, ch.panel, hov ? hov.ts : null);
 
@@ -470,12 +474,12 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     }
   };
   // One paint decision for the loop and the static rAF: owed paints land at most every FRAME_MS (IDLE_MS when the reader is idle),
-  // data frames keep their cadence, a held view waits, a stall rebuilds.
+  // data frames keep their cadence, a stall rebuilds. Every view scrolls, so the shift cadence follows the span on screen.
   const step = (t: number): boolean => {
     const m = motion.current;
     if (m.wake) { m.active = t; m.wake = false; }
     const ms = t - m.active < 1000 ? FRAME_MS : IDLE_MS;
-    if (!m.dirty && t - m.last < (m.pending || m.owed ? ms : held.current ? Infinity : Math.max(ms, MIN_SHIFT_PX * QUOTE_WINDOW_MS / (m.plotW || 1)))) return false;
+    if (!m.dirty && t - m.last < (m.pending || m.owed ? ms : Math.max(ms, MIN_SHIFT_PX * view.current.win / (m.plotW || 1)))) return false;
     m.last = t;
     const fresh = m.dirty, rebuild = m.pending || Date.now() - m.builtAt > STALE_AFTER_MS;
     m.dirty = m.pending = m.owed = false;
@@ -501,7 +505,8 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     for (const v of active) { const first = d.series[v.id]?.points[0]; if (first && first.ts < oldest) oldest = first.ts; }
     geo.current.oldest = oldest;
     const t = timeView(now);
-    sceneRef.current = buildScene(active, d.series, d.quotes?.rows ?? [], d.pair, d.size, t.end - t.win, held.current ? t.end : Infinity, prefs.nbbo, bestMemo.current, !!d.referenceFor(d.pair));
+    // NOW on screen: nothing newer than the window exists to clip, so every incoming quote and edge label is drawn
+    sceneRef.current = buildScene(active, d.series, d.quotes?.rows ?? [], d.pair, d.size, t.end - t.win, t.offset < 0 ? t.end : Infinity, prefs.nbbo, bestMemo.current, !!d.referenceFor(d.pair));
     motion.current.builtAt = now;
   };
   paintRef.current = (fresh) => {
@@ -526,19 +531,25 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
         else if (m.dirty) { m.dirty = false; paintRef.current(true); }
       }
     };
+    // A full-screen chart is on screen whatever the observer says: a browser can report the top layer as not intersecting, or
+    // stay silent after the switch, and either would stall the live chart there.
+    const isFull = () => document.fullscreenElement === box.current;
     const io = typeof IntersectionObserver === 'function' && ref.current
       ? new IntersectionObserver((entries) => {
         const e = entries[entries.length - 1];
-        if (e) { m.visible = e.isIntersecting; sync(); }
+        if (e) { m.visible = e.isIntersecting || isFull(); sync(); }
       })
       : null;
+    const onFull = () => { if (isFull()) { m.visible = true; sync(); } };
     if (io && ref.current) io.observe(ref.current);
+    document.addEventListener('fullscreenchange', onFull);
     reduce?.addEventListener('change', sync);
     sync();
     return () => {
       cancelAnimationFrame(raf); raf = 0; m.animating = false;
       cancelAnimationFrame(m.raf); m.raf = 0;
       io?.disconnect();
+      document.removeEventListener('fullscreenchange', onFull);
       reduce?.removeEventListener('change', sync);
     };
   }, []);
@@ -548,10 +559,9 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     m.dirty = true;
     if (!m.animating && m.visible) { m.dirty = false; paintRef.current(true); }
   };
-  // a held view belongs to the market it was made on: its explicit price range and panned time
-  // would squash the next pair's lines (or hide them), so a pair / size change resumes following;
-  // declared before the data effect, so the new market's scene is built unheld
-  useEffect(() => { held.current = null; setIsHeld(false); }, [d.pair, d.size]);
+  // a view belongs to the market it was made on: its explicit price range would squash the next pair's lines (or hide them),
+  // so a pair / size change resets it; declared before the data effect, so the new market's scene is built on the default view
+  useEffect(() => { view.current = DEFAULT_VIEW; setChanged(false); }, [d.pair, d.size]);
 
   // Data frames (and venue/pair/size changes) rebuild the scene; theme changes
   // only repaint. The loop paints it on its next frame; without the loop it
@@ -564,22 +574,19 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
   useEffect(repaint, [d.theme]); // a new theme only repaints
 
   const bounds = () => ({ liveEnd: geo.current.liveEnd, maxWin: QUOTE_WINDOW_MS, oldest: geo.current.oldest });
-  const take = (): HeldView => held.current ?? (() => {
-    const t = timeView(Date.now());
-    return { win: t.win, end: t.end, y: null };
-  })();
-  const heldY = (v: HeldView): Span => v.y ?? geo.current.y;
-  const hold = (v: HeldView | null) => {
-    const p = held.current;
-    held.current = v; motion.current.wake = true; setIsHeld(!!v);
-    if (p && v && p.win === v.win && p.end === v.end) owe(); else invalidate(); // a price-only change keeps the scene
+  const setView = (v: QuoteView) => {
+    const p = view.current;
+    view.current = v; motion.current.wake = true;
+    setChanged(v.win !== QUOTE_WINDOW_MS || v.offset !== 0 || v.y !== null);
+    if (p.win === v.win && p.offset === v.offset) owe(); else invalidate(); // a price-only change keeps the scene
   };
-  const resume = () => hold(null);
-  /** zoom time about `fx` (plot fraction, default the NOW edge); false when a live chart has nothing to zoom, so it keeps following */
+  const resetView = () => setView(DEFAULT_VIEW);
+  /** zoom time about `fx` (plot fraction, default the right edge, so NOW stays put); false when the whole live window has
+   *  nothing to zoom, so the wheel scrolls the page */
   const zoomBy = (k: number, fx = 1) => {
-    const v = take(), next = zoomTime(v, fx, k, bounds());
-    if (!held.current && next.win === v.win) return false;
-    hold(next);
+    const v = view.current, next = zoomTime(v, fx, k, bounds());
+    if (next.win === v.win && next.offset === v.offset) return v.win !== QUOTE_WINDOW_MS || v.offset !== 0;
+    setView(next);
     return true;
   };
   useEffect(() => {
@@ -637,17 +644,23 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
       const dx = e.clientX - p.x, dy = e.clientY - p.y;
       p.x = e.clientX; p.y = e.clientY;
       if (!dx && !dy) return;
-      const v = take();
-      if (zone === 'yaxis') hold({ ...v, y: scaleValue(heldY(v), dy / g.plotH) });
+      // a price drag sets only `y`, a time drag only the span or the offset from NOW: either way the chart keeps streaming
+      const v = view.current, y = v.y ?? g.y;
+      if (zone === 'yaxis') { if (dy) setView({ ...v, y: scaleValue(y, dy / g.plotH) }); }
       else if (zone === 'xaxis') zoomBy(Math.exp(-dx / g.plotW * 3), fracX(e.clientX));
-      else hold({ ...panTime(v, dx / g.plotW, bounds()), y: dy ? panValue(heldY(v), dy / g.plotH) : v.y });
+      else setView({ ...(dx ? panTime(v, dx / g.plotW, bounds()) : v), y: dy ? panValue(y, dy / g.plotH) : v.y });
     };
     const up = (e: PointerEvent) => { pts.delete(e.pointerId); pinch = 0; setCursor(cursorFor(zone)); };
     const wheel = (e: WheelEvent) => {
       // nothing to zoom on a live chart: the page scrolls
       if (zoomBy(wheelFactor(e.deltaY, e.deltaMode), fracX(e.clientX))) e.preventDefault();
     };
-    const on: Record<string, EventListener> = { pointerdown: down, pointermove: move, pointerup: up, pointercancel: up, pointerleave: clearCross, dblclick: (e: Event) => { if (!(e.target as Element).closest('button')) resume(); }, wheel } as never;
+    // a double-click resets the view; on the price axis it only fits prices again, keeping the time zoom
+    const dblclick = (e: MouseEvent) => {
+      if ((e.target as Element).closest('button')) return;
+      setView(zoneAt(e) === 'yaxis' ? { ...view.current, y: null } : DEFAULT_VIEW);
+    };
+    const on: Record<string, EventListener> = { pointerdown: down, pointermove: move, pointerup: up, pointercancel: up, pointerleave: clearCross, dblclick, wheel } as never;
     for (const k in on) el.addEventListener(k, on[k], k === 'wheel' ? { passive: false } : undefined);
     return () => { for (const k in on) el.removeEventListener(k, on[k]); setHoverTs(null); }; // the hover store outlives the chart
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -662,8 +675,6 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const toggleFollow = () => (held.current ? resume() : hold(take()));
-
   const pill = (on: boolean): CSSProperties => ({
     padding: '3px 8px', borderRadius: 4, cursor: 'pointer', fontSize: 10, letterSpacing: '.05em',
     border: '1px solid var(--pill-border)', background: on ? 'var(--overlay)' : 'color-mix(in srgb, var(--bg) 82%, transparent)', color: on ? 'var(--text)' : 'var(--faint)',
@@ -672,13 +683,14 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
   type Btn = [label: string, path: string, onClick: () => void, on?: boolean, color?: string];
   const icon = ([label, path, onClick, on, color]: Btn) => (
     <button key={label} type="button" aria-label={label} title={label} aria-pressed={on} onClick={onClick} style={{ ...pill(!!on), display: 'flex', padding: '4px 5px', ...(color && { color }) }}>
-      <svg width="12" height="12" viewBox="0 0 16 16" fill={color ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={path} /></svg>
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={path} /></svg>
     </button>
   );
   const left: Btn[] = [
-    isHeld ? ['Follow live', 'M5 3l8 5-8 5z', toggleFollow, undefined, 'var(--amber)'] : ['Pause', 'M8 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z', toggleFollow, undefined, 'var(--green)'],
     ['Zoom out', 'M3 8h10', () => zoomBy(1 / 1.5)], ['Zoom in', 'M3 8h10M8 3v10', () => zoomBy(1.5)],
     ['Best bid and ask', 'M2 5h12M2 11h12', () => setChartPrefs({ nbbo: !prefs.nbbo }), prefs.nbbo],
+    // last, so it comes and goes without moving a button under the pointer
+    ...(changed ? [['Reset view', 'M2.5 8a5.5 5.5 0 1 0 1.6-3.9L2.5 5.5M2.5 2.5v3h3', resetView, undefined, 'var(--amber)'] as Btn] : []),
   ];
   const right: Btn[] = [
     ...(fill ? [] : [['Pop out', 'M9 2h5v5M14 2L7.5 8.5M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5', () => window.open(chartViewUrl(d.pair, d.size, Object.keys(d.venueToggles).filter((id) => d.venueToggles[id])), `mpamm-chart-${d.pair}`, 'popup,width=960,height=600')] as Btn]),
@@ -690,7 +702,7 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
         <canvas ref={ref} data-quote="1" style={{ display: 'block', width: '100%', height: tall ? '100dvh' : 360 }} />
         <div style={{ position: 'absolute', left: 14, top: 4, right: 70, display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', minWidth: 0 }}
-            title="Drag to pan · wheel or pinch to zoom time · drag the price axis to rescale · double-click to follow live">
+            title="Drag to pan · wheel or pinch to zoom time · drag the price axis to rescale · double-click to reset the view (on the price axis, to refit prices)">
             {tall ? <span style={{ fontSize: 11, color: 'var(--text)', fontWeight: 600, marginRight: 4 }}>{d.pair} · ${d.size.toLocaleString()}</span> : null}
             {left.map(icon)}
           </div>

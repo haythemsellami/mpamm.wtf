@@ -1,25 +1,35 @@
 import { clamp } from './math';
 import type { Span } from './quote-viewport';
 
-/** The reader's hold on the quote chart: `null` follows the market. Time zooms out to `maxWin`, pans back to the oldest sample and forward
- *  into blank space past NOW (3/4 of the span), each with a quarter-span of slack so an edge never bumps; `y` is an explicit price range
- *  (null = fit the visible data). */
-export interface HeldView { win: number; end: number; y: Span | null }
+/** The reader's view of the quote chart. It stores no time of its own, so the chart never stops: its window ends `offset` past
+ *  NOW and moves with the market at any zoom or pan. Time zooms out to `maxWin`, pans back to the oldest sample (`offset` < 0) and
+ *  forward into blank space past NOW (up to 3/4 of the span), each with a quarter-span of slack so an edge never bumps; `y` is an
+ *  explicit price range (null = fit the visible data). */
+export interface QuoteView { win: number; offset: number; y: Span | null }
 export interface TimeBounds { liveEnd: number; maxWin: number; oldest: number }
 export const MIN_WIN_MS = 4_000;
+/** Float residue of a zoom or drag that came back where it started: far below a pixel, so the view is exactly the default again. */
+const RESIDUE_MS = 1e-6;
 
-export function clampTime(win: number, end: number, b: TimeBounds): { win: number; end: number } {
-  const w = clamp(win, MIN_WIN_MS, b.maxWin);
-  return { win: w, end: clamp(end, Math.min(b.oldest, b.liveEnd - w) + w * 0.75, b.liveEnd + w * 0.75) };
+function clampOffset(offset: number, win: number, b: TimeBounds): number {
+  const o = clamp(offset, Math.min(b.oldest - b.liveEnd, -win) + win * 0.75, win * 0.75);
+  return Math.abs(o) < RESIDUE_MS ? 0 : o;
 }
 
-/** Zoom time about `fx` (0 = left edge, 1 = right) by `k` (>1 zooms in). */
-export function zoomTime(v: HeldView, fx: number, k: number, b: TimeBounds): HeldView {
-  const win = clamp(v.win / k, MIN_WIN_MS, b.maxWin);
-  return { ...v, ...clampTime(win, v.end + (win - v.win) * (1 - fx), b) };
+/** The window `v` shows while NOW is `b.liveEnd`. */
+export function timeWindow(v: QuoteView, b: TimeBounds): { win: number; offset: number; end: number } {
+  const win = clamp(v.win, MIN_WIN_MS, b.maxWin), offset = clampOffset(v.offset, win, b);
+  return { win, offset, end: b.liveEnd + offset };
 }
 
-export const panTime = (v: HeldView, dx: number, b: TimeBounds): HeldView => ({ ...v, ...clampTime(v.win, v.end - dx * v.win, b) });
+/** Zoom time about `fx` (0 = left edge, 1 = right) by `k` (>1 zooms in). On the right edge the offset holds, so NOW stays put. */
+export function zoomTime(v: QuoteView, fx: number, k: number, b: TimeBounds): QuoteView {
+  const w = clamp(v.win / k, MIN_WIN_MS, b.maxWin), win = b.maxWin - w < RESIDUE_MS ? b.maxWin : w;
+  return { ...v, win, offset: clampOffset(v.offset + (win - v.win) * (1 - fx), win, b) };
+}
+
+/** Drag time by `dx` of the plot width: right looks back, left opens blank space past NOW. */
+export const panTime = (v: QuoteView, dx: number, b: TimeBounds): QuoteView => ({ ...v, offset: clampOffset(v.offset - dx * v.win, v.win, b) });
 
 /** Drag the plot by `dy` of its height (down moves the range up). */
 export const panValue = (y: Span, dy: number): Span => ({ mn: y.mn + (y.mx - y.mn) * dy, mx: y.mx + (y.mx - y.mn) * dy });

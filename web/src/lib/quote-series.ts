@@ -69,8 +69,6 @@ export function appendQuoteSnapshot(
   }
 }
 
-/** The newest sample at or before `ts`; undefined when `ts` precedes them all. */
-export const pointAt = <P extends QuotePoint>(points: readonly P[], ts: number): P | undefined => points[upperBound(points, ts) - 1];
 /** First index whose `ts` is greater than `ts`: the sample window ends there. */
 export function upperBound(points: readonly QuotePoint[], ts: number): number {
   let lo = 0, hi = points.length;
@@ -106,13 +104,18 @@ export function bestBidAsk(
   }
 }
 
-/** bps of the newest sample at or before `ts` against its own mid; null where the chart draws no level there: before the
- *  first sample, past `holdEnd` of the newest, or across a skipped block. */
+/** The newest sample at or before `ts` where the chart still draws its level; undefined before the first sample, across a
+ *  skipped block, and past `holdEnd` of the newest, which never holds past `liveEnd` (NOW: nothing is drawn after it). */
+export function heldAt<P extends QuotePoint>(points: readonly P[], ts: number, liveEnd = Infinity): P | undefined {
+  const i = upperBound(points, ts) - 1, p = points[i], next = points[i + 1];
+  if (!p) return undefined;
+  return ts <= (!next ? holdEnd(p.ts, Math.min(ts, liveEnd)) : next.block !== p.block + 1 ? p.ts : holdEnd(p.ts, ts)) ? p : undefined;
+}
+
+/** bps of the newest sample at or before `ts` against its own mid; null where the chart draws no level there (`heldAt`). */
 export function bpsAt(points: readonly QuotePoint[] | undefined, ts: number): { bid: number | null; ask: number | null; spread: number | null } | null {
-  const i = points ? upperBound(points, ts) - 1 : -1;
-  if (!points || i < 0) return null;
-  const p = points[i], next = points[i + 1];
-  if (p.mid === null || ts > (next && next.block !== p.block + 1 ? p.ts : holdEnd(p.ts, ts))) return null;
+  const p = points && heldAt(points, ts);
+  if (!p || p.mid === null) return null;
   const bps = (px: number | null) => (px === null ? null : (px / p.mid! - 1) * 1e4);
   return { bid: bps(p.bid), ask: bps(p.ask), spread: p.bid !== null && p.ask !== null ? (p.ask - p.bid) / p.mid * 1e4 : null };
 }
