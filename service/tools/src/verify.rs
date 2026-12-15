@@ -255,8 +255,9 @@ pub async fn verify(venue_id: &str, rpc_url: &str, span: u64, warm_secs: u64) ->
 
     match venue.gas_sources() {
         Ok(Some(g)) => r.pass(format!(
-            "gas_sources(): {} destination(s), {} relay(s), {} log rule(s)",
+            "gas_sources(): {} destination(s), {} call rule(s), {} relay(s), {} log rule(s)",
             g.destinations.len(),
+            g.calls.len(),
             g.relays.len(),
             g.logs.len()
         )),

@@ -146,7 +146,8 @@ impl StateDiff {
 }
 
 /// `TXN_HEADER_START` for one transaction. `input` is copied only for
-/// transactions sent to a watched address (gas destinations and relays).
+/// transactions sent to a watched address (gas destinations, call rules and
+/// relays).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TxnHeader {
     pub index: u32,

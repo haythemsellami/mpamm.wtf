@@ -12,7 +12,8 @@ use std::collections::HashSet;
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolEvent;
 use mpamm_core::{
-    block::hex_bytes, DecodeCx, FinalBlock, FinalLog, NoPrices, Origin, Pricer, RevisionSource, Venue, VenueState,
+    block::hex_bytes, DecodeCx, FinalBlock, FinalLog, GasRevision, NoPrices, Origin, Pricer, RevisionSource, Venue,
+    VenueState,
 };
 use mpamm_registry::{parse_address, Registry};
 use mpamm_ring::TopicFilter;
@@ -158,7 +159,7 @@ fn pools_are_the_only_entry_and_the_router_and_coop_executors_are_the_shared_tab
 }
 
 #[test]
-fn every_known_implementation_is_a_gas_destination() {
+fn every_known_implementation_and_the_proxys_mark_pushes_are_gas_sources() {
     let g = Btr::default().gas_sources().unwrap().unwrap();
     // Pool v2's, as its recorded creation Upgraded names it, and the retired pool's.
     let v2: [u8; 20] = b32(&fx()["upgraded"]["topics"][1])[12..].try_into().unwrap();
@@ -168,10 +169,16 @@ fn every_known_implementation_is_a_gas_destination() {
     for i in ["0x997d371684ccd06a28b3ba51baa0e8fec8f37063", "0x65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed"] {
         assert!(g.destinations.contains(&parse_address(i).unwrap()), "{i}");
     }
+    // Since v14 the keeper pushes to pool v2's proxy, which takes swaps too:
+    // only `publishMarks` (0x013b6436) counts there, as today (e182fd3).
+    let proxy = parse_address("0xbbbbbbbd7060b1ced79c381ead40d73fcb9ae0c6").unwrap();
+    let push: [u8; 4] = hex_bytes("0x013b6436").unwrap().try_into().unwrap();
+    assert_eq!(g.calls, [(proxy, push)]);
+    assert!(!g.destinations.contains(&proxy), "the proxy's swaps and admin calls never count");
     assert!(g.relays.is_empty() && g.logs.is_empty());
-    // Their calldata is copied for gas.
+    // Their calldata is copied for gas, from the ring and from archive blocks.
     let w = Btr::default().watch().unwrap();
-    assert!(g.destinations.iter().all(|d| w.txn_input.contains(d)));
+    assert!(g.destinations.iter().chain(g.calls.iter().map(|(a, _)| a)).all(|a| w.txn_input.contains(a)));
 }
 
 #[test]
@@ -405,6 +412,9 @@ fn meta_and_history_match_today() {
         (rev[2].id, rev[2].from, rev[2].source),
         ("stable-crosses", Some("2026-10-01"), RevisionSource::Markets(&["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]))
     );
+    // The keeper's pushes went to 0x997d from block 125,364,882 (2026-11-25)
+    // and to the proxy from v14; builds before both rules booked none.
+    assert_eq!(b.gas_revisions(), [GasRevision { id: "mark-pushes", from: Some("2026-11-25") }]);
     assert_eq!(Address::from(to_addr(btr::POOL)), btr::POOL);
 }
 

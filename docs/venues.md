@@ -68,6 +68,10 @@ price paid; Monad charges the limit, reverts included). `GasSources` only says w
 transactions count; one counts once even when several rules match:
 
 - `destinations`: sent straight to one of these.
+- `calls`: sent straight to this contract with calldata opening with this 4-byte
+  selector, for a contract that also takes other transactions (BTR's pool proxy: its
+  keeper's `publishMarks`, never its swaps). The watch set must copy the contract's
+  calldata (`txn_input`).
 - `relays`: through a shared forwarder (`to`, the 4-byte selector, and the calldata
   word that names one of the relay's `targets`).
 - `logs`: emitted a log from this address with this topic0 (the watch set must copy it).

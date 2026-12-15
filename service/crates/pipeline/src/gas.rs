@@ -26,6 +26,7 @@ struct Relay {
 #[derive(Default)]
 pub struct GasRules {
     by_dest: HashMap<Addr, String>,
+    by_call: HashMap<(Addr, [u8; 4]), String>,
     relays: Vec<Relay>,
     by_log: HashMap<(Addr, B32), String>,
     /// Venues skipped because a destination was already claimed.
@@ -35,19 +36,24 @@ pub struct GasRules {
 impl GasRules {
     /// Every venue's rules. A venue not ready yet holds (its gas would be
     /// undercounted); a venue claiming a destination another already owns
-    /// is skipped and reported, as today.
+    /// is skipped and reported, as today. A call rule claims its whole
+    /// contract, as today: two venues never split one by selector.
     pub fn of(venues: &[Arc<dyn Venue>]) -> Result<Self, VenueError> {
         let mut r = Self::default();
         for v in venues {
             let Some(g) = v.gas_sources()? else { continue };
             let id = v.meta().first().map(|m| m.id.clone()).unwrap_or_else(|| v.id().to_string());
-            if g.destinations.iter().any(|d| r.by_dest.get(d).is_some_and(|owner| owner != &id)) {
+            if g.destinations.iter().chain(g.calls.iter().map(|(a, _)| a)).any(|a| r.owner(a).is_some_and(|o| o != id))
+            {
                 tracing::warn!(target: "gas", "{id}: a gas destination is already tracked by another venue; skipped");
                 r.conflicts.push(id);
                 continue;
             }
             for d in &g.destinations {
                 r.by_dest.insert(*d, id.clone());
+            }
+            for c in &g.calls {
+                r.by_call.insert(*c, id.clone());
             }
             let targets: HashSet<Addr> = g.destinations.iter().copied().collect();
             for rel in g.relays {
@@ -68,10 +74,19 @@ impl GasRules {
         Ok(r)
     }
 
-    /// Whether any rule matches on `to` (a destination or a relay), so
-    /// every transaction must be seen; else only those emitting a rule's log.
+    /// The venue a destination or call rule gives this contract to.
+    fn owner(&self, a: &Addr) -> Option<&str> {
+        self.by_dest
+            .get(a)
+            .or_else(|| self.by_call.iter().find(|((to, _), _)| to == a).map(|(_, v)| v))
+            .map(String::as_str)
+    }
+
+    /// Whether any rule matches on `to` (a destination, a call or a relay),
+    /// so every transaction must be seen; else only those emitting a rule's
+    /// log.
     pub fn needs_every_transaction(&self) -> bool {
-        !self.by_dest.is_empty() || !self.relays.is_empty()
+        !self.by_dest.is_empty() || !self.by_call.is_empty() || !self.relays.is_empty()
     }
 
     /// The (address, topic0) logs that claim their transaction.
@@ -99,9 +114,16 @@ impl GasRules {
         None
     }
 
+    /// Whose quote update this transaction is by a call rule: `to` and the
+    /// selector its calldata opens with.
+    fn called(&self, to: &Addr, input: &[u8]) -> Option<&str> {
+        let selector: [u8; 4] = input.get(..4)?.try_into().unwrap();
+        self.by_call.get(&(*to, selector)).map(String::as_str)
+    }
+
     /// Each venue's quote-update gas in the block. A transaction counts once.
     pub fn accrue(&self, block: &FinalBlock) -> Vec<GasAccrual> {
-        if self.by_dest.is_empty() && self.relays.is_empty() && self.by_log.is_empty() {
+        if self.by_dest.is_empty() && self.by_call.is_empty() && self.relays.is_empty() && self.by_log.is_empty() {
             return Vec::new();
         }
         let mut by_txn_log: HashMap<u32, &str> = HashMap::new();
@@ -115,8 +137,14 @@ impl GasRules {
         let mut acc: Vec<GasAccrual> = Vec::new();
         for t in &block.txns {
             let venue =
-                t.to.and_then(|to| self.by_dest.get(&to).map(String::as_str).or_else(|| self.relayed(&to, &t.input)))
-                    .or_else(|| by_txn_log.get(&t.index).copied());
+                t.to.and_then(|to| {
+                    self.by_dest
+                        .get(&to)
+                        .map(String::as_str)
+                        .or_else(|| self.called(&to, &t.input))
+                        .or_else(|| self.relayed(&to, &t.input))
+                })
+                .or_else(|| by_txn_log.get(&t.index).copied());
             let Some(venue) = venue else { continue };
             let mon = t.cost_wei(block.base_fee) as f64 / 1e18;
             match acc.iter_mut().find(|a| a.venue_id == venue) {
@@ -204,6 +232,7 @@ mod tests {
                     targets: vec![],
                 }],
                 logs: vec![(emitter, topic)],
+                calls: vec![],
             },
         );
         let venues: Vec<Arc<dyn Venue>> = vec![Arc::new(a), Arc::new(b)];
@@ -261,6 +290,48 @@ mod tests {
         assert!((get("b").mon - 3.0 * eip1559).abs() < 1e-15);
     }
 
+    /// BTR since v14: the keeper pushes marks to the pool's proxy, which also
+    /// takes swaps and admin calls. Only calldata opening with the push
+    /// selector counts there; every transaction to an implementation does.
+    #[test]
+    fn a_call_rule_counts_only_calls_opening_with_its_selector() {
+        let (proxy, implementation, other) = ([1u8; 20], [2u8; 20], [3u8; 20]);
+        let (push, swap) = ([0x01, 0x3b, 0x64, 0x36], [0xa9, 0x05, 0x9c, 0xbb]);
+        let v = V(
+            "v",
+            GasSources { destinations: vec![implementation], calls: vec![(proxy, push)], ..GasSources::default() },
+        );
+        let rules = GasRules::of(&[Arc::new(v) as Arc<dyn Venue>]).unwrap();
+        let call = |selector: &[u8]| [selector, &[0u8; 64]].concat();
+        // Each transaction's limit is its own power of two, so the sum names
+        // exactly which ones counted.
+        let t = |i: u32, to: Addr, input: Vec<u8>| FinalTxn { gas_limit: 100_000 << i, ..txn(i, to, 2, input) };
+        let block = FinalBlock {
+            number: 1,
+            hash: [0; 32],
+            parent_hash: [0; 32],
+            timestamp: 0,
+            proposal_ns: None,
+            base_fee: 100_000_000_000,
+            txns: vec![
+                t(0, proxy, call(&push)),
+                t(1, proxy, call(&swap)),
+                t(2, proxy, push[..3].to_vec()),
+                t(3, proxy, vec![]),
+                t(4, proxy, [&[0u8][..], &call(&push)].concat()),
+                t(5, other, call(&push)),
+                t(6, implementation, call(&swap)),
+            ],
+            logs: vec![],
+            origin: Origin::Ring,
+        };
+        let acc = rules.accrue(&block);
+        assert_eq!(acc.len(), 1);
+        assert_eq!(acc[0].txs, 2, "the push to the proxy and the call to the implementation");
+        let want = (100_000u64 + (100_000u64 << 6)) as f64 * 101e9 / 1e18;
+        assert!((acc[0].mon - want).abs() < 1e-12, "{} != {want}", acc[0].mon);
+    }
+
     #[test]
     fn a_claimed_destination_skips_the_second_venue() {
         let a = V("a", GasSources { destinations: vec![[1; 20]], ..GasSources::default() });
@@ -268,5 +339,17 @@ mod tests {
         let venues: Vec<Arc<dyn Venue>> = vec![Arc::new(a), Arc::new(b)];
         let rules = GasRules::of(&venues).unwrap();
         assert_eq!(rules.conflicts, ["b"]);
+        // A call rule claims its whole contract, whichever is declared first
+        // and whatever the selector.
+        let push = [0x01, 0x3b, 0x64, 0x36];
+        let call = |id: &'static str, selector: [u8; 4]| {
+            V(id, GasSources { calls: vec![([1; 20], selector)], ..GasSources::default() })
+        };
+        let dest = |id: &'static str| V(id, GasSources { destinations: vec![[1; 20]], ..GasSources::default() });
+        let venues: Vec<Arc<dyn Venue>> =
+            vec![Arc::new(call("a", push)), Arc::new(dest("b")), Arc::new(call("c", [9; 4]))];
+        assert_eq!(GasRules::of(&venues).unwrap().conflicts, ["b", "c"]);
+        let venues: Vec<Arc<dyn Venue>> = vec![Arc::new(dest("a")), Arc::new(call("b", push))];
+        assert_eq!(GasRules::of(&venues).unwrap().conflicts, ["b"]);
     }
 }

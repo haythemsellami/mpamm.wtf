@@ -2,7 +2,7 @@
 //! boundaries, the trades table's first day, a read failure mid-job and the
 //! resume, blocks holding only gas-event logs, listed markets, the live
 //! decode state left alone, a watch set that grows mid-day, and gas
-//! re-costed day by day.
+//! re-costed day by day (by log, destination and call rules).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -49,6 +49,9 @@ const POOL2: [u8; 20] = [0xbb; 20];
 const ORACLE: [u8; 20] = [0x0c; 20];
 const SWAP: [u8; 32] = [0x51; 32];
 const PUSH: [u8; 32] = [0x70; 32];
+/// The selector of the venue's quote updates sent to its pool (BTR's
+/// `publishMarks`), opening every third block's transaction.
+const PUSH_CALL: [u8; 4] = [0x01, 0x3b, 0x64, 0x36];
 
 fn ts(n: u64) -> u64 {
     day_start_s(DAY0).unwrap() + (n - 1) * BLOCK_S
@@ -91,12 +94,19 @@ fn log_json(n: u64, i: usize, addr: [u8; 20], topic: [u8; 32], market: u8, usd: 
 }
 
 fn block_json(n: u64) -> Value {
+    // The pool's one transaction: a push every third block, else a swap or
+    // a call without calldata.
+    let input = match n % 3 {
+        0 => format!("0x{}{}", hex(&PUSH_CALL), "00".repeat(32)),
+        1 => format!("0xa9059cbb{}", "00".repeat(32)),
+        _ => "0x".to_string(),
+    };
     json!({
         "number": format!("0x{n:x}"), "hash": h32(0xb, n), "parentHash": h32(0xb, n - 1),
         "timestamp": format!("0x{:x}", ts(n)), "gasUsed": "0x0", "baseFeePerGas": "0x1",
         "transactions": [{
             "type": "0x0", "to": format!("0x{}", hex(&TRADE)), "gasPrice": "0x2", "transactionIndex": "0x0",
-            "hash": h32(0x7, n), "from": format!("0x{}", hex(&[0x99; 20])), "gas": "0x5208", "input": "0x",
+            "hash": h32(0x7, n), "from": format!("0x{}", hex(&[0x99; 20])), "gas": "0x5208", "input": input,
         }],
     })
 }
@@ -170,10 +180,13 @@ async fn archive() -> Archive {
 /// A venue whose swaps carry their market code in topic 1 and their USD in
 /// the data, whose oracle pushes are gas-only, and which counts what it has
 /// seen in its durable state. Its quote updates are its oracle's push logs,
-/// or with `dest` every transaction sent to its pool.
+/// with `dest` every transaction sent to its pool, or with `calls` those
+/// whose calldata opens with `PUSH_CALL` (its watch set copies the pool's
+/// calldata then).
 #[derive(Default)]
 struct Fake {
     dest: bool,
+    calls: bool,
     /// Decoding this block teaches the venue `POOL2`.
     grows_at: Option<u64>,
     grown: AtomicBool,
@@ -207,6 +220,9 @@ impl Venue for Fake {
         if self.grown.load(Ordering::SeqCst) {
             w.logs.insert(POOL2, TopicFilter::Topics(HashSet::from([SWAP])));
         }
+        if self.calls {
+            w.txn_input.insert(TRADE);
+        }
         Ok(w)
     }
     fn entry_points(&self) -> Vec<EntryPoint> {
@@ -215,6 +231,8 @@ impl Venue for Fake {
     fn gas_sources(&self) -> Result<Option<GasSources>, VenueError> {
         Ok(Some(if self.dest {
             GasSources { destinations: vec![TRADE], ..GasSources::default() }
+        } else if self.calls {
+            GasSources { calls: vec![(TRADE, PUSH_CALL)], ..GasSources::default() }
         } else {
             GasSources { logs: vec![(ORACLE, PUSH)], ..GasSources::default() }
         }))
@@ -624,6 +642,28 @@ async fn destination_rules_read_every_block_of_the_day() {
         assert!((g.mon - day.mon).abs() < 1e-24, "{d}: {}", g.mon);
     }
     assert_eq!(gas_of(&w.writer, DAY0).await.unwrap().1, GasMethod::Estimate, "before the job's first day");
+    let mut full = w.archive.full.lock().clone();
+    full.sort();
+    full.dedup();
+    assert_eq!(full, (145..=432).collect::<Vec<u64>>());
+}
+
+/// A call rule matches on `to` too: every block is read in full, with the
+/// pool's calldata, and only the pushes count (every third block's).
+#[tokio::test]
+async fn a_call_rule_reads_every_block_and_counts_only_its_selector() {
+    let mut w = world().await;
+    w.exec.venues = vec![Arc::new(Fake { calls: true, ..Fake::default() })];
+    seed_gas(&w.writer, 450).await;
+    let mut j = gas_job("2026-11-21");
+    j.covers.clear();
+    w.exec.run(&j, 300).await.unwrap();
+    // Blocks 147, 150, … 288 and 291, … 432.
+    for d in ["2026-11-21", "2026-11-22"] {
+        let (g, m) = gas_of(&w.writer, d).await.unwrap();
+        assert_eq!((g.txs, m), (48, GasMethod::Exact), "{d}");
+        assert!((g.mon - 48.0 * TX_MON).abs() < 1e-24, "{d}: {}", g.mon);
+    }
     let mut full = w.archive.full.lock().clone();
     full.sort();
     full.dedup();

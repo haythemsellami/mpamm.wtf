@@ -187,6 +187,7 @@ impl Venue for Generations {
             if let Some(s) = g.gas_sources()? {
                 let acc = out.get_or_insert_with(GasSources::default);
                 acc.destinations.extend(s.destinations);
+                acc.calls.extend(s.calls);
                 acc.relays.extend(s.relays);
                 acc.logs.extend(s.logs);
             }
@@ -399,7 +400,13 @@ mod tests {
     fn gas_sources_only_when_some_generation_burns_and_never_partial() {
         let (v, _, _) = compose(Gen { addr: 1, ..Gen::default() }, Gen { addr: 2, ..Gen::default() });
         assert_eq!(v.gas_sources(), Ok(None));
-        let burns = |a: u8| Some(Ok(Some(GasSources { destinations: vec![[a; 20]], ..GasSources::default() })));
+        let burns = |a: u8| {
+            Some(Ok(Some(GasSources {
+                destinations: vec![[a; 20]],
+                calls: vec![([a + 10; 20], [a; 4])],
+                ..GasSources::default()
+            })))
+        };
         let (v, _, _) = compose(
             Gen { addr: 1, gas: burns(1), ..Gen::default() },
             Gen { addr: 2, gas: Some(Err(VenueError::NotReady("oracle unresolved".into()))), ..Gen::default() },
@@ -407,7 +414,9 @@ mod tests {
         assert_eq!(v.gas_sources(), Err(VenueError::NotReady("oracle unresolved".into())));
         let (v, _, _) =
             compose(Gen { addr: 1, gas: burns(1), ..Gen::default() }, Gen { addr: 2, gas: burns(2), ..Gen::default() });
-        assert_eq!(v.gas_sources().unwrap().unwrap().destinations, vec![[1; 20], [2; 20]]);
+        let g = v.gas_sources().unwrap().unwrap();
+        assert_eq!(g.destinations, vec![[1; 20], [2; 20]]);
+        assert_eq!(g.calls, vec![([11; 20], [1; 4]), ([12; 20], [2; 4])]);
     }
 
     fn row(market: &str) -> QuoteRow {

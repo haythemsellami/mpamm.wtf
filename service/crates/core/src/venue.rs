@@ -180,6 +180,12 @@ pub struct GasRelay {
 pub struct GasSources {
     /// Transactions sent straight to one of these (today's 'blocks' mode).
     pub destinations: Vec<Addr>,
+    /// Transactions sent straight to the address whose calldata opens with
+    /// the 4-byte selector (today's `selector` on a 'blocks' source): a
+    /// contract that also takes transactions that aren't quote updates, such
+    /// as a proxy's swaps and admin calls. The venue's watch set must copy
+    /// their calldata (`txn_input`).
+    pub calls: Vec<(Addr, [u8; 4])>,
     /// Transactions through a shared relay naming one of `destinations`.
     pub relays: Vec<GasRelay>,
     /// Transactions that emitted a log from this address with this topic0,

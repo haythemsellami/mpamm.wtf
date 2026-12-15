@@ -84,13 +84,15 @@ pub struct Recounted {
 
 /// The receipts side's matching, from the venues' gas sources as lowercase
 /// hex text: a transaction is a venue's when it is sent to one of its
-/// destinations, through a relay naming one of the relay's targets in its
-/// head word, or when its receipt holds one of the venue's gas logs; first
-/// match wins in that order, and a venue claiming a destination another
-/// already owns is skipped (the pipeline's rules).
+/// destinations, to a call rule's contract with calldata opening with its
+/// selector, through a relay naming one of the relay's targets in its head
+/// word, or when its receipt holds one of the venue's gas logs; first match
+/// wins in that order, and a venue claiming a contract another already owns
+/// is skipped (the pipeline's rules).
 #[derive(Default)]
 struct Matcher {
     by_dest: HashMap<String, String>,
+    by_call: HashMap<(String, String), String>,
     relays: Vec<(String, String, usize, HashSet<String>, String)>,
     by_log: HashMap<(String, String), String>,
 }
@@ -102,11 +104,18 @@ impl Matcher {
             let Some(g) = v.gas_sources().map_err(|e| format!("{}: {e}", v.id()))? else { continue };
             let id = v.meta().first().map(|x| x.id.clone()).unwrap_or_else(|| v.id().to_string());
             let dests: Vec<String> = g.destinations.iter().map(|d| format!("0x{}", hex(d))).collect();
-            if dests.iter().any(|d| m.by_dest.get(d).is_some_and(|owner| owner != &id)) {
+            let calls: Vec<(String, String)> =
+                g.calls.iter().map(|(a, s)| (format!("0x{}", hex(a)), format!("0x{}", hex(s)))).collect();
+            let owner =
+                |a: &String| m.by_dest.get(a).or_else(|| m.by_call.iter().find(|((to, _), _)| to == a).map(|(_, v)| v));
+            if dests.iter().chain(calls.iter().map(|(a, _)| a)).any(|a| owner(a).is_some_and(|o| o != &id)) {
                 continue;
             }
             for d in &dests {
                 m.by_dest.insert(d.clone(), id.clone());
+            }
+            for c in calls {
+                m.by_call.insert(c, id.clone());
             }
             for r in &g.relays {
                 let targets = if r.targets.is_empty() { &g.destinations } else { &r.targets };
@@ -131,6 +140,9 @@ impl Matcher {
             return Some(v);
         }
         let input = tx["input"].as_str().unwrap_or("").to_ascii_lowercase();
+        if let Some(v) = input.get(..10).and_then(|sel| self.by_call.get(&(to.clone(), sel.to_string()))) {
+            return Some(v);
+        }
         for (addr, sel, word, targets, venue) in &self.relays {
             let at = 10 + 64 * word; // "0x" + selector, then 32-byte words
             if *addr == to
@@ -422,14 +434,22 @@ mod tests {
     }
 
     #[test]
-    fn the_receipt_side_matches_destinations_relays_then_logs() {
+    fn the_receipt_side_matches_destinations_calls_relays_then_logs() {
         let m = Matcher {
             by_dest: [("0xaa".to_string(), "a".to_string())].into(),
+            by_call: [(("0xpp".to_string(), "0x013b6436".to_string()), "d".to_string())].into(),
             relays: vec![("0xrr".into(), "0x12345678".into(), 0, ["bb".repeat(20)].into_iter().collect(), "b".into())],
             by_log: [(("0xcc".to_string(), "0xtt".to_string()), "c".to_string())].into(),
         };
         let none = json!({ "input": "0x" });
         assert_eq!(m.owner(&none, &json!({ "to": "0xAA", "logs": [] })), Some("a"));
+        // A call rule: the contract and the selector its calldata opens with.
+        let push = json!({ "input": format!("0x013B6436{}", "0".repeat(64)) });
+        assert_eq!(m.owner(&push, &json!({ "to": "0xPP", "logs": [] })), Some("d"));
+        let swap = json!({ "input": format!("0xa9059cbb{}", "0".repeat(64)) });
+        assert_eq!(m.owner(&swap, &json!({ "to": "0xpp", "logs": [] })), None);
+        assert_eq!(m.owner(&json!({ "input": "0x013b64" }), &json!({ "to": "0xpp", "logs": [] })), None);
+        assert_eq!(m.owner(&push, &json!({ "to": "0xrr", "logs": [] })), None);
         let relayed = json!({ "input": format!("0x12345678{}{}", "0".repeat(24), "bb".repeat(20)) });
         assert_eq!(m.owner(&relayed, &json!({ "to": "0xrr", "logs": [] })), Some("b"));
         let dirty = json!({ "input": format!("0x12345678{}{}", "1".repeat(24), "bb".repeat(20)) });

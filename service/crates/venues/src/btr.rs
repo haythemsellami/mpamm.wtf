@@ -38,10 +38,14 @@
 //! the pricer's quote leg, else its base leg, else the block holds (no
 //! price is not a zero).
 //!
-//! Gas: BTR's keeper pushes marks (no logs) to each proxy's IMPLEMENTATION,
-//! never the proxy, so every implementation either proxy has run is a
-//! destination. An `Upgraded` to any other implementation is announced: the
-//! ABIs here were checked against these only.
+//! Gas: BTR's keeper pushes marks (`publishMarks`, no logs). Until v14 it
+//! sent them to the IMPLEMENTATION the proxy ran at the block, never the
+//! proxy, so every implementation either proxy has run is a destination.
+//! Since v14 it sends them to pool v2's proxy, which also takes swaps and
+//! admin calls: there only calls opening with the push selector count, and
+//! the watch set copies the proxy's calldata so the selector can be read. An
+//! `Upgraded` to any other implementation is announced: the ABIs here were
+//! checked against these only.
 //!
 //! Attribution: takers call a pool directly. BTR's Router (it also routes
 //! through other venues) and its coop-arb executors ("BTR Coop", searchers,
@@ -56,7 +60,8 @@ use std::{
 use alloy_primitives::{address, Address, U256};
 use async_trait::async_trait;
 use mpamm_core::{
-    ChainCx, DecodeCx, EntryPoint, FinalBlock, GasSources, HistoryRevision, QuoteCx, RevisionSource, Venue, VenueError,
+    ChainCx, DecodeCx, EntryPoint, FinalBlock, GasRevision, GasSources, HistoryRevision, QuoteCx, RevisionSource,
+    Venue, VenueError,
 };
 use mpamm_registry::{parse_address, Registry};
 use mpamm_ring::{Addr, TopicFilter, WatchSet};
@@ -89,6 +94,12 @@ pub const IMPLEMENTATIONS: [Address; 4] = [
     address!("997d371684ccd06a28b3ba51baa0e8fec8f37063"), // pool v2, from block 125,364,882
     address!("65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed"), // pool v2, v14 from block 128,886,293
 ];
+
+/// `publishMarks` (dex-evm OracleTobRelay): the keeper's mark push, sent to
+/// pool v2's proxy since v14. The proxy also takes swaps and admin calls,
+/// which are not this venue's keeper cost, so only calls opening with this
+/// selector count there.
+pub const PUSH_SELECTOR: [u8; 4] = [0x01, 0x3b, 0x64, 0x36];
 
 /// Pool v14's storage layout for leg tokens (dex-evm LayoutV14Lib: legBase,
 /// LO_TOK, S_POOL_HOT, PH_LAYOUT_TAG), as server/src/venues/btr-legs.ts and
@@ -562,7 +573,9 @@ impl Venue for Btr {
         for p in [POOL, RETIRED_POOL] {
             w.logs.insert(to_addr(p), TopicFilter::Topics(topics.clone()));
         }
-        for i in IMPLEMENTATIONS {
+        // Calldata for gas: the implementations', and the proxy's, whose
+        // pushes count by selector.
+        for i in IMPLEMENTATIONS.into_iter().chain([POOL]) {
             w.txn_input.insert(to_addr(i));
         }
         Ok(w)
@@ -673,7 +686,7 @@ impl Venue for Btr {
                     // announce it and keep decoding.
                     tracing::warn!(
                         target: "venues",
-                        "BTR: proxy {} upgraded to {} — re-verify quote/fill ABIs against it and add it to IMPLEMENTATIONS (its mark pushes are untracked until then)",
+                        "BTR: proxy {} upgraded to {} — re-verify quote/fill ABIs against it and add it to IMPLEMENTATIONS (mark pushes sent to it directly are untracked until then)",
                         short_hex(&addr_hex(&l.address)),
                         short_hex(&addr_hex(&to_addr(u.implementation)))
                     );
@@ -831,8 +844,20 @@ impl Venue for Btr {
     fn gas_sources(&self) -> Result<Option<GasSources>, VenueError> {
         Ok(Some(GasSources {
             destinations: IMPLEMENTATIONS.iter().map(|a| to_addr(*a)).collect(),
+            calls: vec![(to_addr(POOL), PUSH_SELECTOR)],
             ..GasSources::default()
         }))
+    }
+
+    fn gas_revisions(&self) -> Vec<GasRevision> {
+        // The keeper's pushes went to 0x997d from block 125,364,882
+        // (2026-11-25 18:49:37Z) and to the proxy from v14 (12-08). Earlier
+        // builds matched neither (0x997d was listed on 12-14), so they booked
+        // no BTR gas from then on. No twin on today's side: the same fix there
+        // (e182fd3) changed its sources signature, which rebuilt its BTR
+        // series by itself, so a database migrated from it re-costs these
+        // days too.
+        vec![GasRevision { id: "mark-pushes", from: Some("2026-11-25") }]
     }
 
     fn history_revisions(&self) -> Vec<HistoryRevision> {
