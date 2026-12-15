@@ -258,6 +258,11 @@ pub struct GasDay {
     pub utc_day: String,
     pub by_venue: std::collections::BTreeMap<String, VenueGasDaily>,
     pub partial: bool,
+    /// The venues whose figure for this day is not exact (a sampled estimate,
+    /// or the cutover day holding both), sorted. Left out when every venue's
+    /// is exact, which is every day from the cutover on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approx: Vec<String>,
 }
 
 /// Markout horizons (seconds), the index order of `Fill::markouts_bps`.

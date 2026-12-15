@@ -483,12 +483,14 @@ impl Store {
         Ok(days.into_values().collect())
     }
 
-    /// Daily gas, oldest first, with the venue-days that are not exact.
+    /// Daily gas, oldest first, each day naming its venues that are not exact
+    /// (`GasDay::approx`), and those venue-days with their method.
     pub fn gas_days(&self, today: &str) -> Result<(Vec<GasDay>, Vec<NotExact>)> {
         let mut days: BTreeMap<String, GasDay> = BTreeMap::new();
         let mut methods = Vec::new();
-        let mut stmt =
-            self.conn.prepare("SELECT utc_day, venue_id, mon, txs, method FROM daily_gas ORDER BY utc_day")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT utc_day, venue_id, mon, txs, method FROM daily_gas ORDER BY utc_day, venue_id")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -501,13 +503,17 @@ impl Store {
         for row in rows {
             let (day, venue, mon, txs, method) = row?;
             let method = GasMethod::parse(&method);
+            let d = days.entry(day.clone()).or_insert_with(|| GasDay {
+                utc_day: day.clone(),
+                by_venue: BTreeMap::new(),
+                partial: day == today,
+                approx: Vec::new(),
+            });
             if method != GasMethod::Exact {
-                methods.push((day.clone(), venue.clone(), method));
+                d.approx.push(venue.clone());
+                methods.push((day, venue.clone(), method));
             }
-            days.entry(day.clone())
-                .or_insert_with(|| GasDay { utc_day: day.clone(), by_venue: BTreeMap::new(), partial: day == today })
-                .by_venue
-                .insert(venue, VenueGasDaily { mon, txs: txs as u64 });
+            d.by_venue.insert(venue, VenueGasDaily { mon, txs: txs as u64 });
         }
         Ok((days.into_values().collect(), methods))
     }

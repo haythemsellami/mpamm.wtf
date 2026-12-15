@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Fill, MarketsResponse, QuoteSnapshot } from '@shared';
+import type { Fill, GasResponse, MarketsResponse, QuoteSnapshot } from '@shared';
 import * as api from './lib/api';
 import { DashboardProvider, useDashboard } from './store';
 
@@ -73,6 +73,20 @@ describe('state and quote history demand', () => {
     else expect(dashboard.fills.map((f) => f.id)).toEqual(['old', 'during-startup']);
     await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(api.fetchMarkets).toHaveBeenCalledTimes(2);
+  });
+
+  it('loads the burn series on Volume with its per-day estimate marks and exact-gas cutover', async () => {
+    window.history.replaceState(null, '', '/volume');
+    const gas: GasResponse = {
+      days: [
+        { utcDay: '2026-11-27', byVenue: { venue: { mon: 9, txs: 30 } }, partial: false, approx: ['venue'] },
+        { utcDay: '2026-11-28', byVenue: { venue: { mon: 1.5, txs: 3 } }, partial: true },
+      ],
+      approx: [], exactFromUtc: '2026-11-28',
+    };
+    vi.mocked(api.fetchGas).mockResolvedValue(structuredClone(gas));
+    await mount();
+    expect(dashboard.gas).toEqual(gas);
   });
 
   it('retains the last catalog on unchanged ticks, accepts changes and accepts an empty catalog', async () => {

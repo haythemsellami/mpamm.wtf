@@ -1,5 +1,5 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
-import { topicKey, type MarketsResponse, type StreamEnvelope, type StreamTopic } from '@mpamm/shared';
+import { topicKey, type DailyVolume, type GasResponse, type MarketsResponse, type StreamEnvelope, type StreamTopic } from '@mpamm/shared';
 
 const health = async (page: Page) => (await (await page.request.get('/api/health')).json()).stream;
 test.beforeEach(async ({ context }) => {
@@ -243,6 +243,33 @@ test('a venue that misses a block stays greyed with its age, and the timing over
   if (rust) await expect(overlay.locator('[data-hop="proposal → paint"]')).not.toContainText('—');
 });
 
+
+test('the burn chart marks estimated days with ≈ and where exact gas begins', async ({ page, request }) => {
+  const gas = await (await request.get('/api/gas')).json() as GasResponse;
+  // Today's server sends no cutover (its ≈ stays venue-wide); the Rust fake
+  // estimates its history up to a cutover 12 days back.
+  test.skip(!gas.exactFromUtc, 'the backend reports no exact-gas cutover');
+  const exactFrom = gas.exactFromUtc!;
+  const days = (await (await request.get('/api/volume')).json() as DailyVolume[]).map((d) => d.utcDay);
+  const first = days.findIndex((d) => d >= exactFrom);
+  const at = new Date(`${exactFrom}T00:00:00Z`);
+  const month = at.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }).toUpperCase();
+  await page.goto('/volume');
+  await expect(page.locator('[data-exact-from]')).toHaveText(`EXACT · ${month} ${at.getUTCDate()} →`);
+  await expect(page.locator('[data-exact-from-brush]')).toHaveCount(1);
+  await expect(page.getByText(`exact from ${exactFrom} · ≈ estimated earlier`)).toBeVisible();
+  // The fake's history is shorter than the default window: one bar per day.
+  const bars = page.locator('[data-burn-bars] > div');
+  await expect(bars).toHaveCount(days.length);
+  const tip = page.locator('[data-burn-tip]');
+  await bars.nth(first - 1).hover();
+  await expect(tip).toContainText(days[first - 1]);
+  await expect(tip).toContainText('≈');
+  await bars.nth(first).hover();
+  await expect(tip).toContainText(days[first]);
+  await expect(tip).toContainText('MON');
+  await expect(tip).not.toContainText('≈');
+});
 
 test('the top bar names the chain source when the backend reports one', async ({ page, request }) => {
   // The Rust service reports its own node (or fallback mode's hosted node);

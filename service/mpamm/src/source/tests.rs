@@ -12,9 +12,9 @@ use mpamm_pipeline::{Committed, Stats};
 use mpamm_pricing::{Fees, Prices};
 use mpamm_quotes::{depth::Depth, Engine, Outcome, VenueQuote};
 use mpamm_ring::live::FollowStats;
-use mpamm_store::{BlockCommit, GasAccrual};
-use mpamm_types::{FillCategory, QuoteRow, Side, TimeSource};
-use serde_json::Value;
+use mpamm_store::{BlockCommit, GasAccrual, GasMethod};
+use mpamm_types::{FillCategory, QuoteRow, Side, TimeSource, VenueGasDaily};
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use super::*;
@@ -127,6 +127,9 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     let mut store = Store::open(&db).unwrap();
     let now = now_ms() as f64;
     let secs = (now / 1000.0) as u64;
+    // Yesterday's gas migrated as an estimate: exact gas starts today.
+    let yesterday = utc_day(now - 86_400_000.0);
+    store.set_gas(&yesterday, "poe", VenueGasDaily { mon: 9.0, txs: 30 }, GasMethod::Estimate).unwrap();
     // A stored trade from before the start, with the block's gas.
     store
         .commit_block(&BlockCommit {
@@ -235,8 +238,11 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     assert_eq!(volume.as_array().unwrap().last().unwrap()["byVenue"]["poe"]["swaps"], 2);
     let (s, gas) = get(&router, "/api/gas").await;
     assert_eq!(s, 200);
-    assert_eq!(gas["days"][0]["byVenue"]["poe"]["txs"], 3);
-    assert_eq!(gas["approx"], Value::Array(vec![]), "exact gas");
+    assert_eq!((&gas["days"][0]["utcDay"], &gas["days"][0]["approx"]), (&json!(yesterday), &json!(["poe"])));
+    assert_eq!(gas["days"][1]["byVenue"]["poe"]["txs"], 3);
+    assert!(gas["days"][1].get("approx").is_none(), "exact gas: {gas}");
+    assert_eq!(gas["exactFromUtc"], utc_day(now));
+    assert_eq!(gas["approx"], json!([]), "poe's latest day is exact");
 
     let (s, lb) = get(&router, "/api/leaderboard?days=1").await;
     assert_eq!(s, 200);

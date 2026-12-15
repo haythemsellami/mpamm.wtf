@@ -634,15 +634,25 @@ export interface GasDay {
   byVenue: Record<string, VenueGasDaily>;
   /** true for today's still-accumulating bucket. */
   partial: boolean;
+  /** venue ids whose MON figure for THIS day is not exact (a sampled estimate
+   *  migrated from before the cutover, or the cutover day holding both) — the
+   *  UI prefixes their burn with ≈. Left out when every venue's is exact, and
+   *  on every day by `server/`, which predates per-day marks. */
+  approx?: string[];
 }
 
 export interface GasResponse {
   days: GasDay[];
-  /** venue ids whose MON figures are sampled estimates — the UI prefixes
-   *  their burn with ≈. Every venue with resolved gas sources: 'blocks' mode
-   *  samples both counts and cost, 'logs' mode keeps counts exact but still
-   *  samples receipts for cost. */
+  /** venue ids whose MON figures are sampled estimates, for clients that read
+   *  no per-day marks: they prefix every day's burn with ≈. The service lists
+   *  only venues whose LATEST day is not exact; `server/` lists every venue
+   *  with resolved gas sources ('blocks' mode samples both counts and cost,
+   *  'logs' mode keeps counts exact but still samples receipts for cost). */
   approx: string[];
+  /** first UTC day after the last day with any estimate: where exact gas
+   *  begins, marked on the chart. Absent when no day is an estimate, or no
+   *  day follows the last one. */
+  exactFromUtc?: string;
 }
 
 // ──────────────────────────────────────────────────────────────────────────

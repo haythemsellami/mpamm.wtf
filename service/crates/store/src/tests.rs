@@ -1,4 +1,4 @@
-use mpamm_types::{Fill, FillCategory, Side, TimeSource, VenueDaily, VenueGasDaily};
+use mpamm_types::{Fill, FillCategory, GasResponse, Side, TimeSource, VenueDaily, VenueGasDaily};
 
 use super::*;
 
@@ -208,6 +208,47 @@ fn gas_accrues_and_records_its_method() {
             ("2026-11-27".into(), "poe".into(), GasMethod::Mixed)
         ]
     );
+    assert_eq!(days.iter().map(|d| d.approx.clone()).collect::<Vec<_>>(), [vec!["poe"], vec!["poe"]]);
+}
+
+/// Each day names only its venues that are not exact, and exact gas begins
+/// after the last of them: a venue-day recounted before the cutover is
+/// exact on its own and moves nothing.
+#[test]
+fn gas_days_mark_estimates_up_to_the_cutover() {
+    let mut s = Store::memory().unwrap();
+    let g = |mon| VenueGasDaily { mon, txs: 10 };
+    s.set_gas("2026-11-25", "poe", g(1.0), GasMethod::Estimate).unwrap();
+    s.set_gas("2026-11-25", "metric", g(2.0), GasMethod::Exact).unwrap();
+    s.set_gas("2026-11-26", "poe", g(1.0), GasMethod::Estimate).unwrap();
+    s.set_gas("2026-11-26", "metric", g(2.0), GasMethod::Estimate).unwrap();
+    s.set_gas("2026-11-27", "poe", g(1.0), GasMethod::Estimate).unwrap();
+    // The cutover block: poe's day becomes mixed, metric's is exact.
+    let mut b = block(1, DAY1, vec![]);
+    b.gas = vec![
+        GasAccrual { venue_id: "poe".into(), mon: 0.5, txs: 3 },
+        GasAccrual { venue_id: "metric".into(), mon: 0.25, txs: 1 },
+    ];
+    s.commit_block(&b).unwrap();
+    let mut b = block(2, DAY2, vec![]);
+    b.gas = vec![GasAccrual { venue_id: "poe".into(), mon: 0.5, txs: 3 }];
+    s.commit_block(&b).unwrap();
+
+    let (days, _) = s.gas_days("2026-11-28").unwrap();
+    let marked: Vec<(&str, Vec<&str>)> =
+        days.iter().map(|d| (d.utc_day.as_str(), d.approx.iter().map(String::as_str).collect())).collect();
+    assert_eq!(
+        marked,
+        [
+            ("2026-11-25", vec!["poe"]),
+            ("2026-11-26", vec!["metric", "poe"]),
+            ("2026-11-27", vec!["poe"]),
+            ("2026-11-28", vec![])
+        ]
+    );
+    let gas = GasResponse::from_days(days);
+    assert_eq!(gas.exact_from_utc.as_deref(), Some("2026-11-28"));
+    assert!(gas.approx.is_empty(), "every venue's latest day is exact");
 }
 
 #[test]

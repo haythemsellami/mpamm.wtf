@@ -3,6 +3,7 @@ import type { DailyVolume } from '@shared';
 import { useDashboard } from '../store';
 import { useViewport } from '../lib/viewport';
 import { defaultWindowStart } from '../lib/volume-window';
+import { bucketDays, burnApprox, exactFromAt, exactTag, type Bucket } from '../lib/volume-buckets';
 import { C, pill, venueColor } from '../theme';
 import { fmtVolUsd, maxOf } from '../lib/format';
 
@@ -27,34 +28,6 @@ type HoverState = { c: 'daily' | 'burn' | 'cum' | 'ms'; i: number } | null;
 const MIN_WIN = 3; // brush minimum window (days), per the design
 const GRANS = ['D', 'W', 'M'] as const;
 
-/** One rendered bar of a D/W/M-bucketed chart: the member days plus the span
- *  metadata the axis/tooltips need. 'D' produces single-day buckets so every
- *  consumer renders one uniform shape. Weeks are CALENDAR weeks (UTC Monday →
- *  Sunday inclusive) and months are calendar months.
- *
- *  The −4 is what makes a week a calendar week: `floor(ms / 7d)` alone anchors
- *  to the Unix epoch, and 1970-01-01 was a THURSDAY, so plain epoch weeks ran
- *  Thu→Wed. Shifting by 4 days moves the boundary onto Monday. Days are UTC
- *  throughout the dashboard, so these are UTC Mondays.
- *
- *  The first and last buckets of a window are naturally partial — history
- *  starts mid-week and the current week is unfinished. `iso0`/`isoEnd` track
- *  the days actually PRESENT (not the calendar edges), so the axis label and
- *  the tooltip span always state the real covered range rather than implying
- *  data we don't have. */
-interface Bucket { iso0: string; isoEnd: string; partial: boolean; days: DailyVolume[] }
-const bucketDays = (days: DailyVolume[], gran: string): Bucket[] => {
-  const keyOf = (iso: string) => (gran === 'M' ? iso.slice(0, 7) : String(Math.floor((Date.parse(iso) / 86_400_000 - 4) / 7)));
-  if (gran !== 'W' && gran !== 'M') return days.map((x) => ({ iso0: x.utcDay, isoEnd: x.utcDay, partial: !!x.partial, days: [x] }));
-  const out: Bucket[] = [];
-  let k0: string | null = null;
-  for (const x of days) {
-    const k = keyOf(x.utcDay);
-    if (k !== k0) { k0 = k; out.push({ iso0: x.utcDay, isoEnd: x.utcDay, partial: !!x.partial, days: [x] }); }
-    else { const b = out[out.length - 1]; b.days.push(x); b.isoEnd = x.utcDay; b.partial = b.partial || !!x.partial; }
-  }
-  return out;
-};
 /** x-axis label: the bucket's start date (design: month key for 'M'). */
 const bucketLabel = (b: Bucket, gran: string) => (gran === 'M' ? b.iso0.slice(0, 7) : mmdd(b.iso0));
 /** tooltip date line: single day, or the covered span for a multi-day bucket. */
@@ -289,8 +262,11 @@ export function VolumeTab() {
         burnTip: null as null | { left: string; date: string; total: string; usd: string; rows: { name: string; color: string; val: string }[] },
         burnRows: [] as { id: string; name: string; color: string; burn: string; updates: string; hidden: boolean }[],
         burnTotal: '0 MON', burnUpdatesTotal: '0', burnColHdr: 'BURN', burnPerM: '0', burnScopeSpan: '',
+        burnCut: null as null | { at: string; tag: string; flip: boolean },
+        burnLegend: '',
         burnBrushBars: [] as { h: string; color: string }[],
         burnBrushLeft: '0', burnBrushWidth: '100', burnBrushStartLbl: '—', burnBrushEndLbl: '—',
+        burnBrushCut: null as null | string,
       };
     }
 
@@ -499,7 +475,12 @@ export function VolumeTab() {
     // doesn't self-fund its price updates (taker-paid JIT) has no row, on
     // purpose.
     const gasByDay = new Map((d.gas?.days ?? []).map((g) => [g.utcDay, g.byVenue]));
-    const approx = new Set(d.gas?.approx ?? []);
+    // ≈ follows the days a figure covers: a venue's burn is approximate in a
+    // bucket only when it reaches a day that is not exact (before the cutover
+    // to exact gas), so the bars, tooltip rows and table rows each say so for
+    // their own bucket.
+    const approxIn = burnApprox(d.gas);
+    const exactFrom = d.gas?.exactFromUtc;
     const gasVenueIds = new Set<string>();
     for (const g of d.gas?.days ?? []) for (const vid of Object.keys(g.byVenue)) gasVenueIds.add(vid);
     const burnSeries = series.filter((s) => gasVenueIds.has(s.id));
@@ -522,15 +503,19 @@ export function VolumeTab() {
       onEnter: () => setHover({ c: 'burn', i }),
     }));
     const burnAxis = axisOf(bB, d.burnGran);
+    // the cutover divider: drawn only while the window holds days on both
+    // sides of it. Its tag sits on the side with more room.
+    const cut = exactFromAt(bB, exactFrom);
+    const burnCut = cut == null || !exactFrom ? null : { at: (cut / nbB).toFixed(4), tag: exactTag(exactFrom), flip: cut / nbB > 0.5 };
     let burnTip = null;
     if (hiB >= 0) {
       const b = bB[hiB];
       const monUsd = d.state?.monUsd ?? 0;
+      const rows = burnShown.filter((s) => bGas(b, s.id) > 0).map((s) => ({ s, approx: approxIn(b, s.id) }));
       burnTip = {
         left: tipLeft(hiB, nbB), date: bucketDate(b),
-        rows: burnShown.filter((s) => bGas(b, s.id) > 0)
-          .map((s) => ({ name: s.name, color: s.color, val: (approx.has(s.id) ? '≈' : '') + bGas(b, s.id).toFixed(1) + ' MON' })),
-        total: Math.round(bTot[hiB]).toLocaleString() + ' MON',
+        rows: rows.map(({ s, approx }) => ({ name: s.name, color: s.color, val: (approx ? '≈' : '') + bGas(b, s.id).toFixed(1) + ' MON' })),
+        total: (rows.some((r) => r.approx) ? '≈' : '') + Math.round(bTot[hiB]).toLocaleString() + ' MON',
         usd: monUsd > 0 ? '~$' + (bTot[hiB] * monUsd).toFixed(0) : '',
       };
     }
@@ -541,9 +526,10 @@ export function VolumeTab() {
     const burnRows = burnSeries.map((s) => {
       const tot = bSum(burnScope, (x) => gVal(x.utcDay, s.id));
       const ups = bSum(burnScope, (x) => gTxs(x.utcDay, s.id));
-      return { id: s.id, name: s.name, color: s.color, burn: (approx.has(s.id) ? '≈' : '') + fMON(tot), updates: ups.toLocaleString(), hidden: hiddenBurn.has(s.id) };
+      return { id: s.id, name: s.name, color: s.color, burn: (approxIn(burnScope, s.id) ? '≈' : '') + fMON(tot), updates: ups.toLocaleString(), hidden: hiddenBurn.has(s.id) };
     });
     const burnTotal = burnSeries.reduce((a, s) => a + bSum(burnScope, (x) => gVal(x.utcDay, s.id)), 0);
+    const burnTotalApprox = burnSeries.some((s) => approxIn(burnScope, s.id));
     const burnUpdatesTotal = burnSeries.reduce((a, s) => a + bSum(burnScope, (x) => gTxs(x.utcDay, s.id)), 0);
     // burn per $1M of volume over the SAME bucket — the denominator MUST follow
     // the numerator's scope, or one day's burn gets divided by a whole window's
@@ -576,6 +562,11 @@ export function VolumeTab() {
     const burnBrushWidth = Math.max(1.5, nd > 1 ? (bWE - bWS) / (nd - 1) * 100 : 100).toFixed(2);
     const burnBrushStartLbl = mmdd(allDays[bWS].utcDay);
     const burnBrushEndLbl = mmdd(allDays[bWE].utcDay) + (allDays[bWE].partial ? ' · now' : '');
+    // the minimap marks the cutover over the full history, so it stays in view
+    // when the window is zoomed into the exact days and the divider is gone.
+    const brushCut = exactFromAt(bucketDays(allDays, 'D'), exactFrom);
+    const burnBrushCut = brushCut == null ? null : (brushCut / nd).toFixed(4);
+    const burnLegend = exactFrom ? `exact from ${exactFrom} · ≈ estimated earlier` : '';
 
     return {
       volBars, volMaxLabel: f(maxT), volMidLabel: f(maxT / 2), volAxis: axis,
@@ -605,9 +596,10 @@ export function VolumeTab() {
       hasBurn, burnBars, burnAxis,
       burnMaxLabel: fMON(bMax), burnMidLabel: fMON(bMax / 2),
       burnTip, burnRows,
-      burnTotal: fMON(burnTotal), burnUpdatesTotal: burnUpdatesTotal.toLocaleString(),
+      burnTotal: (burnTotalApprox ? '≈' : '') + fMON(burnTotal), burnUpdatesTotal: burnUpdatesTotal.toLocaleString(),
       burnColHdr, burnPerM, burnScopeSpan: bucketDate(burnScope),
-      burnBrushBars, burnBrushLeft, burnBrushWidth, burnBrushStartLbl, burnBrushEndLbl,
+      burnCut, burnLegend,
+      burnBrushBars, burnBrushLeft, burnBrushWidth, burnBrushStartLbl, burnBrushEndLbl, burnBrushCut,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d.volume, d.gas, d.theme, d.displayVenues, wS, wE, cS, cE, mS, mE, kS, kE, bWS, bWE, d.volGran, d.burnGran, hover, hiddenVol, hiddenBurn]);
@@ -808,7 +800,7 @@ export function VolumeTab() {
             <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
               <div style={{ position: 'absolute', top: -2, left: 0, fontSize: 8.5, color: C.faint2 }}>{vm.burnMaxLabel}</div>
               <div style={{ position: 'absolute', top: 72, left: 0, fontSize: 8.5, color: C.faint2 }}>{vm.burnMidLabel}</div>
-              <div onMouseLeave={leave} style={{ display: 'flex', alignItems: 'flex-end', gap: 1.5, height: 150, paddingLeft: 42, borderBottom: `1px solid ${C.line}` }}>
+              <div data-burn-bars onMouseLeave={leave} style={{ display: 'flex', alignItems: 'flex-end', gap: 1.5, height: 150, paddingLeft: 42, borderBottom: `1px solid ${C.line}` }}>
                 {vm.burnBars.map((b, i) => (
                   <div key={i} onMouseEnter={b.onEnter}
                     style={{ display: 'flex', flexDirection: 'column-reverse', justifyContent: 'flex-start', alignSelf: 'stretch', flex: 1, gap: 1, opacity: b.op, background: b.bg }}>
@@ -816,8 +808,18 @@ export function VolumeTab() {
                   </div>
                 ))}
               </div>
+              {/* exact-gas cutover: a dashed rule through the bars. `at` is a
+                  fraction of the bars; the arithmetic puts a bucket edge in the
+                  middle of the 1.5px gap before that bucket. The tag rides the
+                  top rail beside the max label and ends above y=12, where the
+                  tooltip starts, so the two never overlap. */}
+              {vm.burnCut && (
+                <div data-exact-from style={{ position: 'absolute', top: 0, height: 150, left: `calc(42px + (100% - 40.5px) * ${vm.burnCut.at} - 1.25px)`, borderLeft: `1px dashed ${C.dim}`, pointerEvents: 'none' }}>
+                  <span style={{ position: 'absolute', top: -2, ...(vm.burnCut.flip ? { right: 4 } : { left: 4 }), fontSize: 8.5, lineHeight: '11px', letterSpacing: '.06em', whiteSpace: 'nowrap', color: C.text3, background: C.panel, border: `1px solid ${C.line}`, borderRadius: 2, padding: '0 5px' }}>{vm.burnCut.tag}</span>
+                </div>
+              )}
               {vm.burnTip && (
-                <div style={{ ...tipBox, top: 12, left: `${vm.burnTip.left}%`, minWidth: 180 }}>
+                <div data-burn-tip style={{ ...tipBox, top: 12, left: `${vm.burnTip.left}%`, minWidth: 180 }}>
                   <div style={{ fontSize: 9, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line2}` }}>{vm.burnTip.date}</div>
                   {vm.burnTip.rows.map((r) => (
                     <div key={r.name} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, padding: '4px 0 0' }}>
@@ -844,6 +846,9 @@ export function VolumeTab() {
                 <div style={{ position: 'absolute', left: 3, right: 3, top: 3, bottom: 3, display: 'flex', alignItems: 'flex-end', gap: 1, pointerEvents: 'none' }}>
                   {vm.burnBrushBars.map((b, i) => <div key={i} style={{ flex: 1, height: `${b.h}%`, background: b.color, opacity: 0.55 }} />)}
                 </div>
+                {vm.burnBrushCut && (
+                  <div data-exact-from-brush style={{ position: 'absolute', top: 0, bottom: 0, left: `calc(3px + (100% - 5px) * ${vm.burnBrushCut} - 1px)`, borderLeft: `1px dashed ${C.dim}`, pointerEvents: 'none' }} />
+                )}
                 <div style={{ position: 'absolute', top: -1, bottom: -1, left: `${vm.burnBrushLeft}%`, width: `${vm.burnBrushWidth}%`, background: 'var(--accent-dim)', border: '1px solid var(--accent-border)', pointerEvents: 'none' }}>
                   <div style={{ position: 'absolute', left: -3, top: '50%', transform: 'translateY(-50%)', width: 5, height: 18, background: 'var(--accent)', borderRadius: 2 }} />
                   <div style={{ position: 'absolute', right: -3, top: '50%', transform: 'translateY(-50%)', width: 5, height: 18, background: 'var(--accent)', borderRadius: 2 }} />
@@ -878,6 +883,7 @@ export function VolumeTab() {
                 <div style={{ textAlign: 'right', color: C.dim }}>{vm.burnUpdatesTotal}</div>
               </div>
               <div style={{ fontSize: 9, color: C.faint2, marginTop: 5, textAlign: 'right' }}>burn per $1M volume: {vm.burnPerM} MON<br />{vm.burnScopeSpan} · click a venue to hide/show</div>
+              {vm.burnLegend && <div style={{ fontSize: 9, color: C.dim3, marginTop: 3, textAlign: 'right' }}>{vm.burnLegend}</div>}
             </div>
           </div>
         </div>

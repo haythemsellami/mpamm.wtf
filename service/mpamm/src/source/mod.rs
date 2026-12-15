@@ -493,11 +493,8 @@ impl ApiSource for ServiceSource {
 
     async fn gas(&self) -> Result<GasResponse, SourceError> {
         let today = utc_day(now_ms() as f64);
-        let (days, not_exact) = self.read(move |s| s.gas_days(&today)).await?;
-        let mut approx: Vec<String> = not_exact.into_iter().map(|(_, venue, _)| venue).collect();
-        approx.sort();
-        approx.dedup();
-        Ok(GasResponse { days, approx })
+        let (days, _) = self.read(move |s| s.gas_days(&today)).await?;
+        Ok(GasResponse::from_days(days))
     }
 
     async fn leaderboard(&self, days: u32) -> Result<LeaderboardResponse, SourceError> {

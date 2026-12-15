@@ -10,8 +10,9 @@
 //!
 //! Quotes every 300 ms for a handful of markets, state each second, depth
 //! curves, a fill every second or so (with markouts and curves), 30 days of
-//! volume and gas, and leaderboards and markout curves recomputed from the
-//! fills with the service's own aggregations.
+//! volume and gas (estimated up to a cutover 12 days back, exact after it),
+//! and leaderboards and markout curves recomputed from the fills with the
+//! service's own aggregations.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -28,6 +29,9 @@ use mpamm_types::{
 
 const TICK_MS: u64 = 300;
 const DAY_MS: f64 = 86_400_000.0;
+/// Days back to the cutover to exact gas, as a migrated database has it:
+/// sampled estimates before, a mixed cutover day, exact gas after.
+const GAS_CUTOVER_DAYS_BACK: i32 = 12;
 
 /// xorshift64*: enough randomness for a fake, no dependency.
 struct Rng(u64);
@@ -350,7 +354,10 @@ async fn main() -> std::io::Result<()> {
             .iter()
             .map(|m| (m.id.to_string(), VenueGasDaily { mon: rng.range(50.0, 900.0), txs: rng.range(1e4, 9e4) as u64 }))
             .collect();
-        gas.push(GasDay { utc_day: utc_day(ts), by_venue, partial: false });
+        // Up to and including the cutover day (estimate, then mixed), every
+        // venue's figure is approximate; the days after it are exact.
+        let approx = if back >= GAS_CUTOVER_DAYS_BACK { by_venue.keys().cloned().collect() } else { vec![] };
+        gas.push(GasDay { utc_day: utc_day(ts), by_venue, partial: false, approx });
     }
     let mut fills = Vec::new();
     let mut curves = BTreeMap::new();
@@ -366,11 +373,20 @@ async fn main() -> std::io::Result<()> {
     if volume.last().is_none_or(|d| d.utc_day != utc_day(now)) {
         volume.push(DailyVolume { utc_day: utc_day(now), by_venue: BTreeMap::new(), partial: true });
     }
-    gas.push(GasDay { utc_day: utc_day(now), by_venue: BTreeMap::new(), partial: true });
+    // Today so far, exact like every day since the cutover.
+    let elapsed = (now % DAY_MS) / DAY_MS;
+    let by_venue = MODELS[..3]
+        .iter()
+        .map(|m| {
+            let (mon, txs) = (rng.range(50.0, 900.0) * elapsed, rng.range(1e4, 9e4) * elapsed);
+            (m.id.to_string(), VenueGasDaily { mon, txs: txs as u64 })
+        })
+        .collect();
+    gas.push(GasDay { utc_day: utc_day(now), by_venue, partial: true, approx: vec![] });
     let first = quotes_frame(&mut rng, &mids, block, now, &sizes);
     source.with(|d| {
         d.volume = volume;
-        d.gas = GasResponse { days: gas, approx: vec!["clober-vault".into()] };
+        d.gas = GasResponse::from_days(gas);
         d.fills = fills;
         d.quotes = first;
     });

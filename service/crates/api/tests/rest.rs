@@ -482,24 +482,33 @@ async fn markout_curves() {
 
 // ── gas, volume ────────────────────────────────────────────────────────────
 
+/// An estimated day names its venues, an exact one leaves the list out, and
+/// the series says where exact gas begins.
 #[tokio::test]
 async fn gas_series() {
     let s = server(FakeSource::new(sample_state()));
+    let gas_day = |utc_day: &str, partial: bool, approx: &[&str]| GasDay {
+        utc_day: utc_day.into(),
+        by_venue: [("poe".to_string(), VenueGasDaily { mon: 1.5, txs: 12 })].into(),
+        partial,
+        approx: approx.iter().map(|v| v.to_string()).collect(),
+    };
     s.source.with(|d| {
-        d.gas = GasResponse {
-            days: vec![GasDay {
-                utc_day: "2026-11-27".into(),
-                by_venue: [("poe".to_string(), VenueGasDaily { mon: 1.5, txs: 12 })].into(),
-                partial: true,
-            }],
-            approx: vec!["poe".into()],
-        }
+        d.gas = GasResponse::from_days(vec![gas_day("2026-11-27", false, &["poe"]), gas_day("2026-11-28", true, &[])])
     });
     let (status, body) = get_json(&s.router, "/api/gas").await;
     assert_eq!(status, 200);
+    let poe = json!({ "poe": { "mon": 1.5, "txs": 12 } });
     assert_eq!(
         body,
-        json!({ "days": [{ "utcDay": "2026-11-27", "byVenue": { "poe": { "mon": 1.5, "txs": 12 } }, "partial": true }], "approx": ["poe"] })
+        json!({
+            "days": [
+                { "utcDay": "2026-11-27", "byVenue": poe, "partial": false, "approx": ["poe"] },
+                { "utcDay": "2026-11-28", "byVenue": poe, "partial": true }
+            ],
+            "approx": [],
+            "exactFromUtc": "2026-11-28"
+        })
     );
     s.source.with(|d| d.fail = true);
     assert_eq!(get_json(&s.router, "/api/gas").await.0, 500);

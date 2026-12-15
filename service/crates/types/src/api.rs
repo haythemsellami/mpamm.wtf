@@ -225,12 +225,38 @@ pub struct DepthSnapshot {
     pub venues: Vec<DepthCurve>,
 }
 
-/// `GET /api/gas`: the quote-update burn per day, and the venues whose MON
-/// figures are sampled estimates.
+/// `GET /api/gas`: the quote-update burn per day, each day naming its venues
+/// whose MON figure is not exact (`GasDay::approx`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GasResponse {
     pub days: Vec<GasDay>,
+    /// The venues whose latest day is not exact. Clients before the per-day
+    /// lists mark a venue listed here on EVERY day, so a venue gets in only
+    /// while its newest figure is an estimate.
     pub approx: Vec<String>,
+    /// The first day after the last one with any estimate: where exact gas
+    /// begins, which the chart marks. None without an estimate, or with
+    /// nothing after the last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact_from_utc: Option<String>,
+}
+
+impl GasResponse {
+    /// The response for `days`, oldest first as the store reads them.
+    pub fn from_days(days: Vec<GasDay>) -> GasResponse {
+        let exact_from_utc =
+            days.iter().rposition(|d| !d.approx.is_empty()).and_then(|i| days.get(i + 1)).map(|d| d.utc_day.clone());
+        let mut latest = std::collections::BTreeMap::new();
+        for d in &days {
+            for venue in d.by_venue.keys() {
+                latest.insert(venue.as_str(), d);
+            }
+        }
+        let approx =
+            latest.into_iter().filter(|(v, d)| d.approx.iter().any(|a| a == v)).map(|(v, _)| v.to_string()).collect();
+        GasResponse { days, approx, exact_from_utc }
+    }
 }
 
 /// The market state as REST serves it (`/api/markets`, `/api/bootstrap`).
@@ -554,6 +580,74 @@ mod tests {
             "approx": ["poe"]
         }));
         assert_eq!(g.days[0].by_venue["poe"], VenueGasDaily { mon: 1.5, txs: 12 });
+        assert_eq!((g.days[0].approx.len(), g.exact_from_utc), (0, None), "today's shape: no per-day marks");
+        let g: GasResponse = round_trip(json!({
+            "days": [
+                { "utcDay": "2026-11-27", "byVenue": { "poe": { "mon": 1.5, "txs": 12 } }, "partial": false,
+                  "approx": ["poe"] },
+                { "utcDay": "2026-11-28", "byVenue": { "poe": { "mon": 1, "txs": 9 } }, "partial": true }
+            ],
+            "approx": [], "exactFromUtc": "2026-11-28"
+        }));
+        assert_eq!(g, GasResponse::from_days(g.days.clone()));
+    }
+
+    fn gas_day(utc_day: &str, venues: &[&str], approx: &[&str]) -> GasDay {
+        let one = VenueGasDaily { mon: 1.0, txs: 1 };
+        GasDay {
+            utc_day: utc_day.into(),
+            by_venue: venues.iter().map(|v| (v.to_string(), one)).collect(),
+            partial: false,
+            approx: approx.iter().map(|v| v.to_string()).collect(),
+        }
+    }
+
+    /// Exact gas begins the day after the last day with any estimate, and
+    /// a venue stays in the venue-wide list only while its latest day is one.
+    #[test]
+    fn gas_marks_where_exact_gas_begins() {
+        let pv = &["poe", "metric"][..];
+        let check = |name: &str, days: Vec<GasDay>, exact_from: Option<&str>, approx: &[&str]| {
+            let g = GasResponse::from_days(days);
+            assert_eq!(g.exact_from_utc.as_deref(), exact_from, "{name}");
+            assert_eq!(g.approx, approx, "{name}");
+        };
+        check("no days", vec![], None, &[]);
+        check("all exact", vec![gas_day("2026-11-27", pv, &[]), gas_day("2026-11-28", pv, &[])], None, &[]);
+        check(
+            "all estimated",
+            vec![gas_day("2026-11-27", pv, pv), gas_day("2026-11-28", pv, pv)],
+            None,
+            &["metric", "poe"],
+        );
+        check(
+            "a mixed cutover day is not exact",
+            vec![gas_day("2026-11-27", pv, pv), gas_day("2026-11-28", pv, &["poe"]), gas_day("2026-11-29", pv, &[])],
+            Some("2026-11-29"),
+            &[],
+        );
+        check(
+            "a day recounted before the cutover moves nothing",
+            vec![
+                gas_day("2026-11-25", &["poe"], &[]),
+                gas_day("2026-11-26", pv, pv),
+                gas_day("2026-11-27", pv, &[]),
+                gas_day("2026-11-28", pv, &[]),
+            ],
+            Some("2026-11-27"),
+            &[],
+        );
+        check(
+            "a venue retired on estimates",
+            vec![gas_day("2026-11-26", &["clober", "poe"], &["clober", "poe"]), gas_day("2026-11-27", &["poe"], &[])],
+            Some("2026-11-27"),
+            &["clober"],
+        );
+        // An all-exact series leaves the day's marks and the cutover out.
+        let json = serde_json::to_value(GasResponse::from_days(vec![gas_day("2026-11-28", pv, &[])])).unwrap();
+        let one = json!({ "mon": 1.0, "txs": 1 });
+        let day = json!({ "utcDay": "2026-11-28", "byVenue": { "metric": one, "poe": one }, "partial": false });
+        assert_eq!(json, json!({ "days": [day], "approx": [] }));
     }
 
     fn fill() -> Fill {
