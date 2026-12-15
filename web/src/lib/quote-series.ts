@@ -69,6 +69,8 @@ export function appendQuoteSnapshot(
   }
 }
 
+/** The newest sample at or before `ts`; undefined when `ts` precedes them all. */
+export const pointAt = <P extends QuotePoint>(points: readonly P[], ts: number): P | undefined => points[upperBound(points, ts) - 1];
 /** First index whose `ts` is greater than `ts`: the sample window ends there. */
 export function upperBound(points: readonly QuotePoint[], ts: number): number {
   let lo = 0, hi = points.length;
@@ -79,6 +81,30 @@ export function upperBound(points: readonly QuotePoint[], ts: number): number {
 /** The samples a view draws: the last one at or before `fromTs` (anchor of the level held across the left edge) through the first after `toTs`. */
 export const windowOf = (points: readonly QuotePoint[], fromTs: number, toTs: number): QuotePoint[] =>
   points.slice(Math.max(0, upperBound(points, fromTs) - 1), upperBound(points, toTs) + 1);
+
+export interface BestPoint extends QuotePoint { bidV: string | null; askV: string | null }
+
+/** Best bid / best ask per block across `lines`, which share one block axis: a single in-order walk, skipping sides `skip` rejects (off-scale pins). */
+export function bestBidAsk(
+  lines: readonly { id: string; points: readonly QuotePoint[] }[],
+  skip: (px: number, mid: number | null) => boolean,
+): BestPoint[] {
+  const at = lines.map(() => 0), out: BestPoint[] = [];
+  for (;;) {
+    let block = Infinity;
+    lines.forEach((l, j) => { const p = l.points[at[j]]; if (p && p.block < block) block = p.block; });
+    if (block === Infinity) return out;
+    const b: BestPoint = { block, ts: 0, bid: null, ask: null, mid: null, bidV: null, askV: null };
+    lines.forEach((l, j) => {
+      const p = l.points[at[j]];
+      if (p?.block !== block) return;
+      at[j]++; b.ts = p.ts; b.mid ??= p.mid;
+      if (p.bid !== null && !skip(p.bid, p.mid) && (b.bid === null || p.bid > b.bid)) { b.bid = p.bid; b.bidV = l.id; }
+      if (p.ask !== null && !skip(p.ask, p.mid) && (b.ask === null || p.ask < b.ask)) { b.ask = p.ask; b.askV = l.id; }
+    });
+    out.push(b);
+  }
+}
 
 /** bps of the newest sample at or before `ts` against its own mid; null where the chart draws no level there: before the
  *  first sample, past `holdEnd` of the newest, or across a skipped block. */
@@ -91,7 +117,7 @@ export function bpsAt(points: readonly QuotePoint[] | undefined, ts: number): { 
   return { bid: bps(p.bid), ask: bps(p.ask), spread: p.bid !== null && p.ask !== null ? (p.ask - p.bid) / p.mid * 1e4 : null };
 }
 
-/** Contiguous runs for a side/ribbon. A missing venue row, missing side, or
+/** Contiguous runs for a side/ribbon (`mid`: the pair-terms reference mid line). A missing venue row, missing side, or
  *  skipped block breaks the path instead of drawing across unavailable data.
  *
  *  Points before `fromTs` are not dropped: the last one stays as the ANCHOR of
@@ -101,7 +127,7 @@ export function bpsAt(points: readonly QuotePoint[] | undefined, ts: number): { 
  *  run included: its last quote is older than the window, so nothing holds. */
 export function continuousQuoteRuns(
   points: readonly QuotePoint[],
-  side: 'bid' | 'ask' | 'both',
+  side: 'bid' | 'ask' | 'mid' | 'both',
   fromTs: number,
 ): QuotePoint[][] {
   const runs: QuotePoint[][] = [];

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QuoteSnapshot, VenueMeta } from '@shared';
 import type { QuotePoint } from '../lib/quote-series';
 import { QuoteCanvas } from './QuoteCanvas';
+import { resetChartPrefs, setChartPrefs } from '../lib/chart-prefs';
 
 const { dashboard, runCalls } = vi.hoisted(() => ({ dashboard: {} as Record<string, unknown>, runCalls: { n: 0 } }));
 vi.mock('../store', () => ({ useDashboard: () => dashboard }));
@@ -44,6 +45,7 @@ const ctx = new Proxy({} as Record<string, unknown>, {
   get(target, key) {
     if (typeof key !== 'string') return undefined;
     if (key === 'measureText') return () => ({ width: 30 });
+    if (key === 'stroke') return () => { calls.push([key, [target.lineWidth]]); };
     if (!(key in target)) target[key] = (...args: unknown[]) => { calls.push([key, args]); };
     return target[key];
   },
@@ -82,7 +84,7 @@ beforeEach(() => {
   runCalls.n = 0;
   Object.assign(dashboard, {
     pair: 'MON/USDC', size: 100, theme: 'dark', displayVenues: [venue], baselines: [], venues: [venue],
-    venueToggles: { a: true }, referenceFor: () => null, quotes, frame: 1, series: { a: { points } },
+    venueToggles: { a: true }, referenceFor: () => null, venuesById: {}, quotes, frame: 1, series: { a: { points } },
   });
   vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { nextId += 1; queue.set(nextId, cb); return nextId; });
   vi.stubGlobal('cancelAnimationFrame', (id: number) => { queue.delete(id); });
@@ -95,6 +97,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetChartPrefs();
   try { act(() => root.unmount()); } catch { /* already unmounted by the test */ }
   container.remove();
   vi.unstubAllGlobals();
@@ -256,8 +259,9 @@ describe('QuoteCanvas motion', () => {
 
   it('pins bid dashes to absolute time as the window scrolls', () => {
     // one contiguous run anchored before the window; 500 ms cells, so dashes sit on even multiples of 500 ms
-    const bid = (block: number, ts: number): QuotePoint => ({ block, ts, bid: 99, ask: null, mid: 100 });
+    const bid = (block: number, ts: number): QuotePoint => ({ block, ts, bid: 99, ask: null, mid: null });
     dashboard.series = { a: { points: [bid(1, 30_000), bid(2, 99_800)] } };
+    setChartPrefs({ nbbo: false });
     const cellPx = (500 * PLOT_W) / W;
     // scroll by a gap cell and a dash cell, so the window edge lands in each in turn
     for (const now of [100_000, 100_500, 101_000, 101_500]) {
@@ -281,8 +285,9 @@ describe('QuoteCanvas motion', () => {
 
   it('shows a bid run inside a gap cell', () => {
     // 500 ms cells: the run [95 600, 95 900] sits in the gap cell [95 500, 96 000)
-    const bid = (block: number, ts: number): QuotePoint => ({ block, ts, bid: 99, ask: null, mid: 100 });
+    const bid = (block: number, ts: number): QuotePoint => ({ block, ts, bid: 99, ask: null, mid: null });
     dashboard.series = { a: { points: [bid(4, 95_600), bid(5, 95_900), bid(7, 99_800)] } };
+    setChartPrefs({ nbbo: false }); // the best-quote and mid lines would add their own moves
     act(() => root.render(<QuoteCanvas />));
     calls = [];
     frame();
@@ -457,5 +462,44 @@ describe('QuoteCanvas crosshair', () => {
     pointer('pointerdown'); calls = []; frame();
     expect(calls.length).toBeGreaterThan(0); // repainted
     expect(dashed()).toBe(false);
+  });
+});
+
+describe('QuoteCanvas best quotes', () => {
+  const bpTags = () => calls.filter(([k, a]) => k === 'fillText' && /bp$/.test(a[0] as string)).map(([, a]) => a[0]);
+
+  it('tags the best bid and ask as bps off the mid on the price axis, until the toggle turns them off', () => {
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    expect(bpTags()).toEqual(['+99.5bp', '-99.5bp']); // ask 101.5 and bid 99.5 around the 100.5 mid, top-down
+    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Best bid and ask"]')!.click(); });
+    calls = []; frame();
+    expect(bpTags()).toEqual([]);
+  });
+
+  it('draws the mid line from a feed when there is no reference venue (stable cross)', () => {
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    expect(calls.some(([k, a]) => k === 'stroke' && a[0] === 1.6)).toBe(true);
+  });
+
+  it('hides the mid line when the pair reference is toggled off', () => {
+    const ref: VenueMeta = { id: 'r', name: 'Ref', color: { light: '#222222', dark: '#dddddd' }, kind: 'cex', role: 'reference' };
+    Object.assign(dashboard, { displayVenues: [venue, ref], venues: [venue, ref], referenceFor: () => ref, series: { a: { points }, r: { points } } });
+    for (const [on, drawn] of [[true, true], [false, false]] as const) {
+      dashboard.venueToggles = { a: true, r: on };
+      act(() => root.render(<QuoteCanvas />));
+      calls = []; frame();
+      expect(calls.some(([k, x]) => k === 'stroke' && x[0] === 1.6)).toBe(drawn);
+    }
+  });
+
+  it('refreshes the best quote when a same-block frame replaces the last point in place', () => {
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    points[1] = { ...points[1], ask: 102.5 };
+    dataFrame();
+    calls = []; frame();
+    expect(bpTags()).toEqual(['+199.0bp', '-99.5bp']);
   });
 });

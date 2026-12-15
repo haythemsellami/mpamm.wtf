@@ -2,12 +2,12 @@ import { recordCanvasDraw } from '../lib/frame-timing';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { QUOTE_CHART_WINDOW_MS, type QuoteRow, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
-import { hexA, venueColor, CH } from '../theme';
-import { continuousQuoteRuns, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, windowOf, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
+import { hexA, venueColor, CH, type Theme } from '../theme';
+import { bestBidAsk, continuousQuoteRuns, type BestPoint, holdEnd, offScaleLimitBps, pointAt, quoteDistanceBps, quoteFrameTime, windowOf, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
 import { QuoteClock, SpanTracker, dashCell, dashesOf, type Span } from '../lib/quote-viewport';
 import { clampTime, panTime, panValue, scaleValue, wheelFactor, zoomTime, type HeldView } from '../lib/quote-view';
 import { STALE_AFTER_MS } from '../lib/freshness';
-import { setHoverTs, snapTs } from '../lib/chart-prefs';
+import { setChartPrefs, setHoverTs, snapTs, useChartPrefs } from '../lib/chart-prefs';
 import { clamp01 } from '../lib/math';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
@@ -16,13 +16,15 @@ const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
  *  MIN_SHIFT_PX longer, paints less often still. */
 const FRAME_MS = 33, IDLE_MS = 50;
 const MIN_SHIFT_PX = 0.5;
-const DASHED = [3, 3], NO_DASH: number[] = [], DASHES: number[] = [];
+const DASHED = [3, 3], NO_DASH: number[] = [], DASHES: number[] = [], BEST_SIDES = ['ask', 'bid'] as const;
 /** backing-store pixel budget: fill cost scales with it, so a very large hi-DPI canvas trades DPR for frame time. */
 const MAX_BACKING_PX = 4e6;
 type Zone = 'plot' | 'yaxis' | 'xaxis';
 
-/** `live`: the run ends at the venue's newest sample, so its level holds (`holdEnd`). */
-interface Run { points: QuotePoint[]; live: boolean }
+interface BestMemo { key: string; pts: BestPoint[] }
+/** `live`: ends at the venue's newest sample (its level holds). A best-line piece stops at `end` and starts from `prev`, so the riser takes the new venue's colour. */
+interface Run { points: QuotePoint[]; live: boolean; end?: number; prev?: QuotePoint } // prev starts the riser in the solid (ask) path only
+interface BestRun extends Run { venueId: string | null }
 interface VenueRuns { venue: VenueMeta; ask: Run[]; bid: Run[]; both: Run[] }
 interface EdgeLabel { venue: VenueMeta; side: 'bid' | 'ask'; above: boolean; bps: number }
 /** Everything that changes only with the data, built once per data frame. A
@@ -35,6 +37,23 @@ interface Scene {
   limit: number | null;
   range: Span;
   labels: EdgeLabel[];
+  /** the reference venue's mid line */
+  mid: Run[];
+  bestPts: BestPoint[]; midPts: readonly QuotePoint[];
+  best: { bid: BestRun[]; ask: BestRun[] };
+}
+
+function bestRuns(points: readonly BestPoint[], side: 'bid' | 'ask', fromTs: number): BestRun[] {
+  const venueOf = (p: BestPoint) => (side === 'bid' ? p.bidV : p.askV), newest = points.at(-1), out: BestRun[] = [];
+  for (const run of continuousQuoteRuns(points, side, fromTs) as BestPoint[][]) {
+    let from = 0;
+    for (let i = 1; i <= run.length; i++) {
+      if (i < run.length && venueOf(run[i]) === venueOf(run[from])) continue;
+      out.push({ points: run.slice(from, i), live: i === run.length && run[i - 1] === newest, end: i < run.length ? run[i].ts : undefined, prev: from ? run[from - 1] : undefined, venueId: venueOf(run[from]) });
+      from = i;
+    }
+  }
+  return out;
 }
 
 function buildScene(
@@ -45,18 +64,26 @@ function buildScene(
   size: number,
   startTs: number,
   endTs: number,
+  nbbo: boolean,
+  memo: BestMemo,
+  hasRef: boolean,
 ): Scene | null {
-  const runsOf = (points: readonly QuotePoint[], side: 'bid' | 'ask' | 'both', last: QuotePoint | undefined): Run[] =>
+  const runsOf = (points: readonly QuotePoint[], side: 'bid' | 'ask' | 'mid' | 'both', last: QuotePoint | undefined): Run[] =>
     continuousQuoteRuns(points, side, startTs).map((run) => ({ points: run, live: run.at(-1) === last }));
+  // the reference venue is drawn as its mid line, not as a bid/ask pair
+  const refV = active.find((v) => v.role === 'reference');
   const drawn = active.flatMap((venue) => {
     const s = series[venue.id];
-    if (!s) return [];
+    if (!s || venue === refV) return [];
     const last = s.points.at(-1), points = windowOf(s.points, startTs, endTs);
     return [{ venue, points, last, ask: runsOf(points, 'ask', last), bid: runsOf(points, 'bid', last) }];
   });
   // off-scale sides (lib/quote-series: OFF_SCALE_FACTOR) stay out of the
-  // domain; they are drawn pinned to the edge and labelled.
-  const limit = offScaleLimitBps(drawn.map((v) => ({ points: v.points, reference: v.venue.role === 'reference' })), startTs);
+  // domain; they are drawn pinned to the edge and labelled. The CEX reference
+  // counts toward the median (tight sides pull the limit down) but not toward
+  // the venue minimum, so it stays in the input even though it is not drawn here.
+  const refLine = refV && series[refV.id] ? [{ points: windowOf(series[refV.id].points, startTs, endTs), reference: true }] : [];
+  const limit = offScaleLimitBps([...drawn, ...refLine], startTs);
   const offScale = (px: number, mid: number | null) => limit !== null && (quoteDistanceBps(px, mid) ?? 0) > limit;
   // The range comes from the drawn runs, so a pre-window level is counted only
   // when it is the anchor its run is actually drawn from.
@@ -75,6 +102,22 @@ function buildScene(
       }
     }
   }
+  // a stable cross has no CEX row: any drawn venue's series carries the same pair-terms mid
+  // (a reference the user toggled off hides its mid line; only a pair with no reference at all falls back)
+  const midSrc = refV && series[refV.id]?.points.some((p) => p.mid !== null) ? series[refV.id]
+    : refV || !hasRef ? series[drawn[0]?.venue.id ?? ''] : undefined;
+  const mid = midSrc ? runsOf(windowOf(midSrc.points, startTs, endTs), 'mid', midSrc.points.at(-1)) : [];
+  for (const run of mid) for (const p of run.points) {
+    if (p.ts > endTs) break;
+    if (p.mid! < mn) mn = p.mid!;
+    if (p.mid! > mx) mx = p.mid!;
+  }
+  // the best walk only reruns when a drawn series or the off-scale limit changed
+  if (nbbo) {
+    const bkey = `${limit}|${drawn.map((v) => `${v.venue.id}:${v.points.length}:${v.points[0]?.ts}:${v.points.at(-1)?.ts}:${v.last?.bid}/${v.last?.ask}`)}`;
+    if (memo.key !== bkey) { memo.pts = bestBidAsk(drawn.map((v) => ({ id: v.venue.id, points: v.points })), offScale); memo.key = bkey; }
+  }
+  const best = nbbo ? memo.pts : [];
   if (!isFinite(mn)) return null;
   // one retained price (every in-scale side on the mid, the rest pinned)
   // still needs a span — returning here would blank the pinned lines too
@@ -105,7 +148,10 @@ function buildScene(
       labels.push({ venue, side, above: px > last.mid, bps: (px / last.mid - 1) * 1e4 });
     }
   }
-  return { key: `${pair}|${size}`, strokes, fills, limit, range: { mn: mn - pad, mx: mx + pad }, labels };
+  return {
+    key: `${pair}|${size}`, strokes, fills, limit, range: { mn: mn - pad, mx: mx + pad }, labels, mid, bestPts: best, midPts: midSrc ? midSrc.points : [],
+    best: { bid: bestRuns(best, 'bid', startTs), ask: bestRuns(best, 'ask', startTs) },
+  };
 }
 
 const agoLabel = (ago: number, win: number): string =>
@@ -119,14 +165,14 @@ interface Geo {
 const xOf = (g: Geo, ts: number) => g.padL + (ts - g.startTs) / g.win * g.plotW;
 const yOf = (g: Geo, p: number) => g.padT + (1 - clamp01((p - g.y.mn) / (g.y.mx - g.y.mn))) * (g.bot - g.padT);
 // an off-scale side is pinned to the edge on ITS side of ITS frame's mid, never projected (detection is per-frame bps, the domain window-wide price)
-function sideY(g: Geo, point: QuotePoint, side: 'bid' | 'ask'): number {
+function sideY(g: Geo, point: QuotePoint, side: 'bid' | 'ask' | 'mid'): number {
   const px = point[side]!;
   return g.limit !== null && (quoteDistanceBps(px, point.mid) ?? 0) > g.limit ? (px > point.mid! ? g.padT : g.bot) : yOf(g, px);
 }
 /** where the run's last level stops (`holdEnd` for a live run) */
 function runEnd(g: Geo, run: Run): number {
   const last = run.points[run.points.length - 1].ts;
-  return run.live ? holdEnd(last, g.endTs) : last;
+  return run.end ?? (run.live ? holdEnd(last, g.endTs) : last);
 }
 /** A dashed run: dashes sit on the absolute-time grid, so they stay on the same times as the chart scrolls, zooms or
  *  rescales (setLineDash restarts at the path's left end); a step inside a dash stays at its sample's x. */
@@ -147,13 +193,18 @@ function dashRun(ctx: CanvasRenderingContext2D, g: Geo, run: Run, end: number): 
   }
   ctx.stroke();
 }
-function strokeRun(ctx: CanvasRenderingContext2D, g: Geo, run: Run, side: 'bid' | 'ask'): void {
+/** a best-line piece's colour: its venue, or the theme ink when the venue is unknown */
+const inkOf = (id: string | null, venuesById: Record<string, VenueMeta>, theme: Theme, fg: string): string => {
+  const v = id ? venuesById[id] : undefined; return v ? venueColor(v, theme) : fg;
+};
+function strokeRun(ctx: CanvasRenderingContext2D, g: Geo, run: Run, side: 'bid' | 'ask' | 'mid'): void {
   const p = run.points, end = runEnd(g, run);
   if (side === 'bid' && (p.length > 1 || end > p[0].ts)) { dashRun(ctx, g, run, end); return; }
   ctx.beginPath();
   if (p.length > 1 || end > p[0].ts) {
+    const x0 = xOf(g, p[0].ts);
     let ly = sideY(g, p[0], side);
-    ctx.moveTo(xOf(g, p[0].ts), ly);
+    ctx.moveTo(x0, run.prev ? sideY(g, run.prev, side) : ly); ctx.lineTo(x0, ly);
     for (let i = 1; i < p.length; i++) {
       const y = sideY(g, p[i], side);
       if (y === ly) continue; // an unchanged level is already on the path
@@ -167,7 +218,27 @@ function strokeRun(ctx: CanvasRenderingContext2D, g: Geo, run: Run, side: 'bid' 
   }
   ctx.stroke();
 }
-function line(ctx: CanvasRenderingContext2D, g: Geo, runs: readonly Run[], side: 'bid' | 'ask', color: string, width: number): void {
+interface Tag { y: number; text: string; bg: string }
+const TAGS: Tag[] = []; // reused every paint: the axis chip list is at most three entries
+const TAG_MID: Tag = { y: 0, text: '', bg: '' }, TAG_BID: Tag = { y: 0, text: '', bg: '' }, TAG_ASK: Tag = { y: 0, text: '', bg: '' };
+/** Axis chips sit at their price, nudged down so close levels do not cover each other; with `from` (the hovered sample) a dashed line runs from it to the axis. */
+function drawTags(ctx: CanvasRenderingContext2D, g: Geo, tags: Tag[], ink: string, from: number | null): void {
+  tags.sort((a, b) => a.y - b.y);
+  const d = from === null ? DASHES : dashesOf(from, g.endTs, dashCell(g.plotW / g.win), DASHES); // one grid for every tag
+  for (let i = 0, floor = -Infinity; i < tags.length; i++) {
+    const t = tags[i], y = Math.min(Math.max(t.y, floor), g.bot - 14 * (tags.length - 1 - i));
+    floor = y + 14;
+    if (from !== null) {
+      ctx.strokeStyle = t.bg; ctx.beginPath();
+      for (let k = 0; k < d.length; k += 2) { ctx.moveTo(xOf(g, d[k]), t.y); ctx.lineTo(xOf(g, d[k + 1]), t.y); }
+      ctx.stroke();
+    }
+    ctx.fillStyle = t.bg; ctx.fillRect(g.w - g.padR + 1, y - 7, g.padR - 2, 14);
+    ctx.fillStyle = ink; ctx.textAlign = 'left'; ctx.fillText(t.text, g.w - g.padR + 4, y + 3);
+  }
+}
+const bpLabel = (px: number, mid: number): string => { const o = (px / mid - 1) * 1e4; return (o > 0 ? '+' : '') + o.toFixed(1) + 'bp'; };
+function line(ctx: CanvasRenderingContext2D, g: Geo, runs: readonly Run[], side: 'bid' | 'ask' | 'mid', color: string, width: number): void {
   ctx.strokeStyle = color; ctx.lineWidth = width;
   for (const run of runs) strokeRun(ctx, g, run, side);
 }
@@ -198,12 +269,14 @@ function line(ctx: CanvasRenderingContext2D, g: Geo, runs: readonly Run[], side:
  */
 export function QuoteCanvas() {
   const d = useDashboard();
+  const prefs = useChartPrefs();
   const ref = useRef<HTMLCanvasElement | null>(null);
   const paintRef = useRef<(fresh: boolean) => void>(() => {});
   const clock = useMemo(() => new QuoteClock(), []);
   const sceneRef = useRef<Scene | null>(null);
   const buildRef = useRef<() => void>(() => {});
   const spans = useMemo(() => new SpanTracker(), []);
+  const bestMemo = useRef<BestMemo>({ key: '', pts: [] });
   // `dirty`: a paint is owed for new data; `pending`: a rebuild is owed (view change); `owed`: a repaint is owed;
   // `plotW`: the last paint's plot width; `builtAt`: wall time of the last scene build; `raf`: the static-mode frame;
   // `last`: time of the last paint; `wake` / `active`: the reader interacted (lifts the cap to FRAME_MS for a second)
@@ -243,6 +316,7 @@ export function QuoteCanvas() {
     const padL = 10, padT = 30, padB = 22; // the top strip holds the controls
     const bot = h - padB; // bottom of the price plot
     const ch = CH[d.theme]; // theme-aware canvas chrome colors (can't use var())
+    const refV = d.referenceFor(d.pair), refColor = refV ? venueColor(refV, d.theme) : ch.label;
 
     // Keep the window attached to wall time (on the frame timeline, see QuoteClock).
     // If the stream stalls, the last observed quote visibly ages leftward instead
@@ -341,18 +415,42 @@ export function QuoteCanvas() {
       line(ctx, g, ask, 'ask', c, bench ? 1.9 : 1.5);
       line(ctx, g, bid, 'bid', c, bench ? 1.4 : 1.1);
     }
+    ctx.lineWidth = 2.2;
+    for (const side of BEST_SIDES) for (const run of scene.best[side]) { ctx.strokeStyle = inkOf(run.venueId, d.venuesById, d.theme, ch.fg); strokeRun(ctx, g, run, side); }
+    line(ctx, g, scene.mid, 'mid', refColor, 1.6);
     ctx.restore();
 
     const cr = cross.current, cx = cr ? xOf(g, cr.ts) : 0; // the line rides its sample as the chart scrolls
-    if (cr && cx >= padL && cx <= padL + plotW && cr.y >= padT && cr.y <= bot) {
+    const hov = cr && cx >= padL && cx <= padL + plotW && cr.y >= padT && cr.y <= bot ? cr : null;
+    if (hov) {
       ctx.strokeStyle = ch.label; ctx.lineWidth = 1; ctx.setLineDash(DASHED);
-      ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, bot); ctx.moveTo(padL, cr.y); ctx.lineTo(w - padR, cr.y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, bot); ctx.moveTo(padL, hov.y); ctx.lineTo(w - padR, hov.y); ctx.stroke();
       ctx.setLineDash(NO_DASH);
-      const label = agoLabel((liveEnd - cr.ts) / 1000, WIN), lw = ctx.measureText(label).width + 8;
+      const label = agoLabel((liveEnd - hov.ts) / 1000, WIN), lw = ctx.measureText(label).width + 8;
       const lx = Math.max(padL, Math.min(cx - lw / 2, w - padR - lw));
       ctx.fillStyle = ch.label; ctx.fillRect(lx, bot + 3, lw, 14);
       ctx.fillStyle = ch.panel; ctx.textAlign = 'center'; ctx.fillText(label, lx + lw / 2, bot + 13);
     } else if (cr) { cross.current = null; setHoverTs(null); } // its sample scrolled out: the legends go back to live
+    // axis tags: the reference mid price and the best bid/ask as bps off it, at the hovered sample (else the latest)
+    const hts = hov ? snapTs(hov.ts) : endTs;
+    const best = pointAt(scene.bestPts, hts);
+    const refMid = scene.midPts.length ? pointAt(scene.midPts, hts)?.mid : null;
+    const mid = refMid ?? (best?.bid != null && best.ask != null ? (best.bid + best.ask) / 2 : null);
+    TAGS.length = 0;
+    if (mid != null) {
+      // a fallback mid (no reference sample here) is the best-quote average, not the reference price: ink it as theme text
+      TAG_MID.y = Math.min(bot, Math.max(padT, yOf(g, mid))); TAG_MID.text = mid.toFixed(tickDp + 1); TAG_MID.bg = refMid != null ? refColor : ch.fg;
+      TAGS.push(TAG_MID);
+      if (best?.bid != null) {
+        TAG_BID.y = Math.min(bot, Math.max(padT, yOf(g, best.bid))); TAG_BID.text = bpLabel(best.bid, mid); TAG_BID.bg = inkOf(best.bidV, d.venuesById, d.theme, ch.fg);
+        TAGS.push(TAG_BID);
+      }
+      if (best?.ask != null) {
+        TAG_ASK.y = Math.min(bot, Math.max(padT, yOf(g, best.ask))); TAG_ASK.text = bpLabel(best.ask, mid); TAG_ASK.bg = inkOf(best.askV, d.venuesById, d.theme, ch.fg);
+        TAGS.push(TAG_ASK);
+      }
+    }
+    drawTags(ctx, g, TAGS, ch.panel, hov ? hov.ts : null);
 
     // OFF-SCALE labels — one per side whose CURRENT quote is off the plot, on
     // the edge it is pinned to, so the value is never silently clipped away.
@@ -398,7 +496,7 @@ export function QuoteCanvas() {
     for (const v of active) { const first = d.series[v.id]?.points[0]; if (first && first.ts < oldest) oldest = first.ts; }
     geo.current.oldest = oldest;
     const t = timeView(now);
-    sceneRef.current = buildScene(active, d.series, d.quotes?.rows ?? [], d.pair, d.size, t.end - t.win, held.current ? t.end : Infinity);
+    sceneRef.current = buildScene(active, d.series, d.quotes?.rows ?? [], d.pair, d.size, t.end - t.win, held.current ? t.end : Infinity, prefs.nbbo, bestMemo.current, !!d.referenceFor(d.pair));
     motion.current.builtAt = now;
   };
   paintRef.current = (fresh) => {
@@ -457,7 +555,7 @@ export function QuoteCanvas() {
     if (d.quotes) clock.observe(quoteFrameTime(d.quotes), Date.now());
     buildRef.current();
     repaint();
-  }, [d.frame, d.quotes, d.venueToggles, d.venues, d.pair, d.size, d.series]);
+  }, [d.frame, d.quotes, d.venueToggles, d.venues, d.pair, d.size, d.series, prefs]);
   useEffect(repaint, [d.theme]); // a new theme only repaints
 
   const bounds = () => ({ liveEnd: geo.current.liveEnd, maxWin: QUOTE_WINDOW_MS, oldest: geo.current.oldest });
@@ -565,6 +663,7 @@ export function QuoteCanvas() {
   const left: Btn[] = [
     isHeld ? ['Follow live', 'M5 3l8 5-8 5z', toggleFollow, undefined, 'var(--amber)'] : ['Pause', 'M8 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z', toggleFollow, undefined, 'var(--green)'],
     ['Zoom out', 'M3 8h10', () => zoomBy(1 / 1.5)], ['Zoom in', 'M3 8h10M8 3v10', () => zoomBy(1.5)],
+    ['Best bid and ask', 'M2 5h12M2 11h12', () => setChartPrefs({ nbbo: !prefs.nbbo }), prefs.nbbo],
   ];
   return (
     <div ref={wrap} style={{ position: 'relative', touchAction: 'pan-y', userSelect: 'none', cursor: 'grab' }}>

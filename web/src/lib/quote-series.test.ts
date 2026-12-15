@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuoteSnapshot } from '@shared';
 import { STALE_AFTER_MS } from './freshness';
-import { appendQuoteSnapshot, bpsAt, continuousQuoteRuns, holdEnd, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
+import { appendQuoteSnapshot, bestBidAsk, bpsAt, continuousQuoteRuns, holdEnd, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
 
 function snapshot(block: number, ts: number, venues: string[]): QuoteSnapshot {
   return {
@@ -165,5 +165,21 @@ describe('bpsAt', () => {
     const gap: QuotePoint[] = [pts[0], { ...pts[1], block: 5 }];
     expect(bpsAt(gap, 150)).toBeNull();
     expect(bpsAt(gap, 100)?.bid).toBeCloseTo(-100, 6);
+  });
+});
+
+describe('continuousQuoteRuns mid', () => {
+  it('draws the reference mid as its own line, broken where no row had one', () => {
+    const pt = (block: number, mid: number | null): QuotePoint => ({ block, ts: block * 1000, bid: null, ask: null, mid });
+    const runs = continuousQuoteRuns([pt(1, 100), pt(2, 101), pt(3, null), pt(4, 102)], 'mid', 0);
+    expect(runs.map((r) => r.map((p) => p.mid))).toEqual([[100, 101], [102]]);
+  });
+});
+
+describe('bestBidAsk', () => {
+  const pt = (block: number, bid: number | null, ask: number | null): QuotePoint => ({ block, ts: block * 100, bid, ask, mid: 1.5 });
+  it('takes the highest bid and lowest ask per block, skipping rejected sides', () => {
+    const out = bestBidAsk([{ id: 'a', points: [pt(1, 1.0, 2.0), pt(2, 1.1, 2.1)] }, { id: 'b', points: [pt(1, 1.2, 2.5), pt(2, null, 1.9)] }, { id: 'c', points: [pt(1, 9, 0.1)] }], (px) => px === 9 || px === 0.1);
+    expect(out.map((p) => [p.block, p.bid, p.ask, p.bidV, p.askV])).toEqual([[1, 1.2, 2.0, 'b', 'a'], [2, 1.1, 1.9, 'a', 'b']]);
   });
 });
