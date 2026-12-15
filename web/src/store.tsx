@@ -110,10 +110,13 @@ const mergeState = (prev: MarketState | null, next: StreamState): MarketState | 
   return venues ? { ...next, venues, quoteMarkets: next.quoteMarkets ?? prev?.quoteMarkets } : prev;
 };
 
-export function DashboardProvider({ children }: { children: ReactNode }) {
+/** `chartOnly`: the pop-out window. Runs the exec topics for that one pair without the 5-minute stats poll; `venues` is the
+ *  opener's enabled set (`null` = the registry defaults), so the popout opens on the same venues the chart had. */
+export function DashboardProvider({ children, chartOnly }: { children: ReactNode; chartOnly?: { pair: string; size: number; venues?: string[] | null } }) {
+  const chartVenues = chartOnly?.venues ?? null;
   const [ui, setUi] = useState<UiState>(() => ({
     // size: the opening notional for QUOTE + ROLLING_STATS ($1k, one of SIZES_USD).
-    tab: initialTab(), theme: initialTheme(), pair: 'MON/USDC', size: 1000,
+    tab: chartOnly ? 'exec' : initialTab(), theme: initialTheme(), pair: chartOnly?.pair ?? 'MON/USDC', size: chartOnly?.size ?? 1000,
     venueToggles: {},
     mkProto: 'ALL', mkSide: 'ALL', mkSize: 'ANY', mkPaused: false,
     volStart: null, volEnd: null, burnStart: null, burnEnd: null,
@@ -270,7 +273,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       for (const v of venues) {
         // baselines (standard-DEX comparison band) default OFF — an opt-in
         // overlay, per the product decision; everything else defaults on.
-        if (!(v.id in next)) { next[v.id] = v.role !== 'baseline'; changed = true; }
+        if (!(v.id in next)) { next[v.id] = chartVenues ? chartVenues.includes(v.id) : v.role !== 'baseline'; changed = true; }
       }
       return changed ? { ...s, venueToggles: next } : s;
     });
@@ -404,7 +407,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
   const quoteRevision = quotes?.revision ?? 0;
   useEffect(() => {
     setQuoteStats(null);
-    if (ui.tab !== 'exec') return;
+    if (ui.tab !== 'exec' || chartOnly) return;
     let active = true;
     let loading = false;
     const load = async () => {

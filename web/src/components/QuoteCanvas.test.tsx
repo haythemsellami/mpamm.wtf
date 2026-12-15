@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QuoteSnapshot, VenueMeta } from '@shared';
 import type { QuotePoint } from '../lib/quote-series';
+import { STALE_AFTER_MS } from '../lib/freshness';
 import { QuoteCanvas } from './QuoteCanvas';
 import { resetChartPrefs, setChartPrefs } from '../lib/chart-prefs';
 
@@ -501,5 +502,70 @@ describe('QuoteCanvas best quotes', () => {
     dataFrame();
     calls = []; frame();
     expect(bpTags()).toEqual(['+199.0bp', '-99.5bp']);
+  });
+});
+
+describe('QuoteCanvas pop-out', () => {
+  beforeEach(() => { Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true }); });
+  afterEach(() => { delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled; });
+  it('shows no pop-out button in the pop-out window (fill), where full screen is still offered', () => {
+    const labels = () => [...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
+    act(() => root.render(<QuoteCanvas fill />));
+    expect(labels()).toContain('Fullscreen'); expect(labels()).not.toContain('Pop out');
+    act(() => root.render(<QuoteCanvas />));
+    expect(labels()).toContain('Pop out');
+  });
+
+  it('overlays the pair title and the colour key only in the pop-out', () => {
+    act(() => root.render(<QuoteCanvas />));
+    expect(container.textContent).not.toContain('Venue A');
+    act(() => root.render(<QuoteCanvas fill />));
+    expect(container.textContent).toContain('MON/USDC');
+    expect(container.textContent).toContain('Venue A');
+  });
+
+  it('legend shows the latest bid/ask/spread when nothing is hovered, and a dash once stale', () => {
+    Object.assign(dashboard, { venueToggles: { a: true }, series: { a: { points } } });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+    act(() => root.render(<QuoteCanvas fill />));
+    expect(container.textContent).toContain('199.0');
+    now.mockReturnValue(200_000);
+    act(() => { vi.advanceTimersByTime(STALE_AFTER_MS + 100); }); // no further render or frame
+    vi.useRealTimers();
+    expect(container.textContent).not.toContain('199.0');
+    now.mockRestore();
+  });
+
+  it('legend maps wall time onto the frame timeline: a client clock 2 s ahead still shows the latest', () => {
+    Object.assign(dashboard, { venueToggles: { a: true }, series: { a: { points } } });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(102_000); // frame ts 99 800: 2.2 s behind wall time
+    act(() => root.render(<QuoteCanvas fill />));
+    Object.assign(dashboard, { frame: (dashboard.frame as number) + 1, quotes: { ...quotes } }); // the clock learns the offset from the frame
+    act(() => root.render(<QuoteCanvas fill />));
+    expect(container.textContent).toContain('199.0');
+    now.mockRestore();
+  });
+
+  it('lists the reference venue in the colour key when it is drawn', () => {
+    const cex = { ...venue, id: 'cex', name: 'Ref CEX' };
+    Object.assign(dashboard, { referenceFor: () => cex, venueToggles: { a: true, cex: true }, series: { a: { points }, cex: { points } } });
+    act(() => root.render(<QuoteCanvas fill />));
+    expect(container.textContent).toContain('Ref CEX');
+  });
+
+  it('opens the pop-out in a named window that later clicks can reuse (no noopener)', () => {
+    const open = vi.fn(); vi.stubGlobal('open', open);
+    act(() => root.render(<QuoteCanvas />));
+    act(() => { (container.querySelector('button[aria-label="Pop out"]') as HTMLButtonElement).click(); });
+    expect(open.mock.calls[0][1]).toBe('mpamm-chart-MON/USDC');
+    expect(open.mock.calls[0][2]).not.toContain('noopener');
+  });
+
+  it('keeps the pop-out controls apart: left group and right group share one row', () => {
+    act(() => root.render(<QuoteCanvas />));
+    const row = container.querySelector('button[aria-label="Pop out"]')!.parentElement!.parentElement as HTMLElement;
+    expect(row.style.justifyContent).toBe('space-between');
+    expect(row.contains(container.querySelector('button[aria-label="Pause"]'))).toBe(true);
   });
 });
