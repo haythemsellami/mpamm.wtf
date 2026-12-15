@@ -100,3 +100,8 @@ input[type="date"]::-webkit-calendar-picker-indicator { opacity: 0.55; cursor: p
   background: transparent; font-family: inherit;
 }
 .reset-pill:hover { color: var(--accent); border-color: var(--accent-border); }
+
+/* Venues multi-select: the native checkbox is a blue tick in a white box in
+   both themes; take the accent, and dark chrome on the dark theme. */
+.venue-menu input[type="checkbox"] { accent-color: var(--accent); }
+:root[data-theme="dark"] .venue-menu input[type="checkbox"] { color-scheme: dark; }

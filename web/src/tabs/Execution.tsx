@@ -4,10 +4,11 @@ import { useDashboard } from '../store';
 import { connectLiveDepth } from '../lib/api';
 import { useViewport } from '../lib/viewport';
 import { takerFeeLabel } from '../lib/format';
-import { C, hexA, pill, venueColor } from '../theme';
+import { C, pill, venueColor } from '../theme';
 import { Panel, PanelHead, Field } from '../components/ui';
 import { PairPicker, groupPairs } from '../components/PairPicker';
 import { QuoteCanvas } from '../components/QuoteCanvas';
+import { VenuePicker } from '../components/VenuePicker';
 import { SizeAvailabilityHint } from '../components/SizeAvailabilityHint';
 import { DepthCurveChart, type DepthVenue } from '../components/DepthCurve';
 import { sgn, sizeLabel } from '../lib/format';
@@ -242,24 +243,7 @@ export function ExecutionTab() {
         </Field>
         <div style={{ marginLeft: mobile ? 0 : 'auto' }}>
           <Field label="VENUES">
-            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-              {chips.map((v) => {
-                const on = d.venueToggles[v.id];
-                const color = venueColor(v, d.theme);
-                const label = displayName(v).toUpperCase();
-                return (
-                  <button key={v.id} type="button" aria-pressed={!!on} onClick={() => d.toggleVenue(v.id)} style={{
-                    display: 'flex', alignItems: 'center', gap: 6, padding: '4px 9px', borderRadius: 4, cursor: 'pointer',
-                    fontSize: 11, whiteSpace: 'nowrap',
-                    border: `1px solid ${on ? hexA(color, 0.5) : 'var(--pill-border)'}`,
-                    color: on ? C.text : C.faint2, background: on ? hexA(color, 0.12) : 'transparent',
-                  }}>
-                    <span style={{ width: 7, height: 7, borderRadius: '50%', background: on ? color : C.ghost }} />
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+            <VenuePicker venues={chips.map((v) => ({ id: v.id, name: displayName(v), color: venueColor(v, d.theme), on: !!d.venueToggles[v.id] }))} onToggle={d.toggleVenue} />
           </Field>
         </div>
       </div>
