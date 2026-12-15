@@ -1,8 +1,9 @@
-//! The depth curves against today's: `depth-golden.json` holds today's
-//! `depthSizes` at several sample counts and `buildDepthSnapshot` over a set
-//! of quote matrices (floors, caps, partial fills, one-sided books, holes,
-//! duplicate rows, other markets, venue order), written by
-//! `server/scripts/depth-golden.ts`. Every value must match exactly.
+//! The depth curves against pinned answers: `depth-golden.json` holds the
+//! TypeScript service's `depthSizes` at several sample counts and
+//! `buildDepthSnapshot` over a set of quote matrices (floors, caps, partial
+//! fills, one-sided books, holes, duplicate rows, other markets, venue
+//! order). Every value must match exactly. Frozen, with no generator: a
+//! change meant to move them edits the golden deliberately.
 
 use mpamm_quotes::depth::{build_snapshot, depth_sizes};
 use mpamm_types::{DepthSnapshot, QuoteRow};

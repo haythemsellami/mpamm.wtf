@@ -1,11 +1,11 @@
-//! `state.notes`: the service's own telemetry for maintainers (today's
-//! `notes.ts`), served on `GET /api/markets` and never on the stream. Every
-//! warning the service logs becomes a note: `code` is the subsystem that
-//! raised it (`feeds.warn`, `pipeline.warn`, …), and the message is scrubbed
-//! of URLs (an RPC URL embeds a key), collapsed and capped. The log keeps the
-//! full history; the buffer keeps a window, and a full window loses a note
-//! of its noisiest subsystem first (an info before a warning), so a burst of
-//! one kind can't evict the note that explains an incident.
+//! `state.notes`: the service's own telemetry for maintainers, served on
+//! `GET /api/markets` and never on the stream. Every warning the service logs
+//! becomes a note: `code` is the subsystem that raised it (`feeds.warn`,
+//! `pipeline.warn`, …), and the message is scrubbed of URLs (an RPC URL
+//! embeds a key), collapsed and capped. The log keeps the full history; the
+//! buffer keeps a window, and a full window loses a note of its noisiest
+//! subsystem first (an info before a warning), so a burst of one kind can't
+//! evict the note that explains an incident.
 
 use std::{fmt::Write, sync::Arc};
 

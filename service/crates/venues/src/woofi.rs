@@ -1,7 +1,7 @@
-//! WOOFi sPMM, ported from server/src/venues/woofi.ts: WOOFi's synthetic
-//! proactive market maker (WooPPV2) on Monad. One pool holds every listed
-//! token against USDC and prices each swap off the Wooracle, which WOOFi's
-//! keeper pushes with log-less `postStateList` calls.
+//! WOOFi sPMM: WOOFi's synthetic proactive market maker (WooPPV2) on Monad.
+//! One pool holds every listed token against USDC and prices each swap off
+//! the Wooracle, which WOOFi's keeper pushes with log-less `postStateList`
+//! calls.
 //!
 //!   pool.quoteToken() / wooracle()      → layout, re-read at every discovery
 //!   pool.tokenInfos(t) / decimalInfo(t) → listing, fee rate, caps, decimals
@@ -16,7 +16,7 @@
 //! with ONE WooSwap whose `swapVol` is the USDC leg: it maps to the
 //! registered crypto/crypto pair and its USD is that `swapVol`, exact.
 //!
-//! Two things today's adapter did with chain reads inside decode or with
+//! Two things the TS adapter did with chain reads inside decode or with
 //! durable state inside discovery are split here, since decode reads no chain
 //! and discovery has no state:
 //!  - A proxy upgrade to an unverified implementation holds its block until a

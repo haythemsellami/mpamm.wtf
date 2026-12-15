@@ -1,4 +1,4 @@
-//! Price series read from the archives, ported from server/src/history/cex.ts.
+//! Price series read from the archives.
 //!
 //! A markout series is a carry-forward step series with a staleness cap:
 //! `at(t)` is the last print at or before `t`, or `None` when there is none

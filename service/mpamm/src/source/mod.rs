@@ -407,10 +407,10 @@ impl ServiceSource {
     }
 }
 
-/// The top bar's chain-source chip (today's `rpc` failover status) in the
-/// rebuild's terms: the node beside the service is the primary, fallback
+/// The top bar's chain-source chip (the `rpc` failover status) in this
+/// service's terms: the node beside the service is the primary, fallback
 /// mode's hosted node the backup, and down is no new block from either for
-/// `SOURCE_DOWN_MS`. Labels only, as today: a URL embeds a key.
+/// `SOURCE_DOWN_MS`. Labels only: a URL embeds a key.
 fn rpc_status(fallback: Option<&crate::fallback::FallbackView>, block_age_ms: u64) -> RpcStatus {
     let on_hosted = fallback.is_some_and(|f| f.active);
     RpcStatus {

@@ -1,5 +1,4 @@
-//! The pair-terms reference (docs/legacy/architecture.md → The reference is in the
-//! pair's own terms), ported from server/src/venues/reference.ts.
+//! The pair-terms reference: the reference is in the pair's own terms.
 //!
 //! Crypto books are quoted in USDT, Kraken's xStock books in USD. A pair's
 //! reference mid = base book mid × base wrapper basis × share rate ÷ quote

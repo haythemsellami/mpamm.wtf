@@ -1,7 +1,6 @@
-//! The exchanges' historical archives (docs/history/rebuild-plan.md → M7), ported
-//! from server/src/history/cex.ts: what prices a trade the live history can't
-//! (its markouts when it was decoded after the fact, a closed day replayed by
-//! a history scan).
+//! The exchanges' historical archives: what prices a trade the live history
+//! can't (its markouts when it was decoded after the fact, a closed day
+//! replayed by a history scan).
 //!
 //! Both exchanges publish what the live reference reads, keylessly:
 //!  - Bybit: daily order-book archives replayed to a BBO-mid curve, the base

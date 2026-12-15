@@ -3,9 +3,9 @@
 //! on anything; the trade pipeline and the API run on the async runtime; one
 //! thread writes SQLite.
 //!
-//! Built so far: the reader, the commit pipeline and the store, with a local
-//! health endpoint. Venue modules, pricing, quotes and the stream join as
-//! their milestones land (docs/history/rebuild-plan.md).
+//! `run` wires the crates together; beside it live settings, fallback mode,
+//! history repairs, markouts after the fact, replication, health, notes and
+//! the source the API serves.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 mod fallback;

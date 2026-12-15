@@ -1,7 +1,5 @@
-//! Markouts after the fact (docs/history/rebuild-plan.md → M7): the marks the live
-//! history couldn't give, from the exchanges' archives once they publish
-//! them. The port of today's remark sweep (server/src/datasource/live.ts →
-//! `remarkVenue`, against `history/cex.ts`).
+//! Markouts after the fact: the marks the live history couldn't give, from
+//! the exchanges' archives once they publish them.
 //!
 //! Live aging marks a trade from the in-memory reference history as each
 //! horizon passes. Some trades never get that: those repaired over RPC after
@@ -15,7 +13,7 @@
 //! mark the archive has no price for either stays null), when no archive
 //! ever will (Kraken's xStock books), or when its Bybit day is still
 //! unpublished `PUBLISH_GRACE_MS` after it closed. Until then it is asked
-//! again. Curves are not drawn from the archives, as today.
+//! again. Curves are not drawn from the archives.
 
 use std::collections::BTreeMap;
 

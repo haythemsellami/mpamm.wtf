@@ -1,21 +1,21 @@
-//! Every venue's repair definitions read exactly as today's markers, so a
-//! database migrated from today's service adopts what it already applied
-//! instead of applying it again. `ts-specs.json` is what today's code writes
-//! (`revisionTargets` over `ADAPTERS`, with each `backfillFromUtc`); refresh
-//! it with `npm -w server run history:specs` whenever a revision is added on
-//! either side.
+//! `ts-specs.json` pins every venue's history-revision definitions (the text
+//! of its applied marker) and first day of history. A database migrated from
+//! the TypeScript service this one replaced carries those markers, and a
+//! revision is adopted only when its marker holds exactly the same text, so a
+//! Rust definition that reads differently would be applied again. Adding a
+//! revision or a venue means adding its line or entry by hand: no generator.
 
 use std::collections::BTreeMap;
 
 use mpamm_history::plan::revision_spec;
 use serde_json::Value;
 
-/// Today's revisions this build doesn't ship yet (spec key prefixes, such as
+/// Pinned revisions this build doesn't ship yet (spec key prefixes, such as
 /// `history_revision_btr_swap14-fills`), each with the change that will.
 /// None today.
 const UNPORTED: &[&str] = &[];
 
-/// Today's specs for a venue, less the unported ones.
+/// A venue's pinned specs, less the unported ones.
 fn todays(v: &Value) -> Vec<String> {
     v["specs"]
         .as_array()
@@ -42,7 +42,7 @@ fn every_revision_spec_and_first_day_matches_todays() {
             .collect();
         assert_eq!(got, todays(want), "{vid}: revisions");
     }
-    // Each unported entry is still one of today's: drop it once it ships.
+    // Each unported entry is still pinned: drop it once it ships.
     for u in UNPORTED {
         let known =
             ts.values().flat_map(|v| v["specs"].as_array().unwrap()).any(|s| s.as_str().unwrap().starts_with(u));
@@ -50,7 +50,7 @@ fn every_revision_spec_and_first_day_matches_todays() {
     }
 }
 
-/// A database migrated from today's service (every revision's marker and
+/// A database migrated from the TypeScript service (every revision's marker and
 /// every finished lifetime in `v1:`) runs nothing: all of it is adopted.
 #[test]
 fn a_migrated_database_adopts_every_repair_and_runs_none() {

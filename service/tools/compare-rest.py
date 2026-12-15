@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Diffs every REST route the dashboard reads, production against the
-service, for the same moment (M11: every endpoint returns the same data as
-today's).
+service, for the same moment: until the cutover, every endpoint must return
+the same data.
 
 Shape, on every route: each JSON path and its value types on both sides,
 objects keyed by ids, days or markets read as maps. A path on one side only
@@ -57,7 +57,7 @@ EXPECTED = {
     "$.state.notes[].venue": "production only: the service's notes are per subsystem",
     "$.quotes.frame.missingVenues": "production only: frame telemetry, never rendered",
     "$.frame.missingVenues": "production only: frame telemetry, never rendered",
-    # Data, not shape: today's Clober discovery waits on a subgraph (down
+    # Data, not shape: production's Clober discovery waits on a subgraph (down
     # since 2026-10); the service reads the vault's books from its adoption
     # table and quotes them.
     "$.state.quoteMarkets.clober-vault": "service only while Clober's subgraph is down",

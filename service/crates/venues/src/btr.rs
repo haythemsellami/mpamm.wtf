@@ -1,6 +1,6 @@
-//! BTR, ported from server/src/venues/btr.ts: an oracle-priced multi-asset
-//! pool (BTR's "AIMM"). Every listed asset sits in one book; any two of them
-//! swap in one call and emit one `Swapped`, a spoke-to-spoke swap included.
+//! BTR: an oracle-priced multi-asset pool (BTR's "AIMM"). Every listed
+//! asset sits in one book; any two of them swap in one call and emit one
+//! `Swapped`, a spoke-to-spoke swap included.
 //!
 //!   pool.getSwapQuote(in, out, amountIn) → the executable, fee-inclusive
 //!                                          exact-in quote (`amountOut` is what
@@ -19,7 +19,7 @@
 //! names its legs by id. The token behind an id is a word in the pool's own
 //! storage, read in `prepare` at the block's parent (its start state), never
 //! taken from a table kept here; a `LegsRetiered` earlier in the same block
-//! moves an id before a later swap reads it (server/src/venues/btr-legs.ts).
+//! moves an id before a later swap reads it.
 //!
 //! The decode table is static: a swap names both tokens, so it maps to the
 //! first registered pair of those two tokens (either way round) whatever the
@@ -102,9 +102,9 @@ pub const IMPLEMENTATIONS: [Address; 4] = [
 pub const PUSH_SELECTOR: [u8; 4] = [0x01, 0x3b, 0x64, 0x36];
 
 /// Pool v14's storage layout for leg tokens (dex-evm LayoutV14Lib: legBase,
-/// LO_TOK, S_POOL_HOT, PH_LAYOUT_TAG), as server/src/venues/btr-legs.ts and
-/// BTR's own indexer read it. A leg is read only while the pool's hot word
-/// carries layout tag 14, so a v13 word is never taken for a token.
+/// LO_TOK, S_POOL_HOT, PH_LAYOUT_TAG), as BTR's own indexer reads it. A leg
+/// is read only while the pool's hot word carries layout tag 14, so a v13
+/// word is never taken for a token.
 pub mod legs {
     use alloy_primitives::U256;
 
@@ -147,7 +147,7 @@ pub mod legs {
 }
 
 /// Whether a leg's risk-flag word lets it be swapped, in the layout of the
-/// pool's `storageVersion()` (server/src/venues/btr.ts `swapOpenLayout`):
+/// pool's `storageVersion()`:
 ///  - 5..=12: SWAP_ENABLED at bit 4 (value 16);
 ///  - 14: HALT at bit 0, SWAP_ENABLED at bit 1. A halted leg still answers
 ///    `getSwapQuote`, but its swap reverts, so it is not depth.

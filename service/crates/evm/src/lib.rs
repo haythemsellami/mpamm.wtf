@@ -1,5 +1,5 @@
 //! Quote reads in process (docs/architecture.md → State mirror and
-//! `monad-evm2`, M17): the state the venues' quoters read, followed from the
+//! `monad-evm2`): the state the venues' quoters read, followed from the
 //! execution-event ring (`StateMirror`), and their calls executed on
 //! Category Labs' `monad-evm2` against it (`EvmExecutor`). Every venue
 //! quotes here and none over RPC: a batch the mirror can't answer yet fails

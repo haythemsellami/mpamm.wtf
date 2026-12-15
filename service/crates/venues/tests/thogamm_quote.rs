@@ -1,10 +1,10 @@
-//! ThogAMM quote(), ported from server/src/venues/__tests__/thogamm.quote.test.ts
-//! through a loopback JSON-RPC node. The view REVERTS rather than answering
-//! zero when the maker is off ("maker: paused", recorded live at block
-//! 93,063,4xx) or holds none of the output token ("maker: balance"), so the
-//! venue's disappearance carries no signal by itself: these lock down that
-//! the error names the cause, that drained legs sit out and come back, the
-//! units of the gold and xStock markets, the hash pin and the explicit gas.
+//! ThogAMM quote() through a loopback JSON-RPC node. The view REVERTS rather
+//! than answering zero when the maker is off ("maker: paused", recorded live
+//! at block 93,063,4xx) or holds none of the output token ("maker:
+//! balance"), so the venue's disappearance carries no signal by itself:
+//! these lock down that the error names the cause, that drained legs sit out
+//! and come back, the units of the gold and xStock markets, the hash pin and
+//! the explicit gas.
 
 mod rpc_stub;
 
@@ -24,7 +24,7 @@ use mpamm_venues::thogamm::{
 use rpc_stub::{call_data, hex, pinned_to, reverted, Answer, Stub};
 use serde_json::{json, Value};
 
-const XSTOCK: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/thogamm-xstock-quote.json");
+const XSTOCK: &str = include_str!("fixtures/thogamm-xstock-quote.json");
 const BLOCK: u64 = 93_063_374;
 
 /// The token list ThogAMM held when the TypeScript test was written.

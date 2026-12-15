@@ -1,7 +1,7 @@
-//! The Rust reference answers as server/src/venues/reference.ts does for the
-//! same exchange mids and books: every registered pair's mid and every
-//! reference row (`reference-golden.json`, written by
-//! `server/scripts/reference-golden.ts`).
+//! The reference answers as `reference-golden.json` pins it (recorded from
+//! the TypeScript service this one replaced) for the same exchange mids and
+//! books: every registered pair's mid and every reference row. Frozen, with
+//! no generator: a change meant to move them edits the golden deliberately.
 
 use std::collections::HashMap;
 

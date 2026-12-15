@@ -12,12 +12,6 @@ How it works and why: [docs/architecture.md](docs/architecture.md). The host, th
 proxy, settings and deploys: [docs/deploy.md](docs/deploy.md). Operations:
 [docs/runbooks.md](docs/runbooks.md).
 
-`server/` is the TypeScript service this replaced. It serves `mpamm.wtf` from Railway until
-the switch-over, then stays the standby until it's retired; its docs are in
-[docs/legacy/](docs/legacy/) and its hosting in [docs/legacy/deploy.md](docs/legacy/deploy.md).
-Add no features there. While it still serves production, a venue or pricing change lands
-on both sides (see *Parity with production*).
-
 ## Commands
 
 ```bash
@@ -27,7 +21,7 @@ service/scripts/cargo-linux.sh clippy --workspace --all-targets -- -D warnings  
 cd service && cargo run -p mpamm-api --example fake      # synthetic live API on :8787, no chain …
 npm -w web run dev                                       # … for the dashboard on :5173
 npm run typecheck && npm run build                       # web and shared
-npm -w web run test:e2e:rust                             # the dashboard's browser suite against the Rust API
+npm -w web run test:e2e                                  # the dashboard's browser suite against the Rust API
 service/scripts/build-linux.sh                           # release binaries → service/dist/ (never build on the node host)
 service/scripts/deploy.sh <node-host>                    # binary, settings, dashboard and tools; --rollback
 ```
@@ -51,7 +45,7 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   replaces it (it re-runs every 10 minutes). Every quote read goes through `QuoteCx.exec`
   (`CallExecutor`, pinned to the block hash with explicit `CALL_GAS = 8_000_000`) — never
   make raw `cx.rpc.*` calls inside `quote()`. Live quoting runs in-process on `monad-evm2`
-  over `StateMirror` (M17) and never over RPC: a batch the mirror can't answer yet fails
+  over `StateMirror` and never over RPC: a batch the mirror can't answer yet fails
   `NotReady` and the venue misses that block, so return a batch error before it can cool a
   leg or trip an outage latch.
 - A protocol that **redeploys** keeps its venue id (renaming deletes its history): add a
@@ -99,7 +93,7 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   maintainer telemetry never ships, snapshots belong on REST (compressed by the service).
   `service/crates/api/tests/stream.rs` holds a recorded Execution tab to its byte budget.
 - **Three kinds of RPC, and the choice matters.** Live quotes run in-process via
-  `monad-evm2` over a ring-fed `StateMirror` (M17); the local node (the ring, and JSON-RPC
+  `monad-evm2` over a ring-fed `StateMirror`; the local node (the ring, and JSON-RPC
   at `127.0.0.1:8080`) handles discovery, hydrating the mirror (account and storage reads
   pinned to a block hash), gap repairs, and the optional shadow check (`evm_shadow_sample`,
   0 by default), keeping about 17 hours of blocks.
@@ -131,14 +125,6 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   [docs/deploy.md](docs/deploy.md). Everything operational (health, alerts, deploy and
   rollback, node upgrades, fallback mode, history repairs, replication, host loss) is in
   [docs/runbooks.md](docs/runbooks.md).
-
-## Parity with production
-
-While `server/` serves `mpamm.wtf`, `service/scripts/parity-loop.sh` diffs the service
-against production's public API on the host every 4 hours: trades id for id, every field,
-and volume per venue-day. USD on crypto-quoted markets can differ when the quote token
-moves fast (each side prices it at its own moment). Anything else (a trade on one side
-only, a stable-quoted USD, a swap count) means a change landed on one side only: port it.
 
 ## Verification bar
 

@@ -1,6 +1,6 @@
-//! LFJ POE, ported from server/src/venues/poe.ts: LFJ's Public Prop AMM.
-//! Each pool prices off a ClapOracle (concentrated-liquidity constant
-//! product); `getQuote` returns an executable, fee-inclusive amount.
+//! LFJ POE: LFJ's Public Prop AMM. Each pool prices off a ClapOracle
+//! (concentrated-liquidity constant product); `getQuote` returns an
+//! executable, fee-inclusive amount.
 //!
 //!   Factory.getPool(x, y) → the pool for a registered (base, stable)
 //!   Pool.getTokens()      → which side is the base

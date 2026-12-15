@@ -1,6 +1,5 @@
-//! Metric, ported from server/src/venues/metric.ts: an oracle-anchored bin
-//! AMM (propAMM), fully on-chain, every pool a tracked base asset against a
-//! USD stable.
+//! Metric: an oracle-anchored bin AMM (propAMM), fully on-chain, every pool
+//! a tracked base asset against a USD stable.
 //!
 //! Metric REDEPLOYED its whole protocol in September 2026 (new factory,
 //! router, quoter and Swap ABI), so the venue is two contract generations

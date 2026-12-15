@@ -1,8 +1,7 @@
-//! The Execution tab's two windows (today's `execution-history.ts`): the
-//! last minute of quote frames, replayed to a page that opens the tab, and
-//! five minutes of executable spreads, summarized per venue for the rolling
-//! statistics. Only numeric spreads live the five minutes; whole frames age
-//! out with the chart.
+//! The Execution tab's two windows: the last minute of quote frames,
+//! replayed to a page that opens the tab, and five minutes of executable
+//! spreads, summarized per venue for the rolling statistics. Only numeric
+//! spreads live the five minutes; whole frames age out with the chart.
 //!
 //! A frame at a height already recorded, or with a higher revision, replaces
 //! everything from its height on (a new proposal at that height, or a

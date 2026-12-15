@@ -1,29 +1,28 @@
-//! Depth curves, the Execution tab's BID_ASK_DEPTH (ported from
-//! server/src/depth.ts and server/src/depth/): each venue's executable spread
-//! against the pair's reference mid across trade size, $100 → $1M.
+//! Depth curves, the Execution tab's BID_ASK_DEPTH: each venue's executable
+//! spread against the pair's reference mid across trade size, $100 → $1M.
 //!
 //! A pass is an ordinary quote job over a 25-point notional grid instead of
 //! the four size pills: the venues' own `quote()`, every read pinned to one
 //! block hash, against a reference frozen at the pass's start. The grid lands
 //! on every pill, so at a pill the curve and the quote row are the same quote.
 //!
-//! As today:
+//! As the TypeScript service did:
 //! - Demand-driven. A market is computed only while someone watches it: the
 //!   first watcher starts it, the last one leaving stops it, and every viewer
 //!   shares the one computation (`watch` receivers are the demand).
 //! - Cadence. A pass follows each executed block; blocks arriving while one
 //!   runs coalesce into the newest, and every demanded market shares a pass.
-//!   An optional minimum interval between pass starts caps the rate (today's
-//!   `DEPTH_MIN_INTERVAL_MS`; production runs 1 s pending a capacity check).
-//! - The frame has a mid only for the markets the pass computes (today's
-//!   depth frame). A venue skips a market it has no mid for, so the 25-size
-//!   workload is built for those markets alone.
+//!   An optional minimum interval between pass starts caps the rate
+//!   (`depth_min_interval_ms`; production runs 1 s pending a capacity check).
+//! - The frame has a mid only for the markets the pass computes. A venue
+//!   skips a market it has no mid for, so the 25-size workload is built for
+//!   those markets alone.
 //! - A venue that misses the deadline or fails is missing from that pass's
 //!   curves and listed in `missingVenues`; the other venues are published.
 //! - A pass whose block was replaced while it ran publishes nothing.
 //! - Each snapshot is serialized once; every viewer gets the same string.
 //!
-//! Unlike today's isolated worker, the venues are the quote engine's own
+//! Unlike the TS service's isolated worker, the venues are the quote engine's own
 //! instances (one discovery, two independent callers of `quote()`); the only
 //! state a venue keeps across quotes is log latches (Metric's outage notes).
 

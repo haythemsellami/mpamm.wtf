@@ -1,5 +1,4 @@
-//! Bybit's daily order-book archives reduced to a BBO-mid curve, ported from
-//! server/src/history/cex.ts (`reduceBookMids`, `zipEntryReader`).
+//! Bybit's daily order-book archives reduced to a BBO-mid curve.
 //!
 //! Bybit's keyless data host publishes each spot symbol's `orderbook.200`
 //! stream (a snapshot, then absolute-size deltas, every ~10 ms) as one zip per

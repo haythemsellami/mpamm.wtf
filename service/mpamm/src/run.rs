@@ -93,7 +93,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
     let stop = Arc::new(AtomicBool::new(false));
     let ring_stats = Arc::new(FollowStats::default());
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
-    // In-process quoting (M17): the state every venue's quotes read, which
+    // In-process quoting: the state every venue's quotes read, which
     // the reader follows. Hydrating it reads the node, pinned to a block
     // hash, blocking an EVM thread on this runtime.
     let fetch = RpcFetch::new(Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(2)), runtime.handle().clone());

@@ -1,6 +1,6 @@
-//! Uniswap v4, ported from server/src/venues/uniswap.ts: the standard-DEX
-//! comparison band on the Execution page (role Baseline). Quote-only: no
-//! trades, no volume, no markouts, so it watches nothing and decodes nothing.
+//! Uniswap v4: the standard-DEX comparison band on the Execution page (role
+//! Baseline). Quote-only: no trades, no volume, no markouts, so it watches
+//! nothing and decodes nothing.
 //!
 //!   StateView.getSlot0 / getLiquidity(poolId) → discovery: the deepest
 //!                                               initialized hookless tier
@@ -11,13 +11,13 @@
 //! pools are native; the WMON ones are empty). Hooked pools are excluded: a
 //! hook can price anything, and the band must be vanilla AMM math.
 //!
-//! Gas (measured 2026-11-27): today's adapter sends the quoter legs as
+//! Gas (measured 2026-11-27): the TS adapter sent the quoter legs as
 //! Multicall3 aggregates of 12 (viem's 4,096-byte chunks), and an aggregate
 //! pays for all of its legs. A leg the pool can fill costs 40k–2.8M. A leg
 //! larger than the pool can fill walks the tick bitmap toward the price
 //! limit: 3.8–4.3M before reverting NotEnoughLiquidity on a drained 0.05%
 //! pool, and more than the node's 30M cap on a 1-tick-spacing pool, where
-//! each walker takes 63/64 of what the aggregate has left. Hence today's 22M
+//! each walker takes 63/64 of what the aggregate has left. Hence the TS 22M
 //! aggregates, and the 150M ones that fail outright under a lower cap with
 //! their healthy neighbours. Here every leg is its own `eth_call` at 8M gas,
 //! all of them in one JSON-RPC batch the node runs in parallel: filling legs
@@ -625,8 +625,7 @@ mod tests {
         }
     }
 
-    /// Port of uniswap.discovery.test.ts: a pass that cannot read any pool
-    /// keeps every admitted market.
+    /// A pass that cannot read any pool keeps every admitted market.
     #[tokio::test]
     async fn retains_admitted_markets_when_discovery_cannot_read_any_pool() {
         let reads = Stub::new(|_| Some((U256::from(1u8), 1)), |_| None);

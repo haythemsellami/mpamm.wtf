@@ -1,17 +1,16 @@
-//! One venue, several contract generations (server/src/venues/generations.ts
-//! → `composeGenerations`). A protocol that redeploys (new factory, new ABI)
-//! is still the same venue: its history is keyed by venue id, and a new id
-//! would be a different venue whose old rows a reconcile prunes. So the
-//! redeploy is a new `Generation` behind the SAME `VenueMeta`, and
-//! `Generations` is what the registry sees.
+//! One venue, several contract generations. A protocol that redeploys (new
+//! factory, new ABI) is still the same venue: its history is keyed by venue
+//! id, and a new id would be a different venue whose old rows a reconcile
+//! prunes. So the redeploy is a new `Generation` behind the SAME `VenueMeta`,
+//! and `Generations` is what the registry sees.
 //!
 //! Dispatch is by the contract that emitted a log, never by time: every
 //! generation is handed the whole final block and decodes only the logs of
 //! its own contracts (they never share an address). A retired generation
 //! stays decode-capable for lifetime replays: its addresses stay in the watch
 //! set (the ring has no block bounds, and a retired contract emits nothing),
-//! and its `span` keeps it from decoding outside the blocks today's sources
-//! promise (`LogSource.fromBlock/untilBlock`: logs outside them are never
+//! and its `span` keeps it from decoding outside the blocks the TS sources
+//! promised (`LogSource.fromBlock/untilBlock`: logs outside them were never
 //! fetched, so never counted).
 
 use std::sync::Arc;

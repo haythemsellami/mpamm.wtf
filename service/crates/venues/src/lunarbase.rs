@@ -1,6 +1,6 @@
-//! Lunarbase, ported from server/src/venues/lunarbase.ts: an oracle-anchored
-//! pool (one production pool, MON/USDC; cbBTC/USDC stays test-only). Paused
-//! since 2026-08 but still decoded, so a resumption is counted.
+//! Lunarbase: an oracle-anchored pool (one production pool, MON/USDC;
+//! cbBTC/USDC stays test-only). Paused since 2026-08 but still decoded, so a
+//! resumption is counted.
 //!
 //!   Pool.SwapExecuted      → the trade (dx/dy exact)
 //!   Pool state events      → a monotonic snapshot cache (quoting gates);
@@ -23,13 +23,13 @@
 //! carries the 8M gas limit; a leg measured 88–99k while the pool was live
 //! (2026-07) and 69k paused.
 //!
-//! A quote frame never writes the decode cache or the watch set. Today's
-//! quote() re-admits and quarantines pools from its reads; here quote jobs
+//! A quote frame never writes the decode cache or the watch set. The TS
+//! quote() re-admitted and quarantined pools from its reads; here quote jobs
 //! read proposed blocks (which can be abandoned) while final blocks decode
 //! in order, so letting them move what is watched would make which trades
 //! count depend on quote timing. Discovery (every 10 minutes) and decode
 //! keep that job; a frame whose reads say a pool is invalid hides its quote.
-//! Rows come only from the frame's own reads, so today's discard of a frame
+//! Rows come only from the frame's own reads, so the TS discard of a frame
 //! older than the cached snapshot has nothing left to guard.
 
 use std::collections::{HashMap, HashSet};

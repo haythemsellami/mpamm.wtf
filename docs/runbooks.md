@@ -1,9 +1,8 @@
 # Runbooks
 
 Operations for the service on its node host ([architecture.md](architecture.md); the host's
-setup, settings and deploys: [deploy.md](deploy.md)). Until `mpamm.wtf` moves to the host,
-the TypeScript service on Railway serves it ([legacy/deploy.md](legacy/deploy.md)); after,
-it stays the standby. Steps marked *(not yet run)* have not been exercised on the host.
+setup, settings and deploys: [deploy.md](deploy.md)). Steps marked *(not yet run)* have not
+been exercised on the host.
 
 ## Where things are
 
@@ -181,7 +180,7 @@ back to 0.
 
 A build that changes what a venue decodes ships a dated revision; a new venue brings its
 lifetime. On boot the service plans them (`history: b0 …; N repair(s) to run` in the
-log), adopts what today's service already applied, and runs the rest one at a time from
+log), adopts what a migrated database already applied, and runs the rest one at a time from
 the archive pool, a day per transaction. Progress is on `/api/health` → `history` (the
 job, its day and cursor, each archive node); notes `history.start`, `history.done`,
 `history.held` (a job waiting: an archive down, prices not published), `history.invalid`.
@@ -199,8 +198,8 @@ job, its day and cursor, each archive node); notes `history.start`, `history.don
 - **A held job** retries at its cursor with a growing pause (30 s to 10 min); nothing is
   written for the day it holds on. Fix the cause (usually the archive URL or an archive
   not yet published for a closed day); no restart is needed.
-- Today's blocks in a repair are priced with the service's prices at their time; a closed
-  day waits for the exchanges' archives (published the next day).
+- The current day's blocks in a repair are priced with the service's prices at their time;
+  a closed day waits for the exchanges' archives (published the next day).
 - **Gas revisions** (a venue's gas rules changed) run after the history repairs. They
   re-cost the venue's days, one whole UTC day per transaction, and the last day waits until
   the service has committed it through (`history.waiting`, info: not a fault).
@@ -257,16 +256,17 @@ L0's copy is pruned after 5 minutes.
 
 ## Host loss *(not yet run)*
 
-1. The standby (today's Railway service) keeps serving; move DNS to it (M15's rollback).
-2. A new host: DevOps provisions the node and the `mpamm` user; restore the database from
-   object storage (*Replication and restore*) and deploy. The service catches up from the
-   restored cursor over RPC/archive.
+1. A new host: DevOps provisions the node, the `mpamm` user and the TLS proxy
+   ([deploy.md](deploy.md) → *The public endpoint*); restore the database from object
+   storage (*Replication and restore*) and deploy. The service catches up from the restored
+   cursor over RPC/archive.
+2. Move the public names' DNS to the new host.
 
-## Parity while both run
+## Parity before the cutover
 
-While the service runs beside today's production (the beta, plan M15),
-`service/scripts/parity-loop.sh` diffs it against production every 4 hours over the last
-16: trades id for id and field by field, and per venue-day volume. The window rolls
+Until `mpamm.wtf` moves to the host, `service/scripts/parity-loop.sh` diffs the service
+against production's public API every 4 hours over the last 16: trades id for id and field
+by field, and per venue-day volume. The window rolls
 because production's `/api/fills` returns only its newest 50,000 fills (about 21 hours in
 December 2026); a run that hits that cap is marked CAPPED and starts after production's
 oldest block, which the cap may have cut. It runs by hand on the host, so a reboot stops
@@ -285,8 +285,8 @@ difference. Expected differences: USD on crypto-quoted markets when the quote to
 fast, since each side prices it at its own moment (the service at the block's proposal,
 production when it decodes, seconds later). 2026-12-02 06:52 UTC, MON up 8% within the
 minute on Bybit and Kraken: 8 MON-quoted trades 2–8% apart. Anything else (a trade on one
-side only, a stable-quoted USD, a swap count) is a real difference: usually a change
-merged to `main` and not yet ported to the service.
+side only, a stable-quoted USD, a swap count) is a real difference: a change one side has
+and the other doesn't.
 
 ## Checks
 

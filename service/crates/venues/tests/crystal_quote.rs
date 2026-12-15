@@ -1,10 +1,9 @@
-//! Crystal Vault quote() on RECORDED getQuote results, the TypeScript tests'
-//! own fixture (server/src/venues/__tests__/fixtures/crystal.json: one
-//! block's discovery reads and the eight getQuote legs at block 117,081,122).
-//! The stub node answers a leg only for exactly its recorded arguments
-//! (market, isBuy, isExactInput, isCompleteFill, size, worstPrice), so the
-//! sizing and the band are checked by the lookup itself. Expected prices come
-//! from the raw ints, not the venue.
+//! Crystal Vault quote() on RECORDED getQuote results (fixtures/crystal.json:
+//! one block's discovery reads and the eight getQuote legs at block
+//! 117,081,122). The stub node answers a leg only for exactly its recorded
+//! arguments (market, isBuy, isExactInput, isCompleteFill, size, worstPrice),
+//! so the sizing and the band are checked by the lookup itself. Expected
+//! prices come from the raw ints, not the venue.
 
 mod rpc_stub;
 
@@ -21,7 +20,7 @@ use mpamm_venues::crystal::{
 use rpc_stub::{call_data, hex, pinned_to, Answer, Stub};
 use serde_json::{json, Value};
 
-const FX: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/crystal.json");
+const FX: &str = include_str!("fixtures/crystal.json");
 const HASH: [u8; 32] = [0xc7; 32];
 const SIZES: [f64; 4] = [100.0, 1_000.0, 10_000.0, 100_000.0];
 

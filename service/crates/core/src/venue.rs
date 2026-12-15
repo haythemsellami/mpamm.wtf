@@ -1,7 +1,7 @@
 //! The venue trait (docs/architecture.md → The venue trait). Everything a
 //! protocol needs lives in its module: discovery, what to watch, decoding
-//! final blocks, gas destinations, entry points and dated history repairs.
-//! The core names no venue. Quoting joins with the quote engine (M9).
+//! final blocks, quoting, gas destinations, entry points and dated history
+//! repairs. The core names no venue.
 
 use std::collections::HashMap;
 

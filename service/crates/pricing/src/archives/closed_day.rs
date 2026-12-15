@@ -1,5 +1,4 @@
-//! USD prices for decoding a closed day, from the exchanges' archives,
-//! ported from server/src/closed-day-prices.ts.
+//! USD prices for decoding a closed day, from the exchanges' archives.
 //!
 //! A trade on a crypto-quoted pair (cbBTC/MON, MON/ETH …) has no stable leg,
 //! so its USD is the quote amount × that asset's USD price, which decode

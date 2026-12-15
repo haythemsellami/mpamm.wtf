@@ -1,9 +1,10 @@
-//! The Rust archives answer as server/src/history/cex.ts does for the same
-//! inputs (`archive-golden.json`, written by `server/scripts/archive-golden.ts`):
-//! every registered pair's mid from archives over two windows (one across
+//! The archives answer as `archive-golden.json` pins them (recorded from the
+//! TypeScript service this one replaced) for the same inputs: every
+//! registered pair's mid from archives over two windows (one across
 //! midnight) with outages and gaps past each staleness cap, a closed day's
 //! asset price for a Binance and a Bybit asset, and the BBO-mid curve of a
 //! recorded Bybit archive's head (`fixtures/bybit-MONUSDT-2026-11-26-head.zip`).
+//! Frozen, with no generator: a change meant to move them edits it deliberately.
 //!
 //! The golden's inputs are written into a cache directory, and the archives
 //! point at an address nothing listens on: anything not served from the cache

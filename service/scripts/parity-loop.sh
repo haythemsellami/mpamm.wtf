@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Parity while the service runs beside today's production (the beta,
-# docs/history/rebuild-plan.md → M15): every EVERY_SECS (default 4 h), `mpamm-tools
-# parity` diffs the service's trades of the last HOURS (default 16) against
+# Parity against production (mpamm.wtf) while the service runs beside it,
+# before the cutover: every EVERY_SECS (default 4 h), `mpamm-tools parity`
+# diffs the service's trades of the last HOURS (default 16) against
 # production's public /api/fills, and per venue-day volume against /api/volume.
 #
 # The window is rolling because production's /api/fills returns only its

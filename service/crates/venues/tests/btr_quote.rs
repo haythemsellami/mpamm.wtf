@@ -1,5 +1,4 @@
-//! BTR quote() on RECORDED getSwapQuote results, the TypeScript tests' own
-//! fixture (server/src/venues/__tests__/fixtures/btr-quotes.json: raw
+//! BTR quote() on RECORDED getSwapQuote results (fixtures/btr-quotes.json: raw
 //! eth_call return data from pool v2 at block 122,736,377, and the raw revert
 //! of a leg it refused). The stub node answers a leg only with what the pool
 //! answered for exactly that (tokenIn, tokenOut, amountIn); a leg sized any
@@ -32,7 +31,7 @@ use mpamm_venues::btr::{
 use rpc_stub::{call_data, hex, pinned_to, reverted, Answer, Stub};
 use serde_json::{json, Value};
 
-const FX: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/btr-quotes.json");
+const FX: &str = include_str!("fixtures/btr-quotes.json");
 const HASH: [u8; 32] = [0x5a; 32];
 
 fn fx() -> Value {
@@ -308,7 +307,7 @@ async fn an_unpriced_market_asks_nothing() {
     assert!(stub.seen().is_empty());
 }
 
-// ---- a stable cross (btr.stable-crosses.test.ts) ----
+// ---- a stable cross ----
 
 /// USDC/USDT0 against its USDT-terms reference (the USDCUSDT mid).
 struct StableCross;

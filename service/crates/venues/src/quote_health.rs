@@ -1,4 +1,4 @@
-//! Why a venue stopped quoting (server/src/venues/quote-health.ts).
+//! Why a venue stopped quoting.
 //!
 //! An empty quote carries no signal: a maker switching itself off and a
 //! module whose ABI drifted after a proxy upgrade look identical from the
@@ -7,8 +7,8 @@
 //! that block with that reason. One market going quiet is routine per-pair
 //! behaviour (a drained side, a cold reference): its legs are skipped.
 //!
-//! Today's notes are log lines here: an `OutageLatch` says an outage once
-//! per episode and announces the heal, as today's `outageLatch` does.
+//! Notes are log lines here: an `OutageLatch` says an outage once per
+//! episode and announces the heal.
 
 use mpamm_core::VenueError;
 

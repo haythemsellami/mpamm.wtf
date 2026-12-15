@@ -1,5 +1,4 @@
-//! Hanji quote() on RECORDED books, the TypeScript test's own fixture
-//! (server/src/venues/__tests__/fixtures/hanji-books.json: the helper's
+//! Hanji quote() on RECORDED books (fixtures/hanji-books.json: the helper's
 //! `assembleOrderbooksFromOrders(proxy, 60)` at the blocks the 7-day replay
 //! flagged, and a wMUx book read through its xStock helper). The stub node
 //! answers a book only at its block's hash, on its own helper, for its proxy
@@ -30,8 +29,8 @@ use mpamm_venues::hanji::{
 use rpc_stub::{call_data, hex, pinned_to, reverted, Stub};
 use serde_json::{json, Value};
 
-const CONFIG: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/hanji-config.json");
-const BOOKS: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/hanji-books.json");
+const CONFIG: &str = include_str!("fixtures/hanji-config.json");
+const BOOKS: &str = include_str!("fixtures/hanji-books.json");
 const FAST_QUOTER_HELPER: &str = "0x237dB58fea34A35A8543b44C217d221606cE7788";
 const SIZES: [f64; 4] = [100.0, 1_000.0, 10_000.0, 100_000.0];
 

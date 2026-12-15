@@ -1,33 +1,29 @@
 # Architecture
 
-How the mpamm.wtf service works and why. It began as the rebuild spec (2026-11-26) and is
-kept current as decisions change; each later decision carries its date. Below, "today",
-"today's system" and "production" mean the TypeScript service it replaces (`server/`, on
-Railway), which serves `mpamm.wtf` until the switch-over and stays the standby after it;
-its own docs are in [legacy/](legacy/). Hosting and deploys are in [deploy.md](deploy.md),
-operations in [runbooks.md](runbooks.md), venue modules in [venues.md](venues.md), and how
-it was built in [history/rebuild-plan.md](history/rebuild-plan.md). Drawings are in
-`docs/assets/rebuild-*.png`.
+How the mpamm.wtf service works and why. It is kept current as decisions change; each
+decision made after the first design (2026-11-26) carries its date. Hosting and deploys are
+in [deploy.md](deploy.md), operations in [runbooks.md](runbooks.md), and venue modules in
+[venues.md](venues.md).
 
-mpamm.wtf is rebuilt as one Rust service running beside its own Monad node. It reads Monad's Execution Events, shows each venue's quote within one block of the block being proposed, and counts each trade when its block is final. Today's code and design are inputs, not constraints: what carries over is the correctness of the numbers.
+mpamm.wtf is one Rust service running beside its own Monad node. It reads Monad's Execution Events, shows each venue's quote within one block of the block being proposed, and counts each trade when its block is final.
 
 ## Goals and non-goals
 
-The rebuild should show each venue's quote within one block of the block being proposed, and count each trade within about 0.7 s, with exact gas and no history lost. Today a quote takes about 530 ms and a trade about 2 s ([mpamm.wtf latency & v2](https://claude.ai/artifact/GaN6dyJDC3Lo5Szmzf9njk)). This is the real-time core of [mpamm.wtf 2.0 (#100)](https://github.com/haythemsellami/mpamm.wtf/issues/100).
+The service shows each venue's quote within one block of the block being proposed, and counts each trade within about 0.7 s, with exact gas and no history lost. It is the real-time core of [mpamm.wtf 2.0 (#100)](https://github.com/haythemsellami/mpamm.wtf/issues/100).
 
 ### Goals
 
-| Goal | Target | Today (measured 2026-11-24) |
-| --- | --- | --- |
-| Quote on screen after its block is proposed | p50 ≤ 200 ms, p90 ≤ 300 ms (one block), for viewers near the host | \~530 ms mean, from a laptop far from Virginia |
-| Trade on screen and counted | When its block is final: about 0.6 s after proposal, plus the pipeline | 1.8–2.1 s |
-| Gas burn | Exact per transaction, updated at each final block | A sampled estimate (≈), refreshed every 60 s |
-| One slow venue | Never delays or blanks the others | Delays the whole frame; can blank REST snapshots (503) |
-| Exactness | Every trade and its USD match the chain, as in the weekly audits | Exact (2026-11-22 recount: 44,950 fills) |
-| Provider outages | Live data keeps flowing with hosted RPCs down | The fills tail held for 4 days on 2026-11-12 |
-| History | Nothing lost in migration; every trade kept from cutover on | Individual trades are pruned after 31 days |
+| Goal | Target |
+| --- | --- |
+| Quote on screen after its block is proposed | p50 ≤ 200 ms, p90 ≤ 300 ms (one block), for viewers near the host |
+| Trade on screen and counted | When its block is final: about 0.6 s after proposal, plus the pipeline |
+| Gas burn | Exact per transaction, updated at each final block |
+| One slow venue | Never delays or blanks the others |
+| Exactness | Every trade and its USD match the chain, as in the weekly audits |
+| Provider outages | Live data keeps flowing with hosted RPCs down |
+| History | Nothing lost in migration, and every trade kept |
 
-These are design targets, checked by the rollout gates. Monad's docs don't say how long a proposal takes to reach a full node, so the first hop is unmeasured until phase 1.
+*Latency budget and observability* splits the first two into hops, each measured on its own.
 
 ### Non-goals
 
@@ -35,9 +31,7 @@ These are design targets, checked by the rollout gates. Monad's docs don't say h
 - Showing trades before their block is final. Trades appear and count at Finalized only. Monad has no global mempool anyway (`newPendingTransactions` is not supported).
 - Running a validator, or serving public RPC from our node.
 - Replaying quotes older than about 3 hours from our own node. A full node keeps only \~40,000 blocks of state, so that stays on archive providers.
-- A UI redesign. Today's UI moves to the rebuild's backend unchanged first, and a redesign follows as its own track. The backend is not shaped around today's UI.
-
-**Not constraints.** Today's language (TypeScript), adapter interface, SQLite schema, stream protocol, frontend data flow and Railway-only hosting are all open. Today's system stays the reference implementation: the rollout gates check the rebuild's numbers against it.
+- A UI redesign, which is its own track.
 
 ## Decisions
 
@@ -46,24 +40,24 @@ Thirteen choices are settled; the open ones are under Open questions. Each secti
 | Area | Decision | Why |
 | --- | --- | --- |
 | Backend language | Rust for the whole backend: event reader, state mirror, in-process EVM, venue modules, quotes, trades, gas, markouts, store, stream and REST. The frontend stays TypeScript. | One language, no garbage-collector pauses, direct access to the event ring, and an in-process EVM (`monad-evm2`). |
-| Trades | Shown and counted only when their block is final | No retractions and no speculative decoding, and still about 3.5× faster than today. |
+| Trades | Shown and counted only when their block is final | No retractions and no speculative decoding, about 0.6 s after proposal. |
 | Late quotes | A venue that misses a block stays on screen, greyed and labelled with its age, for up to 3 blocks (\~1 s). It is never used in comparisons. | One miss doesn't make a venue flicker, and no stale price lingers. |
-| Gas | Exact per transaction, from a marked cutover date | The event feed sees every transaction; this ends a ±5–10% estimate. |
+| Gas | Exact per transaction, from a marked cutover date; migrated days before it stay sampled estimates | The event feed sees every transaction, where a sampled estimate was ±5–10% off. |
 | Time | Trades and markouts use the block's proposal time (`proposal_epoch_nanos`), not the 1-second block timestamp | Markouts anchor on when the trade happened, not up to a second earlier. |
-| Quote computation | In-process `monad-evm2` (`alloy-rs/evm2`) over a ring-fed `StateMirror` behind a `CallExecutor` trait, for every venue and with no RPC quote fallback: the node is read only to hydrate the mirror, pinned to a block hash, and `RpcExecutor` stays behind the trait for the tools and an optional shadow check (decided 2026-12-14, the RPC fallback dropped 2026-12-15; originally `eth_call` to the local node first, `revm` optional). Never a native re-implementation of a venue's pricing. | The venue's deployed contract stays the source of truth while removing per-block `monad-rpc` load (450 ms/block across 4 cores in M10). |
-| Venue model | The same shape as today (discover, sources, decode, quote, gas), as a Rust trait | The venues differ too much for a declarative format. |
+| Quote computation | In-process `monad-evm2` (`alloy-rs/evm2`) over a ring-fed `StateMirror` behind a `CallExecutor` trait, for every venue and with no RPC quote fallback: the node is read only to hydrate the mirror, pinned to a block hash, and `RpcExecutor` stays behind the trait for the tools and an optional shadow check (decided 2026-12-14, the RPC fallback dropped 2026-12-15; originally `eth_call` to the local node first, `revm` optional). Never a native re-implementation of a venue's pricing. | The venue's deployed contract stays the source of truth while removing per-block `monad-rpc` load (450 ms a block across 4 cores when quotes ran there). |
+| Venue model | One Rust trait (discover, watch, decode, quote, gas sources), one module per venue | The venues differ too much for a declarative format. |
 | Store | SQLite, with its primary copy on the node host, a new schema, and every trade kept | One writer; about 14 MB of trades a day. |
-| History | Copy everything from today's database, verify it against the chain, archive the old file | Stored markouts cannot be recomputed. |
-| Stream encoding | Today's v2 protocol (JSON, gzip once per topic), one shared quote frame per block for all venues | The dashboard needs no new client, and one Execution tab costs 3.7 KB/s, at or under production's rate. A compact schema with a preset dictionary cut 64% on a benchmark session; it is kept as an option for after the switch-over (decided 2026-11-30). |
-| Hosting | A bare-metal host runs the node, the service and the database primary. Railway serves the frontend and keeps a database replica and a standby. | Monad needs bare metal, and SQLite lives beside its writer. The provider, region and budget are open. |
+| History | Migrated from the previous service's database and verified against the chain | Stored markouts cannot be recomputed. |
+| Stream encoding | The v2 protocol (JSON, gzip once per topic), one shared quote frame per block for all venues | The dashboard needs no new client, and one Execution tab costs 3.7 KB/s. A compact schema with a preset dictionary cut 64% on a benchmark session; it stays an option (decided 2026-11-30). |
+| Hosting | A bare-metal host runs the node, the service (which serves the dashboard too) and the database, behind a TLS proxy; Litestream copies the database to object storage | Monad needs bare metal, and SQLite lives beside its writer. |
 | Monitoring | Server-side metrics only; no real-user or synthetic probes for now | Enough for the rollout gates. |
-| Naming | No version names. This doc says "the rebuild"; the product is just mpamm.wtf. | — |
+| Naming | No version names: the product is just mpamm.wtf. | — |
 
 ## Monad facts the design relies on
 
 Monad publishes every block's data at the Proposed state, a few hundred ms before it is final. The fastest feed, Execution Events, can only be read on the node's own host. Timings below are our measurements; everything else comes from the docs listed under Sources.
 
-| Fact | Detail | What the rebuild does with it |
+| Fact | Detail | What the service does with it |
 | --- | --- | --- |
 | Block time | 300 ms since MIP-12 (mainnet v0.15.1, 2026-07-23). We measured a 305 ms average on 2026-11-22. | Everything is budgeted against one 300 ms block. |
 | Commit states | Proposed → Voted (QC) → Finalized → Verified. On the public RPC, Voted came 292 ms after Proposed, Finalized 543 ms and Verified 1,459 ms (medians over 20 s). A block can skip Voted. | Quotes at Proposed; trades, gas and storage at Finalized. Verified is not needed. |
@@ -79,16 +73,14 @@ Monad publishes every block's data at the Proposed state, a few hundred ms befor
 | Batch vs Multicall3 | A JSON-RPC batch runs its calls in parallel; Multicall3 runs them one after another. | Large multicalls are split into parallel batches. |
 | History on a full node | All historic blocks, receipts and logs (providers back older data with a separate archive), and as much state as the disk holds: "about 40,000 blocks" on a 2 TB disk, about 3.3 hours. Traces need `--trace_calls`. `rpc2.monad.xyz` and `rpc-mainnet.monadinfra.com` serve old state. | History and gap repair beyond the node keep the hosted archive pool. |
 | Hardware | Bare metal only ("Cloud-based environments are not officially supported"): 16 cores at 4.5 GHz+, 32 GB+ RAM, 2 TB NVMe for TrieDB plus 500 GB, PCIe Gen4x4, 100 Mbit/s. | The node host is a dedicated server. |
-| Block delivery | Full nodes receive proposals over secondary RaptorCast from validators, in groups of up to 150, and may join several groups. Propagation time is not documented. | Join three groups; measure the delay in phase 1. |
+| Block delivery | Full nodes receive proposals over secondary RaptorCast from validators, in groups of up to 150, and may join several groups. Propagation time is not documented. | Join three groups (`max_num_group = 3`). |
 | Node recovery | Soft and hard resets skip execution, leaving no local logs or receipts for skipped blocks. A full replay re-executes them: slower, but no gap. | After a reset, the service backfills the skipped range from hosted RPCs, using its cursor. |
 | WebSocket on our node | `--ws-enabled` requires the event ring; without it, RPC exits with an error. `monadNewHeads` / `monadLogs` read the same ring. | Local subscriptions fail together with the ring; the independent cross-check is the hosted pool's `monadNewHeads`. |
 | Timestamps | Block `TIMESTAMP` has 1-second granularity; about 3 blocks share each second. `BLOCK_START` carries `proposal_epoch_nanos`, and every event descriptor carries `record_epoch_nanos`. | Trades and markouts use the proposal time. |
 
 ## Architecture
 
-One Rust service on the node's host does everything time-critical: it reads the event ring, quotes every venue, counts trades, and serves the stream and REST. Railway keeps the page files, a copy of the database and today's system as a standby.
-
-![The rebuild's components: node host, side inputs, Railway and viewers](assets/rebuild-architecture.png)
+One Rust service on the node's host does everything time-critical: it reads the event ring, quotes every venue, counts trades, and serves the stream, REST and the dashboard. Litestream copies its database to object storage.
 
 | Part | Runs on | Owns |
 | --- | --- | --- |
@@ -98,28 +90,29 @@ One Rust service on the node's host does everything time-critical: it reads the 
 | Venue modules | The service | Each venue's discovery, sources, decoding, quoting and gas destinations |
 | Quote engine | The service | Per-block quote jobs and depth passes over `CallExecutor`, deadlines, late venues, shadow parity |
 | Trade pipeline | The service | Decoding at Finalized, pricing, attribution, exact gas, markouts |
-| Store | The service, with SQLite on the host | Trades, totals, cursors and revisions; a continuous copy to Railway |
-| Stream and REST | The service (`axum`) | Today's v2 stream and REST: subscriptions, snapshots, compression |
+| Store | The service, with SQLite on the host | Trades, totals, cursors and revisions; a continuous copy to object storage (Litestream) |
+| Stream and REST | The service (`axum`) | The v2 stream, REST and the dashboard's files: subscriptions, snapshots, compression |
 | Exchange feeds | The service | Kraken, Bybit and Binance references |
 | Hosted RPC pools | Providers | Fallback mode, history, gap repair beyond the node |
-| Railway | Railway | Page files, the database replica, the standby |
+| TLS proxy | nginx on the host | HTTPS for viewers, in front of the service's loopback port ([deploy.md](deploy.md)) |
 
 **One process, separated by threads.** The event reader owns a pinned core and never waits on anything. CPU-bound `monad-evm2` quote batches run on a dedicated `rayon` pool so EVM execution never starves the Tokio async runtime (HTTP/WS gateway, feeds, trade pipeline), and SQLite writes go through one writer thread. A crash restarts the whole service, which resumes from its cursor in seconds (see Failure modes).
 
+Building blocks: `tokio`, `axum`, `alloy` (ABI and RPC), `monad-evm2` (`alloy-rs/evm2`, in-process Monad EVM), `rayon` (dedicated quote execution pool), `rusqlite`, `monad-event-ring` / `monad-exec-events`, `tokio-tungstenite` (exchange feeds), `flate2` (gzip, once per topic), `serde`, and `tracing`.
+
 ## Hosting and the node host
 
-One bare-metal server runs the Monad node, the mpamm service and the database's primary copy. Railway keeps the frontend, a continuously updated database replica, and today's system as a standby. Viewers connect to the host directly for the stream.
+One bare-metal server runs the Monad node, the service and the database. The service serves the dashboard too, and viewers reach it through a TLS proxy on the host. Litestream copies the database off the host as it changes ([deploy.md](deploy.md)).
 
 ### Layout
 
 | Place | Runs | Why |
 | --- | --- | --- |
-| Bare-metal host | Monad full node, the mpamm service, SQLite primary | Execution Events are readable only on the node's host. SQLite lives beside its one writer, so no internet link sits inside the counting path. |
-| Railway | Frontend static files; a database replica fed continuously from the host; today's system as a standby origin | An off-host copy restorable in minutes, and a standby that already runs. |
-| Object storage | A continuous copy of the database's write-ahead log: Litestream, run by the service, to an S3-compatible bucket (such as a Railway bucket) | Point-in-time recovery if the host is lost. |
-| Viewers | Stream and REST from the host; static files from Railway or a CDN | Proxying the stream through Railway would add a hop to every message. |
+| Bare-metal host | Monad full node, the mpamm service (with the dashboard's files), SQLite, the TLS proxy | Execution Events are readable only on the node's host. SQLite lives beside its one writer, so no internet link sits inside the counting path. |
+| Object storage | A continuous copy of the database's write-ahead log: Litestream, run by the service, to an S3-compatible bucket | Point-in-time recovery if the host is lost, to any second of the last 7 days. |
+| Viewers | Stream, REST and the dashboard from the host, through its proxy | No relay adds a hop to every message. |
 
-**Why the primary database isn't on Railway:** SQLite is a file inside the process that writes it, and the service writes at every final block. A primary on Railway would mean Postgres over the internet. Every count of trades, volume and gas would then depend on the link between two providers. If that link dropped, counting would stop until it came back: correct, but stalled. The replica on Railway gives the off-host copy without that dependency, and it can serve history queries if we ever want them off the node host.
+**Why the database lives on the host:** SQLite is a file inside the process that writes it, and the service writes at every final block. A database elsewhere would mean Postgres over the internet, and every count of trades, volume and gas would depend on the link between two providers: if it dropped, counting would stop until it came back (correct, but stalled). Litestream gives an off-host copy without that dependency.
 
 ### Hardware
 
@@ -144,11 +137,11 @@ Monad's docs set the same hardware for full nodes as for validators, except band
 
 ### CPU layout
 
-The node needs its cores on time; the docs exclude VMs for exactly that reason. Node daemons and the service run in separate cgroups with separate core sets. The event reader gets a core of its own, because at 10k TPS it has "about 10 microseconds to process each event." Phase 1 measures how many cores the service needs under load.
+The node needs its cores on time; the docs exclude VMs for exactly that reason. Node daemons and the service run in separate cgroups with separate core sets. The event reader gets a core of its own, because at 10k TPS it has "about 10 microseconds to process each event." As shipped, the reader pins itself to core 0 (`reader_cpu`) and the in-process EVM runs a pool of 6 threads (`evm_threads`).
 
 ### Placement
 
-The host should sit where proposals reach it fastest, since viewers' distance is handled separately (edge relays are an open question). The docs give no propagation figures, so phase 1 measures how long `BLOCK_START` trails each block's `proposal_epoch_nanos` in two or three candidate regions. A validator can also list our node under `full_nodes_prioritized`, which needs an agreement with that validator's operator.
+The host should sit where proposals reach it fastest, since viewers' distance is handled separately (edge relays are an open question). The docs give no propagation figures; `mpamm-reader` measures how long `BLOCK_START` trails each block's `proposal_epoch_nanos`, per proposer. A validator can also list our node under `full_nodes_prioritized`, which needs an agreement with that validator's operator.
 
 ### Upgrades and recovery
 
@@ -158,7 +151,7 @@ The host should sit where proposals reach it fastest, since viewers' distance is
 
 ### Exposure
 
-The host exposes only the service's public port (stream and REST, over TLS) and the node's P2P ports. RPC, WebSocket and the ring stay local.
+The host exposes only the TLS proxy, the node's P2P ports and ssh. The service, RPC, WebSocket and the ring listen on loopback only.
 
 ## Event reader
 
@@ -202,7 +195,7 @@ A log's address and topics sit in its payload, so the reader reads the head of e
 | Gap | Sequence gap or expired payload | The sequence range lost and the block numbers it touched. |
 | Heartbeat | Every second | Writer and reader sequence numbers, so ring lag is visible. |
 
-A log's ring `index` counts within its transaction, while trade ids use the index within the block. The reader adds the `log_count` of every earlier transaction, using `BLOCK_START`'s transaction count to know when every receipt is in; a rejected transaction adds no logs. Trade ids therefore stay `venue-txHash-logIndex`, identical to today, so migrated history and new trades never collide or double up.
+A log's ring `index` counts within its transaction, while trade ids use the index within the block. The reader adds the `log_count` of every earlier transaction, using `BLOCK_START`'s transaction count to know when every receipt is in; a rejected transaction adds no logs. Trade ids therefore stay `venue-txHash-logIndex`, the ids the migrated history carries, so it and new trades never collide or double up.
 
 ### Restart and gaps
 
@@ -214,7 +207,7 @@ A log's ring `index` counts within its transaction, while trade ids use the inde
 
 The service acts twice per block: it quotes at Proposed, and it decodes and counts trades at Finalized. Voted and Verified change only a label.
 
-![Block commit states and what the service does at each](assets/rebuild-lifecycle.png)
+![Block commit states and what the service does at each](assets/block-lifecycle.png)
 
 - **Keys:** before Finalized, quotes are keyed by block id. After it, everything is keyed by block number.
 - **Skipping:** a block can go straight from Proposed to Finalized, so Voted is optional.
@@ -293,87 +286,59 @@ pub trait CallExecutor: Send + Sync {
 
 ### Publishing
 
-- One shared frame per block for all venues, as today (decided 2026-11-29): it goes out when every venue has answered, or at the deadline with the silent ones marked late. It carries the block number and block id, and the CEX comparison columns computed for each venue against the job's reference.
-- Why one frame and not a message per venue: a frame shows every venue at the same block, so the best price, the spread chart, the rankings and the CEX columns are settled once, and the page redraws once per block. The cost is that a frame waits for its slowest venue, which is why hot quoting moved off `monad-rpc`'s 4 cores into `monad-evm2` (M17).
+- One shared frame per block for all venues (decided 2026-11-29): it goes out when every venue has answered, or at the deadline with the silent ones marked late. It carries the block number and block id, and the CEX comparison columns computed for each venue against the job's reference.
+- Why one frame and not a message per venue: a frame shows every venue at the same block, so the best price, the spread chart, the rankings and the CEX columns are settled once, and the page redraws once per block. The cost is that a frame waits for its slowest venue, which is why quotes run in process on `monad-evm2` rather than on `monad-rpc`'s 4 cores.
 - If the proposal is abandoned, the next block's rows replace its rows.
 - REST returns each venue's latest rows with their block and age. One missing venue never blanks a snapshot.
 
 ### Depth curves
 
-Depth curves keep today's cadence: they follow each head and coalesce while a pass runs, executing through the same `CallExecutor` as quotes (`monad-evm2` on `StateMirror`). In fallback mode no head arrives, so curves keep their last pass until the ring returns.
+Depth curves follow each head, at most one pass per `depth_min_interval_ms` (a second as shipped), and coalesce while a pass runs, executing through the same `CallExecutor` as quotes (`monad-evm2` on `StateMirror`). In fallback mode no head arrives, so curves keep their last pass until the ring returns.
 
-## Venue modules in Rust and the port
+## Venue modules
 
-Every venue adapter becomes a Rust module implementing one trait. The registry becomes data that the service and the frontend both read. Each venue joins the rebuild only after it matches today's adapter exactly, so the port is proven one venue at a time while today's system keeps serving.
+Every venue is a Rust module implementing one trait, under `service/crates/venues/src/`; the reader and the core never name a venue. The registry is data that the service and the dashboard both read. How to write and verify a module: [venues.md](venues.md).
 
 ### The venue trait
 
 ```rust
 #[async_trait]
 pub trait Venue: Send + Sync {
-    /// Static metadata: id, name, colours per theme, role, first day.
-    fn meta(&self) -> &[VenueMeta];
+    /// The venue id its trades carry, and static metadata for the web app.
+    fn id(&self) -> &str;
+    fn meta(&self) -> Vec<VenueMeta>;
 
-    /// Re-runs every 10 minutes. Must merge into existing state, never replace it.
-    async fn discover(&self, cx: &Ctx) -> Result<()>;
+    /// Finds the venue's markets on chain. Re-runs every 10 minutes and must
+    /// merge into what it holds, never replace it.
+    async fn discover(&self, cx: &ChainCx<'_>) -> Result<(), VenueError>;
 
-    /// What the event reader watches: trade, state and attribution logs,
-    /// gas destinations and relay rules, and contracts whose changes reorder quoting.
-    /// An Err holds the cursor (fail-closed).
-    fn sources(&self) -> Result<Sources>;
+    /// What the reader must copy out of the ring: trade, state and attribution
+    /// logs, gas transactions and mirrored contracts. `NotReady` holds the cursor.
+    fn watch(&self) -> Result<WatchSet, VenueError>;
 
-    /// Turn one final block's watched logs into trades. Runs once per block, in block order.
-    /// An Err holds the cursor; a single malformed log is skipped and noted instead.
-    fn decode(&self, cx: &DecodeCx, block: &FinalBlock) -> Result<Vec<Fill>>;
+    /// The trades in one final block. Called once per block, strictly in block
+    /// order; an error holds the block, a single malformed log is skipped.
+    fn decode(&self, cx: &DecodeCx<'_>, block: &FinalBlock) -> Result<Vec<Fill>, VenueError>;
 
-    /// Quote every market and size at one block, through `cx.exec` (`CallExecutor`:
-    /// in-process `monad-evm2` over `StateMirror` live, `RpcExecutor` in the tools).
-    async fn quote(&self, cx: &QuoteCx, block: &BlockRef, sizes: &[f64]) -> Result<Vec<QuoteRow>>;
+    /// Bid and ask for every market and size, every read through `cx.exec`
+    /// (`CallExecutor`: in-process `monad-evm2` over `StateMirror` live,
+    /// `RpcExecutor` in the tools) pinned to `cx.block`.
+    async fn quote(&self, cx: &QuoteCx<'_>, sizes_usd: &[f64]) -> Result<Vec<QuoteRow>, VenueError>;
 
-    /// One-shot, dated history repairs shipped with a decode or gas change.
-    fn history_revisions(&self) -> &[HistoryRevision] { &[] }
-    fn gas_revisions(&self) -> &[GasRevision] { &[] }
+    /// The transactions that are its own quote updates, for exact gas.
+    fn gas_sources(&self) -> Result<Option<GasSources>, VenueError>;
+
+    /// One-shot, dated history and gas repairs shipped with a decode or gas change.
+    fn history_revisions(&self) -> Vec<HistoryRevision>;
+    fn gas_revisions(&self) -> Vec<GasRevision>;
 }
 ```
 
-A protocol that redeploys keeps one venue id, with one module per contract generation behind a wrapper, as today's `composeGenerations` does. Because `decode` only ever runs on final blocks, in order, it may keep state between blocks (Clober's `Open`, ThogAMM's upgrade events, Capricorn's and Metric's `PoolCreated`) without any speculative copy.
+Abridged from `service/crates/core/src/venue.rs`, which also has `prepare` (chain state a block's decode needs that the block doesn't carry), `markets`, `entry_points` (attribution) and `history_from_utc`. A protocol that redeploys keeps one venue id, with one module per contract generation behind a wrapper (`generations.rs`). Because `decode` only ever runs on final blocks, in order, it may keep state between blocks (Clober's `Open`, ThogAMM's upgrade events, Capricorn's and Metric's `PoolCreated`) without any speculative copy.
 
 ### The registry
 
-Tokens, assets, pairs, markets, sizes and references live today in `shared/src` (1,058 lines of TypeScript), imported by both server and web. In the rebuild they become one data file read by the service, and bundled into the frontend. The stream and REST types stay today's TypeScript (`shared/src/index.ts`), mirrored by the service's Rust types; today's browser suite against the service and the route-by-route REST comparison keep the two from drifting.
-
-### What gets ported
-
-Today's backend is about 19,600 lines of TypeScript plus 18,300 lines of tests. Some areas are ported, others are replaced by the new design.
-
-| Area | Today (TS lines) | In the rebuild |
-| --- | --- | --- |
-| Venue adapters (11 venues, reference venues, generations, quote health) | 6,395 | Ported, venue by venue, with parity gates |
-| Live pipeline (quote loop, fills tail, backfill, revisions, notes) | 5,848 | Redesigned around the event reader, not ported line by line |
-| Chain and RPC (pools, failover, head watcher) | 1,173 | Pools and the availability gate ported; the head watcher is replaced by the reader |
-| Exchange feeds (Kraken WS v2 with checksums and per-book repair, Bybit, Binance) | 806 | Ported |
-| Gas tracker | 732 | Replaced by exact gas from events; an RPC path stays for gaps |
-| Store and persistence | 1,140 | New schema, `rusqlite` |
-| Analytics and markouts (leaderboards, percentiles, markout aging and curves) | 716 | Ported |
-| Depth curves | 536 | Ported |
-| Pricing (pricer, fill-time prices, closed-day exchange archives, ERC-4626 wrapper rates) | 365 | Ported |
-| History planning | 521 | Ported |
-| HTTP, stream, notes, attribution, config | 1,581 | Rewritten on `axum`, serving today's stream protocol |
-| Shared registry | 1,058 | Becomes data plus generated types |
-| Tests (90 files) and recorded fixtures (13) | 18,278 | Fixtures reused as they are (they are chain data); expectations re-derived and checked |
-
-Building blocks: `tokio`, `axum`, `alloy` (ABI and RPC), `monad-evm2` (`alloy-rs/evm2`, in-process Monad EVM), `rayon` (dedicated quote execution pool), `rusqlite`, `monad-event-ring` / `monad-exec-events`, `tokio-tungstenite` (exchange feeds), `flate2` (gzip, once per topic), `serde`, and `tracing`.
-
-### How the port is proven
-
-1. **Fixtures:** every recorded log fixture decodes to the same trades in both implementations.
-2. **Shadow trades:** the service runs on the host and writes its own database while today's system serves. Every day, trade ids, USD values and per-venue volume must match exactly.
-3. **Quote parity:** for each venue, both implementations quote the same pinned block. Rows must match within the stream's display precision (0.01 bp, 7 significant digits).
-4. **Gas:** exact gas is checked against a chain recount for sampled days, and against today's estimate within its known error.
-
-### Venue authors
-
-`docs/legacy/adapters.md` is rewritten for Rust, with a template module and a ported `verify-venue` command that checks discovery, decoding and quoting against the live chain. Outside contributors, such as the Hanji engineer behind recent PRs, write Rust from then on.
+Tokens, assets, pairs, markets, sizes and references are one data file, `shared/registry.json`, compiled into the service and bundled into the dashboard. The stream and REST types are TypeScript (`shared/src/index.ts`), mirrored by the service's Rust types (`mpamm-types`); the API's REST tests and the dashboard's browser suite keep the two from drifting.
 
 ## Trades, volume, gas and markouts
 
@@ -392,7 +357,7 @@ Trade ids stay `venue-txHash-logIndex`, with the block-level log index. The fail
 ### Prices
 
 - USD for a crypto-quoted leg comes only from the pricer, never from a raw reference.
-- At the tip, the pricer is live. A block decoded late (after a gap, a restart or a node reset) is priced as of its own block, using the chain's last stable-quoted prints (today's `fill-time-prices.ts`). Closed days replayed by history scans use the exchanges' archived prices (today's `closed-day-prices.ts`).
+- At the tip, the pricer is live. A block decoded late (after a gap, a restart or a node reset) is priced as of its own block, using the chain's last stable-quoted prints (`crates/pricing/src/prints.rs`). Closed days replayed by history repairs use the exchanges' archived prices (`crates/pricing/src/archives/closed_day.rs`).
 
 ### Time
 
@@ -403,17 +368,17 @@ Trade ids stay `venue-txHash-logIndex`, with the block-level log index. The fail
 
 ### Markouts
 
-- Markouts anchor on the trade's proposal time, at today's horizons (0, 5, 10, 30 and 60 s), against the pair-terms reference.
-- The reference history keeps every exchange update, not today's 100 ms sample, so the precise anchor actually buys precision.
+- Markouts anchor on the trade's proposal time, at 0, 5, 10, 30 and 60 s, against the pair-terms reference.
+- The reference history keeps every exchange update rather than a sample, so the precise anchor buys real precision.
 - Marks the history couldn't give come from the exchanges' keyless archives, which only Bybit and Binance have. Kraken-priced markets (xStocks, and the stable crosses with an AUSD leg) are marked live only.
-- Later horizons age in memory and are written as they complete, as today.
+- Later horizons age in memory and are written as they complete.
 
 ### Exact gas
 
 - Every transaction to a venue's gas destination, directly or through a declared relay, is costed when its block is final: cost = gas limit × price paid. Monad charges the gas limit, not the gas used.
 - Price paid depends on the transaction type: `gasPrice` for legacy and access-list transactions, and min(max fee, base fee + priority fee) for EIP-1559 and later types, with the base fee from `BLOCK_START`.
 - Gas is written with the block's trades and cursor, in the same transaction. Per-venue gas cursors remain only for lifetime backfill jobs.
-- The cutover date is stored with the data and marked on the gas charts. Days before it keep today's estimates, unless the optional exact recount is approved (see Open questions).
+- Days migrated from the previous service keep its sampled estimates (`estimate`; the migration's own day `mixed`). `/api/gas` names each day's estimated venues and the first day of exact gas (`exactFromUtc`), and the burn chart marks that cutover and prefixes estimated figures with ≈. Recounting a window exactly is an open question.
 - When the node is down, fallback mode reads full blocks over RPC so gas stays exact.
 
 ### Attribution
@@ -422,55 +387,40 @@ Router and MEV labels (the router, and FastLane's category) come from the transa
 
 ### History repairs
 
-Dated, one-shot repairs (today's `historyRevisions` and `gasRevisions`, plus the `markets` form for a newly listed market) keep their meaning. They run on the archive pool behind the availability gate.
+Dated, one-shot repairs ship with the venue change they describe: a `HistoryRevision` (re-decode from a day, re-sum stored trades over a window, or a newly listed market's history) or a `GasRevision` (re-cost stored gas with new rules). Each runs once per database, on the archive pool behind the availability gate, and a database migrated from the previous service adopts the repairs it already applied ([venues.md](venues.md) → *Redeploys and history*, [runbooks.md](runbooks.md) → *History repairs*).
 
 ## Data migration and history
 
-The rebuild starts from a copy of everything today's database holds, verified against the chain, and the old file is archived read-only. From cutover on, every trade is kept, so nothing is ever pruned again.
+The database began as a copy of the previous service's, migrated from its 2026-11-27 16:09 UTC snapshot by `mpamm-tools migrate` and verified against it, and the service has costed every block since. From then on every trade is kept, so nothing is ever pruned again.
 
-### What today's database holds
+### What the migration kept
 
-| Table | Contents | Span |
-| --- | --- | --- |
-| `fills` | Individual trades with markouts, markout curves, router and approximation flags | The last 31 days only: older trades are pruned (`FILLS_RETENTION_DAYS` = 31) |
-| `daily_volume` | USD and trade count per day and venue | Each venue's lifetime |
-| `daily_gas` | MON and transaction count per day and venue (sampled estimates) | Each venue's lifetime |
-| `day_meta` | Partial-day flags | Lifetime |
-| `meta` | Schema and model versions, cursors, applied history-repair markers, adapter state | Current |
+- Trades keep their ids, markouts and curves, flagged as second-resolution. That service pruned trades after 31 days, so older days hold daily totals only.
+- Daily volume and gas are copied as they were. Gas days are marked `estimate`, and the snapshot's own day `mixed`.
+- Applied repair markers are kept under `v1:`, so no repair runs twice. Venue state is not copied: the modules re-discover it.
+- Every trade's id, USD, amounts and markouts, and the daily tables, are checked row for row, and the service resumed at the block after the snapshot's cursor.
 
-Quote history isn't stored today: the last 60 s of frames and 6 minutes of spreads live in memory. There is nothing to migrate there.
+Seeding, replacing and restoring a database on the host: [deploy.md](deploy.md) → *The database*.
 
-### Steps
-
-1. **Snapshot:** take a consistent copy of today's database at a known cursor (SQLite's online backup), from the Railway volume.
-2. **Transform** into the new schema:
-   - Trades keep their ids, markouts and curves, flagged as second-resolution.
-   - Daily tables are copied as they are; gas days are marked as estimates.
-   - Applied repair markers are mapped, so no repair runs twice.
-   - Adapter state is not copied: the venue modules re-discover it.
-3. **Verify** with the weekly-audit recount: every trade id and USD value in the 31-day window, and the daily totals for a sample of older days.
-4. **Catch up:** the service indexes from the snapshot's cursor to the present, so old and new data meet with no gap and no overlap. Trade ids are identical, so any overlap would deduplicate anyway.
-5. **Archive** the old database file, read-only, in object storage.
-
-### Retention from cutover
+### Retention
 
 Every trade is kept. At about 45,000 trades a day, that is roughly 14 MB a day, or 5 GB a year, small next to the node's disks.
 
 ### Optional: re-index older trades
 
-Trades older than 31 days exist only as daily totals today. Their logs are still on chain, so they can be re-indexed, with USD from archived exchange prices. Their markouts, though, could only be approximated from 1-second exchange archives, so they would be flagged. Whether to do this is an open question.
+Trades from before the migrated 31-day window exist only as daily totals. Their logs are still on chain, so they can be re-indexed, with USD from archived exchange prices. Their markouts, though, could only be approximated from 1-second exchange archives, so they would be flagged. Whether to do this is an open question.
 
 ## Stream and REST
 
-The service speaks today's v2 stream protocol (`mpamm.v2.gzip` / `mpamm.v2.json`), so the dashboard connects to it unchanged. Each topic's message is encoded and gzipped once and the same bytes go to every viewer. One Execution tab (state plus one quotes topic) costs 3.7 KB/s, recorded from the shadow run on 2026-11-29, against production's 3.9 KB/s over the same minute.
+The service speaks the v2 stream protocol (`mpamm.v2.gzip` / `mpamm.v2.json`). Each topic's message is encoded and gzipped once and the same bytes go to every viewer. One Execution tab (state plus one quotes topic) costs 3.7 KB/s, recorded on 2026-11-29; `crates/api/tests/stream.rs` holds that recording to its byte budget.
 
 ### Considered, not adopted: a compact protocol
 
-Decided 2026-11-30: keep today's protocol. The service already streams at or under production's rate, and a compact protocol would need a new stream client and an adapter in the web app. It stays an option for after the switch-over, if egress from the host calls for it. The benchmark behind it, recorded 2026-11-26: 180 s of a heavier session (two quote markets at $1,000, MON/USDC depth, trades, volume and state; 12 messages a second), re-encoded each way. The figures include about 28 bytes per message of WebSocket and TLS framing.
+Decided 2026-11-30: keep the v2 protocol. At 3.7 KB/s per Execution tab nothing smaller is needed yet, and a compact protocol would need a new stream client and an adapter in the web app. It stays an option if egress from the host calls for it. The benchmark behind it, recorded 2026-11-26: 180 s of a heavier session (two quote markets at $1,000, MON/USDC depth, trades, volume and state; 12 messages a second), re-encoded each way. The figures include about 28 bytes per message of WebSocket and TLS framing.
 
-| Encoding | KB/s per viewer | vs today |
+| Encoding | KB/s per viewer | vs v2 |
 | --- | --- | --- |
-| Today: JSON, gzip on messages of 512 B or more | 9.6 | — |
+| v2: JSON, gzip on messages of 512 B or more | 9.6 | — |
 | MessagePack | 16.3 | +70% |
 | MessagePack + gzip | 9.6 | ±0% |
 | MessagePack with shared key records | 8.9 | −7% |
@@ -491,16 +441,16 @@ Decided 2026-11-30: keep today's protocol. The service already streams at or und
 | --- | --- | --- |
 | quotes (market, size, baseline) | Every venue's rows for one block, with block, block id and proposal time | When every venue has answered, or at the deadline |
 | fill | A final trade, or a resync when stored trades changed | At Finalized; once per repair |
-| depth | A market's depth curves | As today |
-| volume | Today's totals, or a resync when closed days changed | On change; once per repair |
+| depth | A market's depth curves | At most one pass per `depth_min_interval_ms` |
+| volume | The current day's totals, or a resync when closed days changed | On change; once per repair |
 | state | Head, connection state; the venue registry on the first one only | At most once a second |
 
 ### Delivery rules
 
-- Subscriptions work as today: a full replacement set, validated against the registry, at most 128 topics. Each topic carries a sequence number, and an epoch change or a gap in trades triggers a REST resync.
+- Subscriptions are a full replacement set, validated against the registry, at most 128 topics. Each topic carries a sequence number, and an epoch change or a gap in trades triggers a REST resync.
 - Each quote topic keeps a merged snapshot (every venue's latest rows), sent on subscribe.
 - If a viewer is slow, a newer quote frame replaces a queued one for the same topic, trades keep their order, and a viewer too far behind is cut and reconnects.
-- The subprotocols are today's (`mpamm.v2.gzip`, `mpamm.v2.json`), so today's web app connects to either backend.
+- A client must offer one of the subprotocols, `mpamm.v2.gzip` or `mpamm.v2.json`.
 - No maintainer telemetry goes on the stream; it stays on the health endpoint. An automated test locks the per-viewer byte rate for a recorded session.
 
 ### REST
@@ -513,7 +463,7 @@ Whether to add edge relays near viewers is still open. If they are added, they p
 
 ## Frontend
 
-Today's React UI stays, on today's stream protocol and REST routes, which the service serves unchanged; a redesign follows as its own track. The web app gains only the render rules below and the timing overlay.
+The dashboard (`web/`, React) reads only the service's REST routes and stream, and the service serves its built files; a redesign is its own track. It follows the render rules below and has a timing overlay.
 
 ### Render rules
 
@@ -525,50 +475,42 @@ Today's React UI stays, on today's stream protocol and REST routes, which the se
 
 ### Instrumentation
 
-The developer timing mode (`?timing=1`) is extended to the rebuild's frames: for each quote it records proposal time, receive time, draw time and the next paint, and shows p50 / p90 of proposal → paint in an overlay. Nothing is collected from visitors.
+The developer timing mode (`?timing=1`) records, for each quote, its proposal time, receive time, draw time and the next paint, and shows p50 / p90 of proposal → paint in an overlay. Nothing is collected from visitors.
 
 ## Latency budget and observability
 
-The budget takes a quote from about 530 ms to a target of 200 ms at p50. Most of the saving comes from removing two network hops: hosted RPC to Railway, and polling for new blocks. Every hop has its own measurement, so a miss can be pinned on one hop.
+A quote's budget from proposal to pixel is 200 ms at p50 for viewers near the host. The service reads each block from its own node's ring rather than polling hosted RPC, and quotes in process. Every hop has its own measurement, so a miss can be pinned on one hop.
 
-| Hop | Today (measured 2026-11-24) | Target | Measured by |
-| --- | --- | --- | --- |
-| Proposal reaches our node | Not visible (hosted RPC) | Unknown; measured in phase 1 | `BLOCK_START` record time minus `proposal_epoch_nanos` (the proposer's clock, so offsets need checking) |
-| Block executes | Not visible | Unknown; the docs give no figure | `BLOCK_START` to `BLOCK_END` record times |
-| Pipeline sees the block | \~120–145 ms after Proposed (HTTP poll every 75 ms) | ≤ 1 ms after `BLOCK_END` | In-process timestamps |
-| Quote a venue | Head → full frame 224 ms p50, 291 ms p90; the fastest adapters take \~50 ms | ≤ 10 ms p50 (in-process `monad-evm2`), ≤ 60 ms p90 per venue | Per-venue timings on the health endpoint |
-| Encode and send | — | ≤ 2 ms | Service timestamps |
-| Host → viewer | \~158 ms from Virginia to a distant laptop | Network distance (edge relays are open) | `?timing=1` |
-| Browser receive → paint | 10 ms p50, 18 ms p90 | ≤ 20 ms p90 | `?timing=1` |
-| **Proposed → pixel (quote)** | **\~530 ms mean** | **p50 ≤ 200 ms, p90 ≤ 300 ms near the host** | End to end in `?timing=1` |
-| **Proposed → trade on screen** | **1.8–2.1 s** | **Finalized (\~0.55–0.6 s) + ≤ 50 ms** | Trade proposal time vs browser receive |
+| Hop | Target | Measured by |
+| --- | --- | --- |
+| Proposal reaches our node | — (placement sets it) | `BLOCK_START` record time minus `proposal_epoch_nanos` (the proposer's clock, so offsets need checking) |
+| Block executes | — (the node sets it) | `BLOCK_START` to `BLOCK_END` record times |
+| Pipeline sees the block | ≤ 1 ms after `BLOCK_END` | In-process timestamps |
+| Quote a venue | ≤ 10 ms p50 (in-process `monad-evm2`), ≤ 60 ms p90 per venue | Per-venue timings on the health endpoint |
+| Encode and send | ≤ 2 ms | Service timestamps |
+| Host → viewer | Network distance (edge relays are open) | `?timing=1` |
+| Browser receive → paint | ≤ 20 ms p90 | `?timing=1` |
+| **Proposed → pixel (quote)** | **p50 ≤ 200 ms, p90 ≤ 300 ms near the host** | End to end in `?timing=1` |
+| **Proposed → trade on screen** | **Finalized (\~0.55–0.6 s) + ≤ 50 ms** | Trade proposal time vs browser receive |
 
 ### What the service reports
 
-- The health endpoint gains:
-  - the reader: ring lag in events, last `BLOCK_START` time, gaps in the last 24 h,
-  - the node: our head against the hosted pool's head,
-  - p50 / p90 / p99 over 60 s for every hop above, and each venue's quote time.
-- Developer notes keep today's model: one line per event (`reader.gap`, `node.behind`, `node.recovered`, `finalize.stalled`, venue outages), never on the stream.
-- Alerts:
-  - Node head more than 10 blocks behind the hosted head for 30 s.
-  - Ring lag above half the ring.
-  - No final block committed for 3 s.
-  - The existing venue-outage rules.
+- `/api/health` reports the ring (events, gaps, reopens, lag), the pipeline, the exchange feeds, each venue's quote times and misses over the last minute, depth passes, history repairs, fallback mode, replication and the state mirror, with the alerts active now. Each alert and what to do about it: [runbooks.md](runbooks.md) → *Health and alerts*.
+- Developer notes are one line per event, each with a code (`fallback.enter`, `history.held`, `quote.evm.mismatch`, venue outages), on `/api/markets` and in the log, never on the stream.
 - Nothing is collected from visitors. There are no real-user or synthetic probes for now.
 
 ### Tests that guard the budget
 
-- Fixture tests replay recorded ring snapshots. The SDK supports running on snapshot files, so tests need no node and no network.
-- An end-to-end replay benchmark feeds a recorded snapshot through the whole service and asserts per-hop p90 and bytes per viewer.
+- The ring tests replay a recorded ring (the SDK's test snapshot, `crates/ring/tests/snapshot.rs`), so they need no node and no network.
+- `crates/api/tests/stream.rs` holds a recorded Execution tab to its byte budget.
 
 ## Correctness requirements
 
-The rebuild doesn't inherit today's code, but it must keep today's guarantees. These are the requirements behind the rules in `AGENTS.md` and `docs/legacy/spec.md`, stated without reference to how today's system meets them. Any design that meets all of them is acceptable, and today's system is the reference the rollout gates compare against.
+These are the guarantees behind the rules in `AGENTS.md`. Any change must keep every one of them.
 
-| Requirement | Why | How the rebuild meets it |
+| Requirement | Why | How the service meets it |
 | --- | --- | --- |
-| Every counted trade is on chain, and every on-chain trade of a tracked market is counted exactly once. | The weekly audits recount the chain and expect an exact match. | Deterministic trade ids (venue, transaction hash, block-level log index) on every path, ring or RPC. Phase 2 proves parity. |
+| Every counted trade is on chain, and every on-chain trade of a tracked market is counted exactly once. | The weekly audits recount the chain and expect an exact match. | Deterministic trade ids (venue, transaction hash, block-level log index) on every path, ring or RPC. |
 | Nothing speculative is ever counted or shown as a trade. | A proposal that loses would leave phantom volume. | Trades are decoded only at Finalized, in block order. |
 | A failure never silently undercounts. | An unread source looks exactly like a quiet market. | Any source or decode error holds the cursor; a single malformed log is skipped and noted. |
 | Data and its cursor are stored together, atomically. | Restarts and crashes must resume exactly where they stopped. | One SQLite transaction per final block. |
@@ -579,13 +521,13 @@ The rebuild doesn't inherit today's code, but it must keep today's guarantees. T
 | Venue knowledge lives only in venue modules. | Adding or fixing a venue touches one module. | The watch set, decode and quote all come from the venue module; the reader and core name no venue. |
 | Discovery only ever adds. | A failed read must not remove a market that exists. | Merged discovery and a merged watch set. |
 | A transaction's gas cost is its gas limit × the price it paid. | Monad charges the gas limit. | Exact per-transaction costing, priced by transaction type. |
-| History repairs are explicit, dated and applied once. | A decode fix must correct the past without a manual step. | Revisions kept as data, mapped from today's markers at migration. |
+| History repairs are explicit, dated and applied once. | A decode fix must correct the past without a manual step. | Revisions kept as data, applied once per database; a migrated database's markers are adopted. |
 | Bytes per viewer have a budget, and maintainer telemetry never reaches viewers. | The stream is the largest running cost. | The byte budget is locked by a test; telemetry stays on the health endpoint. |
 | Reads of old data go only to nodes that can serve them, and a partial answer never moves a cursor. | The 2026-11-12 outage held the trades tail for 4 days on the wrong pool. | Deep reads use the archive pool behind an availability gate; the local node covers the tip and recent gaps. |
 
 ## Failure modes and fallbacks
 
-Every failure falls back to a slower path or pauses, never to wrong numbers, with one exception: a parity mismatch in the optional shadow check raises an alert but leaves the venue quoting in process. Quotes never fall back to RPC, so they pause while the ring is down; trades fall back to today's latency, either from the host's hosted-RPC fallback mode or from the Railway standby.
+Every failure falls back to a slower path or pauses, never to wrong numbers, with one exception: a parity mismatch in the optional shadow check raises an alert but leaves the venue quoting in process. Quotes never fall back to RPC, so they pause while the ring is down; trades keep counting in fallback mode, at the hosted node's finality.
 
 | Failure | Detected by | What viewers see | Recovery |
 | --- | --- | --- | --- |
@@ -595,62 +537,35 @@ Every failure falls back to a slower path or pauses, never to wrong numbers, wit
 | Service crashes | systemd | Stall banner for a few seconds | Restart; resume from the last committed final block, rewinding in the ring or reading RPC. |
 | Schema hash mismatch after a node upgrade | The reader refuses the ring | Same as "node stops" | Fallback mode until the matching service build ships. Node and service always upgrade together. |
 | Proposal abandoned | Another block id finalizes at its height | Its quote points are replaced | None needed: its trades were never shown. |
-| A venue is slow or failing | Per-venue deadline (150 ms); venue-outage notes | That venue's row is greyed for up to 3 blocks, then hidden; others unaffected | Today's outage and recovery notes. |
-| Exchange feed down | Reference starvation note | The affected pairs are hidden, as today | Unchanged. |
+| A venue is slow or failing | Per-venue deadline (150 ms); venue-outage notes | That venue's row is greyed for up to 3 blocks, then hidden; others unaffected | It resumes on its own; an outage shows on the health endpoint (`venue_outage`). |
+| Exchange feed down | Reference starvation note | The affected pairs are hidden | They return with the feed (`reference.recovered`). |
 | Hosted RPC providers down | Pool health | Nothing at the tip | History backfill and repairs beyond the node's history pause until they return. |
 | Disk or SQLite error | Write fails | Totals stop moving; live quotes continue | The cursor holds (atomic commits); commits resume after repair. |
-| Host lost | Uptime check | Today's system on Railway serves at today's latency | Point DNS at the standby. Restore the database on a new host from the Railway replica or the write-ahead-log copy, then catch up from its cursor. |
-
-## Rollout
-
-The port runs in phases beside today's system, and each phase ends only when its gate is measured. Viewers keep today's system until phase 4, so a failed phase costs time, not data. Phase 2 (highlighted) is the hinge: it proves the Rust venue modules count exactly what today's adapters count.
-
-![Rollout: six phases and five gates](assets/rebuild-rollout.png)
-
-- **Phase 1** sets up the host and proves the event feed: no unrepaired gaps, and measured delays.
-- **Phase 2** ports discovery and decoding for every venue, plus pricing, attribution, markouts and exact gas, writing a shadow database. Parity is checked with the weekly-audit recount.
-- **Phase 3** ports every venue's quoting and compares rows with today's at the same blocks. Heavy calls are split under 8.1M gas, and hot quoting moves in-process to `monad-evm2` over a ring-fed `StateMirror` behind `CallExecutor` (M17, promoted ahead of cutover on 2026-12-14 after M10 showed `monad-rpc` burning 450 ms/block across 4 cores).
-- **Phase 4** is the switch:
-  - today's database is copied and verified,
-  - the service's stream and REST go live and today's UI moves onto them,
-  - DNS points at the host,
-  - Railway keeps the page files, the replica and today's system as the standby.
-- **Phase 5** is optional: edge relays if viewer distance from the host matters.
-- **Rollback:** before phase 4 it costs nothing. After it, DNS points back at the standby, and the copied database stays valid.
+| Host lost | Uptime check | The dashboard is down | Restore the database on a new host from its copy in object storage, deploy, and point DNS at it; the service catches up from its cursor ([runbooks.md](runbooks.md) → *Host loss*). |
 
 ## Open questions and risks
 
-Five decisions remain, and none blocks phase 1 except hosting. The biggest risk is the size of the Rust port; phase gates contain it by proving each venue against today's system.
+Five decisions remain open; none blocks the service as it runs. The biggest risk is that one host serves everything.
 
 ### Decisions still open
 
-- [ ] **Hosting:** which bare-metal provider and region, and what monthly budget? One host or two? Does the Railway standby stay after the port?
+- [ ] **A second host:** one host is a single point of failure (see Risks). Add a second, and when?
 - [ ] **Edge relays:** add relays near viewers at all, and if so, Cloudflare (moving DNS from Namecheap) or a few small VMs?
 - [ ] **Gas before cutover:** keep the sampled estimates for past days, or recount a window (for example the last 30 days) exactly from archive RPC?
-- [ ] **Older trades:** re-index trades older than 31 days from chain, with approximate, flagged markouts?
+- [ ] **Older trades:** re-index trades from before the migrated 31-day window from chain, with approximate, flagged markouts?
 - [ ] **Quote history:** store a per-block quote series in SQLite, so charts and replays reach beyond the in-memory minutes?
-
-### Unknowns phase 1 measures
-
-- How long a proposal takes to reach our node over secondary RaptorCast, per candidate region, and whether a validator operator will list us as prioritized.
-- Block execution time on mainnet, from `BLOCK_START` to `BLOCK_END`.
-- Ring size against huge-page memory, with the node and the service sharing 32 GB+.
-- Local `eth_call` time per venue, and whether our node accepts `eth_call` pinned to a Proposed block's hash, as hosted providers do today.
-- How many cores the service needs beside the node.
 
 ### Risks
 
 | Risk | Why it matters | Mitigation |
 | --- | --- | --- |
-| The port is large | About 19,600 lines of backend and 18,300 lines of tests; no latency gain until the quote phase | Port in phases behind gates; today's system serves throughout |
-| Money-math regressions | Every venue's decode and quote math is re-implemented | Fixture parity, 7-day shadow parity on trades and USD, same-block quote parity |
-| Venue authors need Rust | Outside contributors (such as Hanji's engineer) wrote TypeScript adapters | A template module, a rewritten `docs/legacy/adapters.md`, and the `verify-venue` command |
-| Running a node is new work | Frequent releases (v0.16.0 to v0.16.7), resets, disk wear, on-call | Fallback mode, the Railway standby, and a written runbook before cutover |
-| One host is a single point of failure | Losing it means today's latency, served by the standby | The standby and the database replica; a second host later |
+| Money-math regressions | Every venue's decode and quote math lives in its module | Fixture tests from real logs, `verify-venue`, gas recounts from receipts (`gas-check`, `gas-day`), and one trade hand-verified per change ([venues.md](venues.md)) |
+| Venue authors need Rust | Outside contributors (such as Hanji's engineer) write venue modules | [venues.md](venues.md), fixture tests and the `verify-venue` command |
+| Running a node is new work | Frequent releases (v0.16.0 to v0.16.7), resets, disk wear, on-call | Fallback mode and [runbooks.md](runbooks.md) |
+| One host is a single point of failure | Losing it takes the dashboard down until a new host is restored | The database's copy in object storage; a second host later |
 | Schema coupling | Every node upgrade needs a matching service build | Pin versions; upgrade together in fallback mode |
 | Ring recovery relies on RPC | The docs say other recovery methods are "still in development" | Gap repair from local RPC, then the hosted archive |
-| CPU contention | The node must keep pace; the service shares the host | Separate core sets per cgroup; load-tested in phase 1 |
-| Two systems during the port | Today's system and the host both run, and both cost | Time-box phases; retire the standby once the host has proven itself |
+| CPU contention | The node must keep pace; the service shares the host | The reader on a core of its own; separate core sets per cgroup |
 
 ## Sources
 
@@ -667,13 +582,4 @@ Monad docs, read 2026-11-24 to 2026-11-26:
 - [Hardware requirements](https://docs.monad.xyz/node-ops/hardware-requirements.md), [full-node installation](https://docs.monad.xyz/node-ops/full-node-installation.md), [how full nodes receive blocks](https://docs.monad.xyz/node-ops/full-node-block-delivery.md), [Execution Events and WebSocket setup](https://docs.monad.xyz/node-ops/events-and-websockets.md), [recovering a node](https://docs.monad.xyz/node-ops/node-recovery/index.md)
 - [Release notes](https://docs.monad.xyz/developer-essentials/changelog/releases.md): MIP-12 (400 → 300 ms blocks), subscriptions moved to Proposed in v0.14.0
 
-This repo (main at `977b507`):
-
-- `AGENTS.md`, `docs/legacy/spec.md`, `docs/legacy/architecture.md`, `docs/legacy/adapters.md`, `docs/legacy/v2-realtime.md`
-- `server/src/venues/adapter.ts` (today's adapter interface), `server/src/db.ts` (today's tables and `FILLS_RETENTION_DAYS`), `server/src/gas.ts` (today's sampled gas)
-- `server/src/datasource/live.ts`, `server/src/quote-runner.ts`, `server/src/chain/`: today's quote loop, fills tail and RPC pools
-- `server/src/stream-v2.ts`, `shared/src/stream.ts`, `web/src/lib/frame-timing.ts`: today's stream and browser timing
-
-Measurements: latency on 2026-11-24 (prod health samples, the public stream, `?timing=1`, a `monadNewHeads` probe); quote-call gas via `eth_estimateGas` on the public RPC; stream encodings on 180 s of live traffic recorded 2026-11-26.
-
-Related: [mpamm.wtf latency & v2](https://claude.ai/artifact/GaN6dyJDC3Lo5Szmzf9njk) (measurements and today's issue tracker) and [mpamm.wtf 2.0 (#100)](https://github.com/haythemsellami/mpamm.wtf/issues/100).
+Measurements: quote-call gas via `eth_estimateGas` on the public RPC; stream encodings on 180 s of live traffic recorded 2026-11-26.

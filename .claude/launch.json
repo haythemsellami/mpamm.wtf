@@ -11,18 +11,6 @@
       "port": 5173
     },
     {
-      "name": "dev-sim",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": [
-        "run",
-        "dev"
-      ],
-      "port": 5173,
-      "env": {
-        "DATA_SOURCE": "sim"
-      }
-    },
-    {
       "name": "web-prod-proxy",
       "runtimeExecutable": "npm",
       "runtimeArgs": [
@@ -34,19 +22,6 @@
       "port": 5173,
       "env": {
         "BACKEND_URL": "https://mpamm.wtf"
-      }
-    },
-    {
-      "name": "prod-sim",
-      "runtimeExecutable": "npm",
-      "runtimeArgs": [
-        "run",
-        "start"
-      ],
-      "port": 8787,
-      "env": {
-        "DATA_SOURCE": "sim",
-        "WEB_DIST": "../web/dist"
       }
     }
   ]

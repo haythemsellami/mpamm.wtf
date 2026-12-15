@@ -1,5 +1,4 @@
-//! Binance klines through the public data mirror (geo-unrestricted), ported
-//! from server/src/history/cex.ts (`binanceKlineCloses`).
+//! Binance klines through the public data mirror (geo-unrestricted).
 //!
 //! 1-second klines are the base series for BTC, ETH and XAUt (a last trade,
 //! but on a tick of ~0.001 bp). Cross (USDCUSDT) and wrap (WBTCBTC) legs move

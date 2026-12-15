@@ -1,6 +1,5 @@
-//! ThogAMM, ported from server/src/venues/__tests__/thogamm.decode.test.ts
-//! and thogamm.gas.test.ts: the same real logs and fixtures, the same
-//! expected numbers.
+//! ThogAMM on real recorded logs and fixtures: decode, discovery, history
+//! revisions and gas.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,10 +20,9 @@ use mpamm_venues::{
 };
 use serde_json::Value;
 
-const XSTOCK_FILL: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/thogamm-xstock-fill.json");
-const PARAMS_PUSHED: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/thogamm-params-pushed.json");
-const STABLE_CROSS_FILL: &str =
-    include_str!("../../../../server/src/venues/__tests__/fixtures/thogamm-stable-cross-fill.json");
+const XSTOCK_FILL: &str = include_str!("fixtures/thogamm-xstock-fill.json");
+const PARAMS_PUSHED: &str = include_str!("fixtures/thogamm-params-pushed.json");
+const STABLE_CROSS_FILL: &str = include_str!("fixtures/thogamm-stable-cross-fill.json");
 
 fn reg() -> &'static Registry {
     Registry::get()
@@ -517,7 +515,7 @@ fn entry_point_and_meta() {
     assert!(m.quote_note.as_deref().unwrap().starts_with("ThogAMM shows the contract\u{2019}s read-only quote."));
 }
 
-// ---- gas (thogamm.gas.test.ts) ----
+// ---- gas ----
 
 fn hex_u(s: &str) -> u128 {
     u128::from_str_radix(s.trim_start_matches("0x"), 16).unwrap()

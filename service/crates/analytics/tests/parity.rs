@@ -1,8 +1,8 @@
-//! The Rust aggregations answer exactly as server/src/analytics.ts and
-//! server/src/markout-curves.ts do: `golden.json` holds today's TypeScript
-//! answers over a synthetic window built to reach every tie, cut, route and
-//! rounding case (server/src/analytics-golden.ts; regenerate it with
-//! `npm -w server run analytics:golden`).
+//! The aggregations answer exactly as `golden.json` pins them: the answers
+//! of the TypeScript service this one replaced, recorded over a synthetic
+//! window built to reach every tie, cut, route and rounding case. It is
+//! frozen (no generator): a change meant to move these numbers edits it
+//! deliberately.
 //!
 //! Strings, counts, order and every rounded number must match exactly. The
 //! leaderboard's unrounded sums and percentiles may differ by 1e-12

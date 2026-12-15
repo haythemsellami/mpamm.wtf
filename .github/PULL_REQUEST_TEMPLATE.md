@@ -27,7 +27,6 @@
 - [ ] Units hand-verified against a real trade (link the tx and show the math):
 - [ ] Fixture tests added (`service/crates/venues/tests/<venue>.rs`: real recorded logs, no network)
 - [ ] `cargo test --workspace`, fmt and clippy (`service/scripts/cargo-linux.sh`) green
-- [ ] While the TypeScript service still serves production: the same venue added there too, and `mpamm-tools decode-range` / `quote-at` identical to it on the same blocks
 - [ ] `mpamm-tools verify-venue --venue <id>` output pasted below
 
 <details>

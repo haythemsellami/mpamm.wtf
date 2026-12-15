@@ -1,6 +1,5 @@
-//! Capricorn pAMM, ported from server/src/venues/capricorn.ts: Capricorn's
-//! Proactive AMM. A pool prices off an oracle, not a curve (the engine is
-//! closed-source), so nothing here models its math:
+//! Capricorn pAMM: Capricorn's Proactive AMM. A pool prices off an oracle,
+//! not a curve (the engine is closed-source), so nothing here models its math:
 //!
 //!   Factory.PoolCreated(token0, token1, feeBps, pool) → the pool set
 //!   Pool.getTokens() / feeBps() / paused()            → layout, fee, liveness

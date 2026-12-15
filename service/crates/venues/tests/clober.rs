@@ -1,10 +1,9 @@
-//! Ported from server/src/venues/__tests__/clober.decode.test.ts and
-//! clober.classify.test.ts. Fixtures are real Monad logs; expected numbers
-//! are today's adapter's own outputs, bit for bit.
+//! Clober's decode and vault-flow classification on real recorded Monad
+//! logs; expected numbers are the TS adapter's own outputs, bit for bit.
 //!
-//! Classification: today's decode asks the chain itself; here decode holds
+//! Classification: the TS decode asked the chain itself; here decode holds
 //! the block (`NotReady`) and discovery reads the chain. Each classify case
-//! keeps today's verdicts (which Takes count) and states which reads it
+//! keeps the TS verdicts (which Takes count) and states which reads it
 //! takes. `decode_range` stands in for the service: on a hold it runs
 //! discovery and retries the block.
 
@@ -137,7 +136,7 @@ fn blocks(logs: &[L]) -> Vec<FinalBlock> {
 }
 
 // ---------------------------------------------------------------------------
-// clober.decode.test.ts
+// Decode.
 
 /// MON/USDC vault book (base = native MON, quote = USDC, unitSize 1).
 const MON_USDC: &str = "5954885684956363054050231031211743946744177791604395877538";
@@ -375,7 +374,7 @@ fn venue_metadata_watch_gas_and_history_match_today() {
 }
 
 // ---------------------------------------------------------------------------
-// clober.classify.test.ts: which Takes are the vault's, from the chain.
+// Classification: which Takes are the vault's, from the chain.
 
 /// CHOG/MON, not a vault book (bookPair 0 at block 118,218,881).
 const CHOG_MON: &str = "3600347544513338768057978329649925835452964932637306115424";

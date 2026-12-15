@@ -1,8 +1,7 @@
-//! Hanji, ported from server/src/venues/hanji.ts: a fully on-chain order
-//! book whose entire passive side is the protocol's LP vault, i.e. a propAMM
-//! quoting through a CLOB. Seventeen books: six crypto pairs, XAUt0/USDC
-//! (made by a second vault with its own quoter) and ten wrapped xStocks from
-//! two deployments.
+//! Hanji: a fully on-chain order book whose entire passive side is the
+//! protocol's LP vault, i.e. a propAMM quoting through a CLOB. Seventeen
+//! books: six crypto pairs, XAUt0/USDC (made by a second vault with its own
+//! quoter) and ten wrapped xStocks from two deployments.
 //!
 //!   CLOB.getConfig()    → share scaling, token layout, taker fee; checked
 //!                         against the table so a drift fails discovery
@@ -23,8 +22,8 @@
 //!
 //! Quotes: the book helper's `assembleOrderbooksFromOrders(proxy, 60)` per
 //! book (the proxy view includes the vault's virtual liquidity), walked
-//! within ±2000 bps of the pair mid, the taker fee on top. Today's adapter
-//! reads the books through Multicall3, 15 to an aggregate at viem's 1 KB
+//! within ±2000 bps of the pair mid, the taker fee on top. The TS adapter
+//! read the books through Multicall3, 15 to an aggregate at viem's 1 KB
 //! chunks: ~11.3M gas for the first 15 and ~12.2M for all 17 in one
 //! (measured 2026-11-27; the spec's 8.72M was an earlier reading). One book
 //! costs 0.22–0.90M (MON/ETH, cbBTC/MON and cbBTC/ETH the heaviest), so here

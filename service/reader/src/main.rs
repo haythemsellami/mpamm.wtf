@@ -1,10 +1,10 @@
-//! Phase 1 of the rebuild (docs/architecture.md → Rollout): follow the node's
-//! execution-event ring and record, per block height, what the phase gate
-//! needs: how long a proposal took to reach this node, how long it took to
-//! execute, when it was voted / finalized / verified, whether a proposal lost,
-//! and whether the reader ever lost events. A height the ring could not
-//! deliver whole is read over RPC (local node, then the hosted archive) and
-//! recorded as repaired, so "no unrepaired gap" can be checked.
+//! A diagnostic that follows the node's execution-event ring and records,
+//! per block height, its timeline (decoding no venue data): how long a
+//! proposal took to reach this node, how long it took to execute, when it
+//! was voted / finalized / verified, whether a proposal lost, and whether the
+//! reader ever lost events. A height the ring could not deliver whole is read
+//! over RPC (local node, then the hosted archive) and recorded as repaired,
+//! so "no unrepaired gap" can be checked.
 //!
 //! Output, under `--out-dir`:
 //! - `blocks-YYYY-MM-DD.jsonl`: one line per settled height (`final`,

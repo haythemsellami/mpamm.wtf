@@ -1,8 +1,7 @@
-//! Clober, ported from server/src/venues/clober.ts: the oracle vault
-//! (LiquidityVault + SimpleOracleStrategy) running one-directional Clober V2
-//! books. The vault IS the venue (its books carry ~100% of Clober's volume),
-//! so only Takes on the vault's books count; the id keeps its historical
-//! value `clober-vault`.
+//! Clober: the oracle vault (LiquidityVault + SimpleOracleStrategy) running
+//! one-directional Clober V2 books. The vault IS the venue (its books carry
+//! ~100% of Clober's volume), so only Takes on the vault's books count; the
+//! id keeps its historical value `clober-vault`.
 //!
 //!   BookManager.Take        → the trade (quote leg exact: unit × unitSize)
 //!   BookManager.Open        → a book's immutable key
@@ -12,13 +11,13 @@
 //!
 //! Whether a Take is vault flow: it is exactly when the book's FIRST
 //! LiquidityVault.Open comes before the Take (bookPair goes from 0 to the
-//! mirror once and is never cleared). Today's adapter asks the chain inside
+//! mirror once and is never cleared). The TS adapter asked the chain inside
 //! decode (bookPair at head − 5, then at the Take's block − 1). Decode here
 //! reads nothing: it answers from what it has seen (the adoption table, every
 //! Open in the blocks it decoded or discovery scanned, and the chain answers
 //! discovery read). A Take it cannot settle holds the block (fail-closed,
-//! `NotReady`) and asks discovery, which reads the chain as today's decode
-//! does; the block is decoded once the answer is in. Discovery also reads
+//! `NotReady`) and asks discovery, which reads the chain as the TS decode
+//! did; the block is decoded once the answer is in. Discovery also reads
 //! ahead for every book Taken in its scan window, so a held block is the
 //! exception: a book first Taken after boot whose key or pairing nothing
 //! seen settles.
@@ -31,9 +30,9 @@
 //! discovery knows: the adoption table's books get their keys read at
 //! discovery, so quoting never waits on a Take or the subgraph.
 //!
-//! Not ported: the subgraph discovery (today it only decided what is quoted
-//! at boot; Goldsky 404s and Ormi 429s, so today quotes no Clober book until
-//! decode meets one).
+//! Not ported: the subgraph discovery (in the TS adapter it only decided what
+//! was quoted at boot; Goldsky 404s and Ormi 429s, so it quoted no Clober book
+//! until decode met one).
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -974,7 +973,7 @@ impl Clober {
         c
     }
 
-    /// The vault's base/stable markets (what M9 quotes).
+    /// The vault's base/stable markets (what `quote()` quotes).
     pub fn clober_markets(&self, registry: &Registry) -> Vec<CloberMarket> {
         let inner = self.inner.read();
         assemble_markets(registry, vault_books(&inner))

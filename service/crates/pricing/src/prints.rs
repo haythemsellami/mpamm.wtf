@@ -1,9 +1,8 @@
-//! USD prices learned from the chain's own trades, ported from
-//! server/src/fill-time-prices.ts: every stable-quoted trade of an asset is a
-//! USD print of it at its own time. Used for a block decoded late when the
-//! exchange history doesn't reach back that far (after a restart): the
-//! median of an asset's newest prints, so one off-market swap can't set the
-//! price of every crypto-quoted trade after it.
+//! USD prices learned from the chain's own trades: every stable-quoted trade
+//! of an asset is a USD print of it at its own time. Used for a block
+//! decoded late when the exchange history doesn't reach back that far (after
+//! a restart): the median of an asset's newest prints, so one off-market swap
+//! can't set the price of every crypto-quoted trade after it.
 
 use std::collections::HashMap;
 

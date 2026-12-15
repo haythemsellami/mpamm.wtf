@@ -1,5 +1,6 @@
-//! Every REST route against FakeSource: status, headers and JSON as today's
-//! server.ts answers them (and server/src/__tests__ asserts them).
+//! Every REST route against FakeSource: status, headers and JSON, pinned to
+//! what the TypeScript service this one replaced answered. The dashboard
+//! reads these shapes, so a change to one is deliberate.
 
 mod common;
 
@@ -534,7 +535,7 @@ async fn volume_honours_from_and_to() {
 
 // ── transport: compression, ETag, CORS, HSTS ──────────────────────────────
 
-/// Railway's edge forwards responses byte for byte: the app compresses.
+/// The proxy forwards responses byte for byte: the app compresses.
 #[tokio::test]
 async fn serves_json_brotli_or_gzip_and_byte_identical_once_decoded() {
     let s = server(FakeSource::new(busy_state()));

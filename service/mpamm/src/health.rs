@@ -86,7 +86,7 @@ pub const NO_COMMIT_MS: u64 = 3_000;
 /// (its finality polls every 250 ms; a catch-up commits every block it reads).
 pub const FALLBACK_COMMIT_MS: u64 = 30_000;
 
-/// The active alerts (docs/history/rebuild-plan.md → M14): pure, for the tests.
+/// The active alerts: pure, for the tests.
 pub fn alerts(
     ring: &FollowView,
     pipeline: &StatsView,

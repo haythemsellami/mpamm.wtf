@@ -1,7 +1,6 @@
-//! Hanji, ported from server/src/venues/__tests__/hanji.{decode,discovery,
-//! quoters}.test.ts: the same fixtures and expected numbers. The decode
-//! fixtures are the TS tests' recorded `OrderPlaced` args, ABI-encoded back
-//! into raw logs so they go through the real decoder.
+//! Hanji's decode, discovery and quote-update gas on recorded data. The
+//! decode fixtures are recorded `OrderPlaced` args, ABI-encoded back into raw
+//! logs so they go through the real decoder.
 
 use std::collections::HashSet;
 
@@ -17,9 +16,9 @@ use mpamm_types::{Fill, FillCategory, Side, VenueKind, VenueRole};
 use mpamm_venues::hanji::{BookConfig, Hanji, OrderPlaced, KNOWN_MARKETS};
 use serde_json::Value;
 
-const CONFIG: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/hanji-config.json");
-const FASTLANE: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/hanji-fastlane.json");
-const XAUT_QUOTER: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/hanji-xaut-quoter.json");
+const CONFIG: &str = include_str!("fixtures/hanji-config.json");
+const FASTLANE: &str = include_str!("fixtures/hanji-fastlane.json");
+const XAUT_QUOTER: &str = include_str!("fixtures/hanji-xaut-quoter.json");
 
 const XAUT_CLOB: &str = "0xa49d9ea941e4adb7e60aeee49fd6c9fb122925ab";
 const PROXY: &str = "0x88687E499846ce3037E63754a6e2E7B53483C70e";
@@ -297,7 +296,7 @@ fn skips_malformed_and_unwatched_logs() {
     assert_eq!(fills[0].side, Side::Sell);
 }
 
-// Discovery commits a complete, validated set (hanji.discovery.test.ts).
+// Discovery commits a complete, validated set.
 
 #[derive(Clone, Copy, Debug)]
 enum Failure {
@@ -400,7 +399,7 @@ fn discovery_reads_scaling_and_fee_from_the_config() {
     }
 }
 
-// FastQuoter generations and the FastLane route (hanji.quoters.test.ts).
+// FastQuoter generations and the FastLane route.
 
 /// Every generation, oldest first, as verified on-chain: each pushes
 /// updatePrices(uint256) and answers owner() with 0xA24D2aF7….

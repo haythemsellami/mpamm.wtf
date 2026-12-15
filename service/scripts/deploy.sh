@@ -16,7 +16,7 @@
 #
 # HEALTH picks the check: `service` (the default: the unit active and GET
 # /api/health answering on the service's local port, PORT, default 8787) or
-# `reader` (the phase-1 reader's health.json). TIMEOUT is how long the new
+# `reader` (mpamm-reader's health.json). TIMEOUT is how long the new
 # binary has to become healthy (default 60 s).
 #
 # Needs only what the host grants the deploying user: running commands as

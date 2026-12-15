@@ -1,4 +1,4 @@
-//! Metric v0, the RETIRED first deployment (server/src/venues/metric-v0.ts).
+//! Metric v0, the RETIRED first deployment.
 //! Kept because its swaps are Metric's history from 2026-03-30 to
 //! 2026-09-27 and a lifetime replay must decode them again: decode-only, no
 //! discovery, its span bounded at the last v0 swap.

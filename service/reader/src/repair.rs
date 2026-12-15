@@ -3,8 +3,8 @@
 //! never waits on this: it sends heights and picks up results between events.
 //!
 //! A height is retried until it is repaired (backing off to 30 s); one that
-//! never repairs stays in the health file as unrepaired, which is what the
-//! phase-1 gate counts.
+//! never repairs stays in the health file as unrepaired, so the count shows
+//! every gap the record still has.
 
 use std::{
     collections::BTreeMap,

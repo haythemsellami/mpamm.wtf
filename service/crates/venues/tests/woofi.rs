@@ -1,7 +1,6 @@
-//! WOOFi sPMM, ported from server/src/venues/__tests__/woofi.decode.test.ts:
-//! REAL WooPPV2 logs recorded on Monad mainnet decode to the same trades,
-//! and discovery lists, checks and persists, and quotes turn REAL `query`
-//! answers into the same rows, as today against a stubbed chain.
+//! WOOFi sPMM: REAL WooPPV2 logs recorded on Monad mainnet decode to their
+//! trades, discovery lists, checks and persists, and quotes turn REAL `query`
+//! answers into rows, against a stubbed chain.
 
 // 18-decimal amounts are written out to the wei, as today's tests write them:
 // the literal is the nearest double, which is what the decode must produce.

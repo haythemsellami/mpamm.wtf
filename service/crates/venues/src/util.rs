@@ -1,5 +1,5 @@
-//! Helpers every venue module uses, matching today's TypeScript exactly
-//! where a number or an id depends on it (server/src/util.ts).
+//! Helpers every venue module uses, matching the TypeScript service this one
+//! replaced exactly where a number or an id depends on it.
 
 use alloy_primitives::{Address, U256};
 use mpamm_ring::{hex, Addr, B32};
@@ -89,10 +89,10 @@ pub fn token_addr(registry: &mpamm_registry::Registry, key: &str) -> Option<Addr
     registry.tokens.get(key).map(|t| t.address_bytes())
 }
 
-/// The registry token keys `(base, quote)` a registered pair trades (today's
-/// `tokenKeysForPair`, venues/pair-tokens.ts). cbBTC is an alternative BTC
-/// wrapper, so the market symbol, not the pair's base, selects it, on either
-/// leg; a stable cross's legs are already token keys (no asset behind them).
+/// The registry token keys `(base, quote)` a registered pair trades. cbBTC
+/// is an alternative BTC wrapper, so the market symbol, not the pair's base,
+/// selects it, on either leg; a stable cross's legs are already token keys
+/// (no asset behind them).
 pub fn token_keys_for_pair<'a>(
     registry: &'a mpamm_registry::Registry,
     pair: &'a mpamm_registry::Pair,

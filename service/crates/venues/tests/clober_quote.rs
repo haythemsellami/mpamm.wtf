@@ -1,9 +1,8 @@
-//! Clober quote() against a stub node, ported from
-//! server/src/venues/__tests__/clober.quote.test.ts. The recorded legs are
-//! today's: the MON/USDC vault books at block 109,422,525 (2026-10-01), $100
-//! each side, while the vault was dark (both sides swept far from the
-//! 0.029085 mid). The stub answers getExpectedOutput by book id, and every
-//! call it saw is checked: one batch, pinned to the block hash, explicit gas.
+//! Clober quote() against a stub node. The recorded legs: the MON/USDC vault
+//! books at block 109,422,525 (2026-10-01), $100 each side, while the vault
+//! was dark (both sides swept far from the 0.029085 mid). The stub answers
+//! getExpectedOutput by book id, and every call it saw is checked: one batch,
+//! pinned to the block hash, explicit gas.
 //!
 //! Hand check of the recorded legs:
 //!   sell 3438.197658764939368693 MON → 25.156797 USDC   0.0073168 → −7484 bps

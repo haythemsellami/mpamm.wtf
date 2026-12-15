@@ -42,7 +42,7 @@ The real service needs a Monad node publishing Execution Events (Linux): buildin
 
 ```bash
 (cd service && cargo test --workspace)
-npm run typecheck && npm -w web run test:e2e:rust       # the dashboard's browser suite against the Rust API
+npm run typecheck && npm -w web run test:e2e            # the dashboard's browser suite against the Rust API
 ```
 
 ## Add your venue
@@ -59,8 +59,6 @@ history backfilled from the archive. Start with **[docs/venues.md](docs/venues.m
 | [docs/venues.md](docs/venues.md) | Writing a venue module: the trait, correctness rules, history and gas repairs, verification |
 | [docs/deploy.md](docs/deploy.md) | Hosting the service: the node host, the TLS proxy, files and settings, build, deploy and rollback, seeding the database |
 | [docs/runbooks.md](docs/runbooks.md) | Operations on the node host: health and alerts, deploy and rollback, node upgrades, fallback mode, history repairs, replication, parity |
-| [docs/history/rebuild-plan.md](docs/history/rebuild-plan.md) | How the service was built: milestones, what each proved, the DevOps tracker |
-| [docs/legacy/](docs/legacy/) | The TypeScript service (`server/`) it replaced: adapters, design spec, architecture, and its Railway hosting ([deploy.md](docs/legacy/deploy.md): production until the switch-over, then the standby) |
 
 The pixel-level design source lives under [`design/`](design/).
 

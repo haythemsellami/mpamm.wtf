@@ -1,7 +1,7 @@
-//! What every Metric contract generation shares (server/src/venues/
-//! metric-shared.ts): the ONE venue they report as, the structural admission
-//! rule, the liveness gate and the fill shape. A generation differs only in
-//! its ABIs and its contract set, so anything here stays generation-agnostic.
+//! What every Metric contract generation shares: the ONE venue they report
+//! as, the structural admission rule, the liveness gate and the fill shape. A
+//! generation differs only in its ABIs and its contract set, so anything here
+//! stays generation-agnostic.
 
 use alloy_primitives::{Address, U256};
 use mpamm_core::{FinalBlock, FinalLog};

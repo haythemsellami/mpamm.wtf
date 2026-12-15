@@ -1,7 +1,7 @@
-//! `parity`: the shadow run's daily check (docs/history/rebuild-plan.md → M8). The
-//! service's trades over a block window are diffed against production's
-//! public `/api/fills` for the same window, venue by venue: ids first, then
-//! every field production and the service both define.
+//! `parity`: the daily check against production (mpamm.wtf) until the
+//! cutover. The service's trades over a block window are diffed against
+//! production's public `/api/fills` for the same window, venue by venue: ids
+//! first, then every field production and the service both define.
 //!
 //! What is compared, and why some fields aren't:
 //! - ids, market, side, category, pxApprox, pool, to, router, txHash and the

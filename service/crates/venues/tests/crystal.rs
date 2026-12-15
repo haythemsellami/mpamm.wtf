@@ -1,7 +1,7 @@
-//! Crystal Vault on REAL recorded data, the TypeScript tests' own fixtures:
-//! crystal.json (every Crystal Fill/Trade log of six txs, and one block's
-//! discovery reads) and crystal-keeper.json (the keeper's quote-update txs on
-//! both routes). Expected values come from the raw ints, not the venue. Each
+//! Crystal Vault on REAL recorded data: fixtures/crystal.json (every Crystal
+//! Fill/Trade log of six txs, and one block's discovery reads) and
+//! fixtures/crystal-keeper.json (the keeper's quote-update txs on both
+//! routes). Expected values come from the raw ints, not the venue. Each
 //! vault leg was cross-checked against its tx's ERC-20 Transfers.
 
 use std::collections::{BTreeMap, HashSet};
@@ -20,8 +20,8 @@ use mpamm_venues::{
 };
 use serde_json::Value;
 
-const FX: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/crystal.json");
-const KEEPER_FX: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/crystal-keeper.json");
+const FX: &str = include_str!("fixtures/crystal.json");
+const KEEPER_FX: &str = include_str!("fixtures/crystal-keeper.json");
 
 const VAULT: &str = "0x020f863a6212a9ed5caa73a087e62acd371b7334";
 const KEEPER: &str = "0xaf9ed4d3153d821046885b4aea0f778addbb3de5";
@@ -315,9 +315,9 @@ fn replays_from_the_deploy_day() {
     assert_eq!((m.color.light.as_str(), m.color.dark.as_str()), ("#AD2B62", "#D14781"));
 }
 
-// Quote-update gas (crystal.gas.test.ts). On 2026-11-07 the keeper moved its
-// pushes onto FastLane's shared handler with its own EIP-7702 account as the
-// searcher; a vault-keyed source alone goes silent there.
+// Quote-update gas. On 2026-11-07 the keeper moved its pushes onto FastLane's
+// shared handler with its own EIP-7702 account as the searcher; a vault-keyed
+// source alone goes silent there.
 
 fn keeper_fx() -> Value {
     serde_json::from_str(KEEPER_FX).unwrap()

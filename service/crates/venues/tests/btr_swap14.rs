@@ -1,6 +1,5 @@
-//! BTR pool v14 `Swap14` on RECORDED Monad mainnet logs, the TypeScript
-//! tests' own fixture (server/src/venues/__tests__/fixtures/btr-swap14.json,
-//! read from HyperSync). Pool v2 emits Swap14 from block 128,886,293
+//! BTR pool v14 `Swap14` on RECORDED Monad mainnet logs read from HyperSync
+//! (fixtures/btr-swap14.json). Pool v2 emits Swap14 from block 128,886,293
 //! (2026-12-08 02:09:50Z), names its legs by id and carries the amounts in w2
 //! (in | out << 128). The fixture's expected tokens are the ERC-20s that moved
 //! into and out of the pool in the same tx, matched on amount. Hand check:
@@ -30,7 +29,7 @@ use mpamm_venues::{
 use rpc_stub::{Answer, Stub};
 use serde_json::{json, Value};
 
-const FX: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/btr-swap14.json");
+const FX: &str = include_str!("fixtures/btr-swap14.json");
 const ETH_USD: f64 = 3_000.0;
 const USDC: &str = "0x754704bc059f8c67012fed69bc8a327a5aafb603";
 const WETH: &str = "0xee8c0e9f1bffb4eb878d8f15f368a02a35481242";
@@ -220,7 +219,7 @@ fn leg_ids_come_from_w0_and_slots_from_the_v14_layout() {
         let want = (e["expected"]["inId"].as_u64().unwrap() as u8, e["expected"]["outId"].as_u64().unwrap() as u8);
         assert_eq!(legs::swap_ids(s.w0), want);
     }
-    // LayoutV14Lib legBase + LO_TOK, as btr-legs.ts locates them.
+    // LayoutV14Lib legBase + LO_TOK.
     let slots: Vec<_> = [0, 1, 3, 11, 12, 43, 44, 63].map(legs::token_slot).to_vec();
     assert_eq!(slots, [48, 52, 60, 92, 131, 255, 259, 335].map(Some).to_vec());
     assert_eq!(legs::token_slot(64), None);

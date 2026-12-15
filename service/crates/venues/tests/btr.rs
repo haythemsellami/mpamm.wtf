@@ -1,5 +1,4 @@
-//! BTR on recorded Monad mainnet logs (server/src/venues/__tests__/
-//! fixtures/btr-swapped.json, the TypeScript tests' own fixture): the
+//! BTR on recorded Monad mainnet logs (fixtures/btr-swapped.json): the
 //! retired pool's three swaps and pool v2's creation `Upgraded`. Hand check
 //! from the raw `amounts` word (in = low 128 bits, out = high 128), each half
 //! equal to the ERC-20 transfer into or out of the pool in the same tx:
@@ -24,7 +23,7 @@ use mpamm_venues::{
 };
 use serde_json::Value;
 
-const FX: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/btr-swapped.json");
+const FX: &str = include_str!("fixtures/btr-swapped.json");
 const BTC_USD: f64 = 110_000.0;
 
 fn fx() -> Value {
@@ -418,7 +417,7 @@ fn meta_and_history_match_today() {
     assert_eq!(Address::from(to_addr(btr::POOL)), btr::POOL);
 }
 
-// ---- stable/stable crosses (btr.stable-crosses.test.ts) ----
+// ---- stable/stable crosses ----
 
 /// A synthetic pool-v2 `Swapped` carrying the exact token units of a swap
 /// (amounts = amountIn | amountOut << 128), as the TypeScript test builds it.

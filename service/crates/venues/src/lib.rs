@@ -1,7 +1,6 @@
-//! Venue modules (docs/architecture.md → Venue modules in Rust and the
-//! port): one module per protocol, each implementing `mpamm_core::Venue`.
-//! The core never names a venue; adding one is a module here plus a line in
-//! `all()`.
+//! Venue modules (docs/architecture.md → Venue modules): one module per
+//! protocol, each implementing `mpamm_core::Venue`. The core never names a
+//! venue; adding one is a module here plus a line in `all()`.
 
 pub mod btr;
 pub mod capricorn;

@@ -3,8 +3,8 @@
 //! applied once per database. A changed definition is a new one and runs
 //! again.
 //!
-//! Specs are today's marker texts, so a database migrated from today's
-//! service adopts what it already applied (`v1:history_revision_<venue>_<id>`
+//! Specs are the marker texts the TypeScript service wrote, so a database
+//! migrated from it adopts what it already applied (`v1:history_revision_<venue>_<id>`
 //! holds the very same text; `v1:backfill_done_<venue>` = 1 is a finished
 //! lifetime; `v1:backfill_reset_applied_<venue>` an operator's entry):
 //!
@@ -12,8 +12,8 @@
 //! - re-summed stored trades: `<venue>#<id>:fills:<from>..<until>`
 //! - listed markets: `<venue>#<id>:markets:<from>:<markets, sorted, unique>`
 //!
-//! - a gas re-costing: `<venue>#<id>:gas:<from|lifetime>` (today's marker is
-//!   `v1:gas_rev_<venue>_<id>`, a time, so any value adopts it)
+//! - a gas re-costing: `<venue>#<id>:gas:<from|lifetime>` (a migrated marker
+//!   is `v1:gas_rev_<venue>_<id>`, a time, so any value adopts it)
 //!
 //! Two repairs of one venue must never count a trade twice. Replays replace
 //! what they cover, so their order doesn't matter. Listed markets add, so a
@@ -163,7 +163,7 @@ fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-')
 }
 
-/// A revision's spec, in today's marker format.
+/// A revision's spec, in the format of a migrated database's markers.
 pub fn revision_spec(venue: &str, r: &HistoryRevision) -> Result<String, String> {
     Ok(match (r.source, r.from) {
         (RevisionSource::Replay, from) => format!("{venue}#{}:{}", r.id, from.unwrap_or("lifetime")),

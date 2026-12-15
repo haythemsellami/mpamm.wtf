@@ -446,7 +446,7 @@ async fn main() -> std::io::Result<()> {
     println!("fake mpamm API on http://127.0.0.1:{port} (stream ws://127.0.0.1:{port}/stream)");
     let mut app = mpamm_api::router(source);
     // WEB_DIST serves the built dashboard same-origin, as the service does:
-    // the dashboard's Playwright suite runs against this (web/playwright.rust.config.ts).
+    // the dashboard's Playwright suite runs against this (web/playwright.config.ts).
     if let Some(dist) = std::env::var_os("WEB_DIST").map(std::path::PathBuf::from) {
         let files = tower_http::services::ServeDir::new(&dist)
             .fallback(tower_http::services::ServeFile::new(dist.join("index.html")));

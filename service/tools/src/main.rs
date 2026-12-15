@@ -1,19 +1,17 @@
-//! Verification tools for the port.
+//! Operator and verification tools for the service.
 //!
 //! `decode-range`: discovers one venue on a node, reads its watched logs for
 //! a block range, decodes them block by block exactly as the pipeline does,
-//! and prints the trades as JSON (sorted by id) — the Rust half of the
-//! decode parity check; `server/scripts/decode-range.ts` is the other half
-//! and `service/tools/compare-fills.py` diffs the two.
+//! and prints the trades as JSON (sorted by id).
 //!
-//! `archive-marks`: trades marked from the exchanges' archives, the Rust half
-//! of the archive parity check against today's `history/cex.ts`.
+//! `archive-marks`: trades marked from the exchanges' archives, as markouts
+//! after the fact mark them.
 //!
-//! `parity`: the shadow run's check, the service's database against
-//! production's public `/api/fills` (see `parity.rs`).
+//! `parity`: until the cutover, the service's database against production's
+//! (mpamm.wtf) public `/api/fills` (see `parity.rs`).
 //!
-//! `depth-at`: depth curves at one block with a frozen reference, the Rust
-//! half of the depth parity check (see `depth.rs`).
+//! `depth-at`: depth curves at one block with a frozen reference, as the
+//! service computes them (see `depth.rs`).
 
 mod depth;
 mod evm_parity;
@@ -162,7 +160,7 @@ enum Cmd {
     /// pipeline does (transaction headers, gas limit × price paid) and from
     /// receipts (gasUsed × effectiveGasPrice), and compare.
     /// Run the exchange feeds a while and freeze the reference (asset USD,
-    /// pair mids) into a file both quote-at tools read.
+    /// pair mids) into the file `quote-at`, `evm-parity` and `depth-at` read.
     CapturePrices {
         #[arg(long, default_value_t = 15)]
         secs: u64,
@@ -215,15 +213,15 @@ enum Cmd {
         venues: Vec<String>,
         #[arg(long, env = "RPC_URL", default_value = "http://127.0.0.1:8080")]
         rpc: String,
-        /// Deadline per venue in ms (0 = none, for parity).
+        /// Deadline per venue in ms (0 = none: no venue is cut short).
         #[arg(long, default_value_t = 0)]
         deadline_ms: u64,
         #[arg(long, default_value_t = 0)]
         follow_secs: u64,
     },
-    /// Copy today's database into the new schema and verify it.
+    /// Copy the TypeScript service's database into this schema and verify it.
     Migrate {
-        /// Today's SQLite database (opened read-only).
+        /// The TypeScript service's SQLite database (opened read-only).
         #[arg(long)]
         from: PathBuf,
         /// The new database (must not exist yet, or have no cursor).
@@ -258,9 +256,9 @@ enum Cmd {
         #[arg(long, default_value_t = 2)]
         inflight: usize,
     },
-    /// The live checklist for a venue module's PR (today's verify-adapter):
-    /// registry entry, discovery, quotes, watch set, a recent window decoded,
-    /// gas rules; exits 1 on any failure.
+    /// The live checklist for a venue module's PR: registry entry, discovery,
+    /// quotes, watch set, a recent window decoded, gas rules; exits 1 on any
+    /// failure.
     VerifyVenue {
         #[arg(long)]
         venue: String,
@@ -307,8 +305,7 @@ enum Cmd {
     },
     /// Mark trades from the exchanges' archives, as markouts after the fact
     /// do (every horizon, whatever the trades already carry), and print
-    /// `[{id, markoutsBps, verdict}]` as JSON: the Rust half of the archive
-    /// parity check against today's history/cex.ts.
+    /// `[{id, markoutsBps, verdict}]` as JSON.
     ArchiveMarks {
         /// Trades as `/api/fills` returns them.
         #[arg(long)]

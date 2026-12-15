@@ -1,5 +1,4 @@
-//! Kraken WS v2: USD books for the xStocks plus USD stablecoin crosses,
-//! ported from server/src/kraken.ts.
+//! Kraken WS v2: USD books for the xStocks plus USD stablecoin crosses.
 //!
 //! The instrument channel's status gates every market (24/5 xStock
 //! closures); the engine status gates them all. Each book is checked against

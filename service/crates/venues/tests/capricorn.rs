@@ -1,7 +1,7 @@
-//! Capricorn pAMM, ported from server/src/venues/__tests__/capricorn.decode.test.ts
-//! and capricorn.gas.test.ts: the same real logs and fixture, the same
-//! expected numbers. The quote-aggregation cases keep here what they assert
-//! about discovery and the catalog; their quotes are in capricorn_quote.rs.
+//! Capricorn pAMM's decode, discovery and gas on real recorded logs and
+//! fixtures/capricorn-feed-push.json. The quote-aggregation cases keep here
+//! what they assert about discovery and the catalog; their quotes are in
+//! capricorn_quote.rs.
 
 use alloy_primitives::{address, b256, Address, I256, U256};
 use alloy_sol_types::SolEvent;
@@ -18,7 +18,7 @@ use mpamm_venues::{
 };
 use serde_json::Value;
 
-const FEED_PUSH: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/capricorn-feed-push.json");
+const FEED_PUSH: &str = include_str!("fixtures/capricorn-feed-push.json");
 
 fn reg() -> &'static Registry {
     Registry::get()
@@ -341,7 +341,7 @@ fn meta_and_history() {
     assert!(v.history_revisions().is_empty());
 }
 
-// ---- gas (capricorn.gas.test.ts) ----
+// ---- gas ----
 
 fn hex_u(s: &str) -> u128 {
     u128::from_str_radix(s.trim_start_matches("0x"), 16).unwrap()

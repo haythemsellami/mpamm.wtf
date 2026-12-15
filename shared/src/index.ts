@@ -1,9 +1,10 @@
 /**
  * @mpamm/shared — the contract between the backend service and the frontend.
  *
- * Everything the frontend renders flows through these types (docs/legacy/architecture.md: data model + system shape). The
- * backend produces them from either real chain/Bybit data (LiveDataSource) or
- * the simulator (SimDataSource); the frontend never knows which.
+ * Everything the frontend renders flows through these types. The service
+ * produces them (their Rust mirror is service/crates/types), and the API's fake
+ * example serves the same shapes with synthetic data; the frontend never knows
+ * which.
  */
 
 import registry from '../registry.json' with { type: 'json' };
@@ -69,12 +70,6 @@ export interface VenueMeta {
 
 export const MONAD_CHAIN_ID = 143;
 
-/** The dashboard's ORIGINAL v0.1 launch-history date — now only the sim's
- *  synthetic-history start and the default for the (currently unused) adapter
- *  backfill() seed hook. Real venue history replays on-chain from each
- *  adapter's own `backfillFromUtc` (its deploy / first-activity day). */
-export const HISTORY_START_UTC = '2026-05-13';
-
 export const ADDR = {
   multicall3: '0xcA11bde05977b3631167028862bE2a173976CA11',
   // Clober V2
@@ -94,7 +89,7 @@ export interface TokenInfo {
   symbol: string;
   address: `0x${string}`;
   decimals: number;
-  /** USD stablecoin pegged to $1 (docs/legacy/architecture.md: pair-terms reference). */
+  /** USD stablecoin pegged to $1 (docs/architecture.md: the pair-terms reference). */
   stable: boolean;
   /** CEX `<STABLE>USDT` cross symbol used to convert a USDT-quoted reference
    *  into THIS stable's terms (e.g. USDC → 'USDCUSDT', ~±10bps of real basis).
@@ -119,7 +114,7 @@ export interface TokenInfo {
 }
 
 /**
- * MON has two on-chain representations and venues differ (docs/legacy/architecture.md):
+ * MON has two on-chain representations and venues differ:
  *  - ERC-20 AMM pools (POE, Metric) use the WMON wrapper.
  *  - Clober (V4-style) books + the LiquidityVault use NATIVE MON (the zero
  *    address, via isNative()).
@@ -331,11 +326,11 @@ export function stableCrossRefLabel(pair: Pair): string {
 /** Notional sizes (USD) probed per pair×side in the exec matrix. */
 export const SIZES_USD = [100, 1000, 10000, 100000] as const;
 
-/** Markout horizons (seconds) joined to each pair's CEX reference (docs/legacy/architecture.md: fill stream). */
+/** Markout horizons (seconds) joined to each pair's CEX reference (docs/architecture.md → Markouts). */
 export const MARKOUT_HORIZONS = [0, 5, 10, 30, 60] as const;
 
 // ──────────────────────────────────────────────────────────────────────────
-// Quotes (Execution view, docs/legacy/architecture.md: quote poller)
+// Quotes (Execution view, docs/architecture.md → Quote engine)
 // ──────────────────────────────────────────────────────────────────────────
 
 /** One realized quote for (venue, market, size). bid/ask are in bps vs the
@@ -362,7 +357,7 @@ export interface QuoteRow {
   /** venue fee in bps (e.g. POE getQuote fee); 0 for CLOB venues. */
   feeBps: number;
   /** realized cost vs the pair's CEX-AS-TAKER at this size, sign-normalized so
-   *  positive = on-chain executes worse (docs/legacy/architecture.md: fill stream): cexAskBps for buying the
+   *  positive = on-chain executes worse: cexAskBps for buying the
    *  base, cexBidBps for selling. The honest realized-vs-realized comparison.
    *  Undefined for the CEX benchmark row itself. */
   cexAskBps?: number;
@@ -521,7 +516,7 @@ export interface DepthSnapshot {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Fills (Tape, Markouts, Leaderboard — docs/legacy/architecture.md: fill stream)
+// Fills (Tape, Markouts, Leaderboard — docs/architecture.md → Trades, volume, gas and markouts)
 // ──────────────────────────────────────────────────────────────────────────
 
 export interface Fill {
@@ -538,7 +533,7 @@ export interface Fill {
   /** realized execution price, quote-per-base. */
   execPx: number;
   /** true when execPx/baseAmount are NOT a realized price (e.g. Clober's base
-   *  leg needs the deferred tick→price; docs/legacy/architecture.md: fill stream). Such fills carry exact USD
+   *  leg needs the deferred tick→price). Such fills carry exact USD
    *  but no fill-quality markouts — consumers must not treat their markouts as
    *  real execution edge. */
   pxApprox?: boolean;
@@ -592,7 +587,7 @@ export function parseFillCursor(s: string): FillCursor | undefined {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Volume (docs/legacy/architecture.md: data model)
+// Volume
 // ──────────────────────────────────────────────────────────────────────────
 
 /** One venue's slice of a day: USD notional + forward-indexed swap count.
@@ -637,7 +632,7 @@ export interface GasDay {
   /** venue ids whose MON figure for THIS day is not exact (a sampled estimate
    *  migrated from before the cutover, or the cutover day holding both) — the
    *  UI prefixes their burn with ≈. Left out when every venue's is exact, and
-   *  on every day by `server/`, which predates per-day marks. */
+   *  on every day by an API that predates per-day marks. */
   approx?: string[];
 }
 
@@ -645,9 +640,8 @@ export interface GasResponse {
   days: GasDay[];
   /** venue ids whose MON figures are sampled estimates, for clients that read
    *  no per-day marks: they prefix every day's burn with ≈. The service lists
-   *  only venues whose LATEST day is not exact; `server/` lists every venue
-   *  with resolved gas sources ('blocks' mode samples both counts and cost,
-   *  'logs' mode keeps counts exact but still samples receipts for cost). */
+   *  only venues whose LATEST day is not exact; an API that predates per-day
+   *  marks lists every venue whose gas it samples. */
   approx: string[];
   /** first UTC day after the last day with any estimate: where exact gas
    *  begins, marked on the chart. Absent when no day is an estimate, or no
@@ -656,7 +650,7 @@ export interface GasResponse {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Leaderboard aggregates (docs/legacy/architecture.md: API) — computed SERVER-side over the FULL
+// Leaderboard aggregates — computed SERVER-side over the FULL
 // window. Shipping raw fills to the browser silently truncated the 7D/30D
 // windows at the fetch cap (~20k fills ≈ <2 days at Metric's rate); the
 // aggregation now runs where all the rows are. Windows align with pamm.wtf
@@ -712,7 +706,7 @@ export interface LeaderboardResponse {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// Markout curve (Leaderboard tab — docs/legacy/architecture.md: Markout curve)
+// Markout curve (Leaderboard tab)
 // ──────────────────────────────────────────────────────────────────────────
 //
 // The propAMM signature from Solmaz, Heimbach & Milionis, "Active Liquidity On
@@ -723,8 +717,8 @@ export interface LeaderboardResponse {
 
 /** Curve offsets in seconds from the fill — dense around the fill where the
  *  shape lives, sparse after. Index positions are part of the stored format
- *  (fills.curve_bps): change it and bump CURVE_MODEL_VERSION (server/src/db.ts),
- *  which nulls every stored curve. */
+ *  (the store's curve_bps) and must match mpamm_types::CURVE_OFFSETS_S:
+ *  changing them changes the curve model. */
 export const CURVE_OFFSETS_S = [-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 7, 10, 15] as const;
 
 /** Monad block timestamps are WHOLE SECONDS (header and monadNewHeads alike,
@@ -851,15 +845,15 @@ export type NoteLevel = 'info' | 'warn';
  * event this is, and nothing downstream should have to rebuild that by
  * matching prose. `msg` is free text and may be reworded any time. The
  * subsystem prefix is load-bearing too: the notes window charges its overflow
- * to the noisiest subsystem (server/src/notes.ts).
+ * to the noisiest subsystem (service/mpamm/src/notes.rs).
  */
 export type NoteCode =
-  // RPC failover breaker (server/src/chain/failover.ts) — labels only.
+  // RPC failover breaker — labels only.
   | 'rpc.failover' | 'rpc.down' | 'rpc.recovered' | 'rpc.endpoint.dropped'
-  // live quote head source (server/src/chain/heads.ts)
+  // live quote head source
   | 'quote.head.fallback' | 'quote.head.recovered'
-  // whether quote frames keep pace with the chain head (datasource/live.ts:
-  // checkRealtimeDegraded) — the event; the live numbers are GET /api/health
+  // whether quote frames keep pace with the chain head — the event; the live
+  // numbers are GET /api/health
   | 'quote.realtime.degraded' | 'quote.realtime.recovered'
   // venue adapters: discovery, market coverage, quoting, decode
   | 'venue.discovery' | 'venue.discovery.degraded' | 'venue.discovery.failed'
@@ -877,12 +871,12 @@ export type NoteCode =
   | 'markout.scan.start' | 'markout.scan.done' | 'markout.scan.held'
   | 'markout.remark.done' | 'markout.deferred' | 'markout.archive.pending' | 'markout.archive.published' | 'markout.archive.unsupported'
   | 'markout.paused' | 'markout.range.skipped' | 'markout.market.unregistered'
-  // QUOTE_UPDATE_BURN accrual (server/src/gas.ts)
+  // QUOTE_UPDATE_BURN accrual
   | 'gas.scan.start' | 'gas.series.reset' | 'gas.scan.paused'
   | 'gas.range.skipped' | 'gas.destination.conflict' | 'gas.mode.mixed'
   // CEX reference feeds
   | 'reference.starved' | 'reference.recovered'
-  // a share-wrapper pair without its reference (server/src/wrapper-rates.ts);
+  // a share-wrapper pair without its reference;
   // its return is a 'reference.recovered'
   | 'reference.parity'
   // SQLite store migrations / persistence, and the boot swap-count reconcile
@@ -947,8 +941,7 @@ export interface MarketState {
   quoteMarkets?: Record<string, string[]>;
   /** the indexer's own telemetry, oldest first: degradations, held cursors and
    *  lifecycle. Served for maintainers, contributors and tooling debugging the
-   *  service (docs/legacy/architecture.md: public notes); the dashboard does not
-   *  render it. */
+   *  service; the dashboard does not render it. */
   notes?: StateNote[];
   /** RPC failover health (absent in sim — there is no RPC). */
   rpc?: RpcStatus;

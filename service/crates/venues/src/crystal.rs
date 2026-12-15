@@ -1,8 +1,7 @@
-//! Crystal Vault, ported from server/src/venues/crystal.ts. Crystal is a
-//! multi-market on-chain CLOB whose core contract logs every market's events
-//! (market in topic1). On WMON/USDC the passive side is the protocol's
-//! CrystalVault, repriced by its owner-keeper: a propAMM quoting through a
-//! book.
+//! Crystal Vault. Crystal is a multi-market on-chain CLOB whose core
+//! contract logs every market's events (market in topic1). On WMON/USDC the
+//! passive side is the protocol's CrystalVault, repriced by its owner-keeper:
+//! a propAMM quoting through a book.
 //!
 //!   scope:  ONLY the vault's MAKER legs count. The book is open (outside
 //!           makers rest orders on it) and the vault also TAKES for its own
@@ -30,7 +29,7 @@
 //! only move to a new market for the same pair: a vault leg on any market is
 //! WMON/USDC (verified at discovery, which holds the cursor until it has).
 //!
-//! Deadline: a frame is ONE round trip (every leg in one batch). Today's
+//! Deadline: a frame is ONE round trip (every leg in one batch). The TS
 //! adapter, run against a hosted RPC at ~160–280 ms a round trip, missed the
 //! 250 ms quote deadline on some frames; on the service's own node that trip
 //! is local. A leg's walk is cheap: the whole book unbanded measured ~253k

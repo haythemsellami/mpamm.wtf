@@ -33,8 +33,8 @@ export const bucketDays = (days: DailyVolume[], gran: string): Bucket[] => {
  *  i.e. some member day has burn for it that is not exact. The service names
  *  each day's non-exact venues (`GasDay.approx`, left out on an all-exact day),
  *  so the exact days after the cutover never carry ≈ and a W or M bucket that
- *  reaches back across it does. `server/` sends no per-day marks, only the
- *  venue-wide `approx`, which then holds on every day. The fallback is chosen
+ *  reaches back across it does. An API that predates per-day marks sends only
+ *  the venue-wide `approx`, which then holds on every day. The fallback is chosen
  *  per response, not per day: an exact day leaves its list out, so falling
  *  back day by day would mark an exact day (one recounted before the cutover)
  *  for a venue whose latest day is an estimate. */

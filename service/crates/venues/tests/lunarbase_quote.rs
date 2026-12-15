@@ -1,10 +1,9 @@
-//! Lunarbase quote() against a stub node, ported from the quoting cases of
-//! server/src/venues/__tests__/lunarbase.decode.test.ts. The stub plays the
-//! MON/USDC pool: its views (as discovery reads them), USDC's decimals, the
-//! ERC-1967 slot and the two quoters, each call recorded. Prices expected
-//! below are computed from the raw amounts the stub hands out.
+//! Lunarbase quote() against a stub node. The stub plays the MON/USDC pool:
+//! its views (as discovery reads them), USDC's decimals, the ERC-1967 slot
+//! and the two quoters, each call recorded. Prices expected below are
+//! computed from the raw amounts the stub hands out.
 //!
-//! Today's cases about aborted siblings (QuoteRunner, AbortSignal) have no
+//! The TS tests' cases about aborted siblings (QuoteRunner, AbortSignal) have no
 //! counterpart: a frame's reads go out at once, and a frame dropped at its deadline
 //! never reaches the state it would change (checked below).
 

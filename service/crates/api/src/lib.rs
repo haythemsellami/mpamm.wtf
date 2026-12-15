@@ -1,7 +1,7 @@
-//! Today's HTTP API and `/stream` WebSocket protocol, served by axum, so the
-//! web app works unchanged against the Rust service.
+//! The dashboard's HTTP API and `/stream` WebSocket protocol, served by axum,
+//! so the web app works unchanged against the Rust service.
 //!
-//! - REST: every route of `server/src/server.ts`, with its paths, query
+//! - REST: every route the dashboard reads, with its paths, query
 //!   parameters, status codes, headers and JSON. Responses are compressed
 //!   here (brotli or gzip, 1 KB and up): the hosting edge forwards bytes as
 //!   they are, so an uncompressed body is billed at full size.
@@ -49,7 +49,7 @@ pub type SourceError = Box<dyn std::error::Error + Send + Sync>;
 /// `?days=` windows).
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
 
-/// What the routes and the stream read. Modelled on today's `DataSource`:
+/// What the routes and the stream read:
 /// the synchronous methods are in-memory reads (they run under the stream's
 /// lock, so they must not block), the async ones may read the database.
 #[async_trait]
@@ -168,7 +168,7 @@ impl Default for ApiConfig {
     }
 }
 
-/// Every route of today's server, `/stream` included, with the default
+/// Every route the dashboard reads, `/stream` included, with the default
 /// settings. Call it inside a Tokio runtime: it starts the task that feeds
 /// the source's messages to the stream.
 pub fn router(source: Arc<dyn ApiSource>) -> axum::Router {

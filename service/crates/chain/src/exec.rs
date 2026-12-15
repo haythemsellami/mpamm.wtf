@@ -2,8 +2,8 @@
 //! a batch of `eth_call`s, or raw storage words, pinned to one block hash.
 //! `mpamm-core` defines the `CallExecutor` trait over these shapes and
 //! implements it for [`RpcExecutor`] there (the core depends on this crate,
-//! so the trait can't live here); the in-process EVM of M17 answers the same
-//! shapes.
+//! so the trait can't live here); the in-process EVM (`mpamm-evm`) answers
+//! the same shapes.
 
 use std::time::Duration;
 

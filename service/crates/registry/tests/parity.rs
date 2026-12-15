@@ -1,6 +1,7 @@
-//! The Rust lookups answer exactly as shared/src/index.ts does: `golden.json`
-//! holds today's TypeScript answers for every base × quote, every token
-//! address, every pair's basis and every asset's exchange.
+//! The Rust lookups answer exactly as shared/src/index.ts does, as pinned in
+//! `golden.json`: its recorded answers for every base × quote, every token
+//! address, every pair's basis and every asset's exchange. Frozen (no
+//! generator): a registry change that moves an answer edits it by hand.
 
 use mpamm_registry::Registry;
 use serde_json::Value;

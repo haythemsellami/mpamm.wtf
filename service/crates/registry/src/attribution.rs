@@ -1,8 +1,6 @@
-//! Today's attribution tables (server/src/attribution.ts: KNOWN_ROUTERS,
-//! KNOWN_MEV, KNOWN_MEV_OPERATORS), read from `attribution.json`, which
-//! `npm -w server run attribution:golden` writes from them: one source of
-//! truth until the switch-over (a server test fails while the file is
-//! stale). Addresses are lower-case hex.
+//! The attribution tables (routers, MEV infrastructure, MEV operators), read
+//! from `attribution.json`: the source of truth, edited directly. Addresses
+//! are lower-case hex.
 
 use std::{collections::HashMap, sync::OnceLock};
 

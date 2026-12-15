@@ -58,7 +58,7 @@ describe('burnApprox', () => {
     expect(marked(gas, 'D', 'clober').slice(0, 3)).toEqual(['2026-11-16 ≈', '2026-11-17 =', '2026-11-18 ≈']);
   });
 
-  it('marks every day of a venue on the venue-wide list when no day carries marks (server/)', () => {
+  it('marks every day of a venue on the venue-wide list when no day carries marks', () => {
     const legacy: GasResponse = { days: cutover.days.map(({ approx: _, ...g }) => g), approx: ['poe'] };
     expect(marked(legacy, 'D').every((x) => x.endsWith('≈'))).toBe(true);
     expect(marked(legacy, 'D', 'metric').some((x) => x.endsWith('≈'))).toBe(false);

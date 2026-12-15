@@ -1,9 +1,7 @@
 //! `depth-at`: depth curves for one market at one block, computed by the
 //! service's own depth pass (`mpamm_quotes::depth`) with a frozen reference
-//! (`capture-prices`), printed as JSON: the Rust half of the same-block depth
-//! parity check. `server/scripts/depth-at.ts` is the other half and
-//! `service/tools/compare-depth.py` diffs the two. The exchanges' curves are
-//! left out on both sides (their books can't be frozen); only the venues'.
+//! (`capture-prices`), printed as JSON. The exchanges' curves are left out
+//! (their books can't be frozen); only the venues'.
 //!
 //! With `--follow-secs`, it runs passes back to back against the node's
 //! newest block instead, as the service's scheduler does (a pass at the
@@ -65,7 +63,7 @@ pub async fn depth_at(a: Args<'_>) -> Result<(), String> {
     }
     let markets = [a.market.to_string()];
     let frame = Arc::new(frozen_frame(registry, a.prices)?.only_markets(&markets));
-    // No deadline by default: parity wants every venue's answer.
+    // No deadline by default: the curves want every venue's answer.
     let deadline = if a.deadline_ms == 0 { Duration::from_secs(60) } else { Duration::from_millis(a.deadline_ms) };
     let prices = Prices::new(registry, Fees::default());
     let routes = Arc::new(mpamm_core::Routes::new(Arc::new(RpcExecutor::new(rpc.clone()))));

@@ -1,9 +1,8 @@
-//! Capricorn pAMM quote(), ported from the quote cases of
-//! server/src/venues/__tests__/capricorn.decode.test.ts through a loopback
-//! JSON-RPC node. The factory keys pools on (token0, token1, feeBps), so MORE
-//! THAN ONE fee tier of the same pair is the designed shape even though only
-//! two pools (on two markets) exist today: a second pool on a market must not
-//! make the published row depend on call order.
+//! Capricorn pAMM quote() through a loopback JSON-RPC node. The factory keys
+//! pools on (token0, token1, feeBps), so MORE THAN ONE fee tier of the same
+//! pair is the designed shape even though only two pools (on two markets)
+//! exist today: a second pool on a market must not make the published row
+//! depend on call order.
 
 mod rpc_stub;
 

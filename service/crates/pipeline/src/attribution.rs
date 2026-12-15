@@ -1,6 +1,5 @@
-//! Trade attribution, ported from server/src/attribution.ts: turn a venue's
-//! honest UNKNOWN into a provable label from what the transaction entered
-//! through (`tx.to`):
+//! Trade attribution: turn a venue's honest UNKNOWN into a provable label
+//! from what the transaction entered through (`tx.to`):
 //!
 //!   the venue itself (an entry point without a router name) → DIRECT
 //!   the venue's own periphery (an entry point with a name)  → ROUTER + name
@@ -10,9 +9,9 @@
 //!   anything else                                           → stays UNKNOWN
 //!
 //! Only UNKNOWN trades are touched (a venue with richer, log-based labels
-//! keeps them), and `to` becomes the transaction's initiator. Today's code
-//! looks each transaction up over RPC and leaves a trade UNKNOWN when the
-//! lookup fails; the final block carries every transaction header, so here
+//! keeps them), and `to` becomes the transaction's initiator. The TS code
+//! looked each transaction up over RPC and left a trade UNKNOWN when the
+//! lookup failed; the final block carries every transaction header, so here
 //! the lookup can't fail.
 
 use std::collections::HashMap;
@@ -29,7 +28,7 @@ pub struct Attributor {
 
 impl Default for Attributor {
     fn default() -> Self {
-        // Today's tables, read from the file generated from them (mpamm-registry).
+        // The tables, read from `attribution.json` (mpamm-registry).
         let t = mpamm_registry::attribution::attribution();
         Self { routers: t.routers.clone(), mev: t.mev.clone(), operators: t.operators.clone() }
     }

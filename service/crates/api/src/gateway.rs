@@ -1,4 +1,5 @@
-//! The subscription gateway (today's `SubscriptionGateway`, stream-v2.ts).
+//! The subscription gateway: each `/stream` topic's messages, fanned out to
+//! its subscribers.
 //!
 //! - Every topic's message is serialized once, compressed at most once, and
 //!   the same bytes go to every subscriber of that topic.
@@ -11,7 +12,7 @@
 //! - A subscriber's unsent bytes are bounded. One that falls 256 KB behind is
 //!   cut; its browser reconnects and resynchronizes from REST. A stalled peer
 //!   that is never cut keeps every frame in our memory: that OOM-killed
-//!   today's service once (2026-07-29).
+//!   the TypeScript service once (2026-07-29).
 //! - A snapshot compressing on subscribe holds that subscriber's later frames
 //!   behind it, so no update can arrive before the snapshot it follows.
 //!
@@ -909,8 +910,8 @@ pub(crate) async fn pump(gateway: Gateway, mut rx: tokio::sync::broadcast::Recei
 
 #[cfg(test)]
 mod tests {
-    //! Ports of today's `localPeer` tests (stream-v2.test.ts): the gateway
-    //! driven directly, every peer's writer collecting what it would send.
+    //! The gateway driven directly through `LocalPeer`s, every peer's writer
+    //! collecting what it would send.
     use std::collections::BTreeMap;
 
     use mpamm_types::{DailyVolume, Fill, FillCategory, QuoteRow, Side, VenueDaily};

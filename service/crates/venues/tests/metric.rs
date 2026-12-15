@@ -1,7 +1,6 @@
-//! Metric, both generations, ported from server/src/venues/__tests__/
-//! metric.decode.test.ts and metric.discovery.test.ts: real recorded logs
-//! (fixtures/metric.json) decode to the same trades, and discovery admits,
-//! holds, merges and quotes as today against a stubbed chain.
+//! Metric, both generations: real recorded logs (fixtures/metric.json)
+//! decode to the TS adapter's trades, and discovery admits, holds, merges
+//! and quotes as it did, against a stubbed chain.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -32,7 +31,7 @@ use mpamm_venues::{
 };
 use serde_json::Value;
 
-const FIXTURE: &str = include_str!("../../../../server/src/venues/__tests__/fixtures/metric.json");
+const FIXTURE: &str = include_str!("fixtures/metric.json");
 
 fn fx() -> Value {
     serde_json::from_str(FIXTURE).unwrap()

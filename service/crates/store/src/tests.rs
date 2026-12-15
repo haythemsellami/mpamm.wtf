@@ -128,9 +128,8 @@ fn keys(fills: &[Fill]) -> Vec<(String, u64, i64)> {
     fills.iter().map(|f| (f.venue_id.clone(), f.block_number, fill_log_index(&f.id))).collect()
 }
 
-// server/src/__tests__/fills-order.test.ts: one second, three blocks; block
-// 598 holds two transactions and a two-log one. Tx hashes run against chain
-// order, so an id sort fails.
+// One second, three blocks; block 598 holds two transactions and a two-log
+// one. Tx hashes run against chain order, so an id sort fails.
 #[test]
 fn same_second_trades_come_newest_first_by_block_then_log_index() {
     let trades = [

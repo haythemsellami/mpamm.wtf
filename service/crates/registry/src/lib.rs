@@ -1,6 +1,6 @@
 //! The market registry: tokens, base assets and tracked pairs, from
-//! `shared/registry.json`, the same file today's TypeScript server and web
-//! read. Compiled in, so a build and its registry can't diverge.
+//! `shared/registry.json`, the same file the dashboard reads. Compiled in,
+//! so a build and its registry can't diverge.
 //!
 //! The helpers answer exactly as `shared/src/index.ts` does (checked against
 //! its recorded answers in `tests/golden.json`): `pair_for` returns the first

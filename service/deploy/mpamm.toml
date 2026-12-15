@@ -14,9 +14,9 @@ cpu = 0
 reader_cpu = 0
 # The dashboard served beside the API (web/dist, copied to the host).
 web_dist = "/var/lib/mpamm/web/dist"
-# One depth pass a second at most, as today's production runs it: the node's
-# RPC has 4 cores, and with every venue quoting each block they are the
-# bottleneck (realtime quotes come first).
+# One depth pass a second at most, the cadence mpamm.wtf has always run: depth
+# passes share the in-process EVM's threads (evm_threads) with every block's
+# quotes (realtime quotes come first).
 depth_min_interval_ms = 1000
 # The archive pool, first choice first. The environment file names the two
 # hosted archives the other way round from the order chosen on 2026-11-28: the
@@ -30,7 +30,7 @@ archive_backup_url_env = "MPAMM_ARCHIVE_RPC_URL"
 # once mpamm.local.env holds MPAMM_REPLICA_URL and the bucket's keys;
 # until then health reports `replication_down` ("no replica URL").
 litestream = "/var/lib/mpamm/bin/litestream"
-# In-process quoting (M17; docs/runbooks.md → In-process quoting): every
+# In-process quoting (docs/runbooks.md → In-process quoting): every
 # venue's quote and depth reads run on monad-evm2 over the state mirror, never
 # on the node's RPC. The EVM's threads, shared by every venue (the code's
 # default is 4):

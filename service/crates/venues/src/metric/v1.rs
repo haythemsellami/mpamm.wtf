@@ -1,6 +1,6 @@
-//! Metric v1, the LIVE deployment (server/src/venues/metric-v1.ts; since
-//! 2026-09-15, first swap 2026-10-04). An oracle-anchored bin AMM,
-//! permissionless: anyone can run a pool on Metric's factory.
+//! Metric v1, the LIVE deployment (since 2026-09-15, first swap 2026-10-04).
+//! An oracle-anchored bin AMM, permissionless: anyone can run a pool on
+//! Metric's factory.
 //!
 //!   Factory.nextPoolIdx()/idxToPool(i)   → the full pool set (enumerable)
 //!   Pool.getImmutables()                 → token layout (admission)
@@ -21,7 +21,7 @@
 //! and decoded; live = priceable right now, what will be quoted.
 //!
 //! A pool the factory announces mid-stream (`PoolCreated`) holds the block
-//! until a discovery pass has decided it: today's decode re-runs discovery on
+//! until a discovery pass has decided it: the TS decode re-ran discovery on
 //! the spot, but decode here reads no chain, so the block waits for the next
 //! pass (which also grows the watch set with the pool, if admitted).
 

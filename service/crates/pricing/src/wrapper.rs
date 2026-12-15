@@ -1,8 +1,8 @@
 //! ERC-4626 rates of the wrapped xStocks (`convertToAssets(1 share)`), read
-//! from the node every minute, ported from server/src/wrapper-rates.ts. A
-//! failed read keeps the last good rate for 5 minutes; after that the pair
-//! has no reference (never a guessed rate). Reads may overlap: each is
-//! stamped when sent, and an answer older than the one on record is dropped.
+//! from the node every minute. A failed read keeps the last good rate for 5
+//! minutes; after that the pair has no reference (never a guessed rate).
+//! Reads may overlap: each is stamped when sent, and an answer older than
+//! the one on record is dropped.
 
 use std::{
     collections::HashMap,

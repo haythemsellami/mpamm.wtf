@@ -1,7 +1,6 @@
-//! ThogAMM, ported from server/src/venues/thogamm.ts: one inventory-funded
-//! ERC-7815 pool behind the TAKERBOT proxy, quoting many tokens against each
-//! other. A fill names its two tokens, so a market is found by token pair,
-//! not by pool.
+//! ThogAMM: one inventory-funded ERC-7815 pool behind the TAKERBOT proxy,
+//! quoting many tokens against each other. A fill names its two tokens, so a
+//! market is found by token pair, not by pool.
 //!
 //! ONE PROXY, TWO BUSINESSES, AND ONLY ONE OF THEM IS THIS VENUE. Only
 //! `MakerSwapExecuted` is this pool's settled volume. The proxy's
@@ -11,7 +10,7 @@
 //!
 //! The pool's token set changes on chain (`MakerTokenAdded`/`Retired`), and
 //! the proxy upgrades often (an ABI change would silently match nothing).
-//! Today's adapter re-reads the registry from chain when either appears.
+//! The TS adapter re-read the registry from chain when either appeared.
 //! Decode reads no chain here, but runs once per final block in order, so it
 //! applies the token events themselves: the indexed token is all it needs,
 //! and the decode table keeps the registry's decimals, which discovery

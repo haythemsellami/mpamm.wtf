@@ -5,9 +5,7 @@ Monad node. nginx puts it on the internet over TLS, and Litestream copies its SQ
 database to object storage as it changes. This page is the host's setup: what runs where,
 the proxy, the files and settings, and how a build gets there. Running it (health, alerts,
 history repairs, restores) is in [runbooks.md](runbooks.md), the design in
-[architecture.md](architecture.md). The TypeScript service on Railway, which serves
-`mpamm.wtf` until the switch-over and stays the standby after it, is in
-[legacy/deploy.md](legacy/deploy.md).
+[architecture.md](architecture.md).
 
 The repo is public: the host's name and addresses, and every RPC URL and key, stay out of
 it. Commands write the host as `<node-host>`, an entry in the operator's ssh config.
@@ -19,9 +17,8 @@ it. Commands write the host as `<node-host>`, an entry in the operator's ssh con
 | Monad full node | `monad-bft`, `monad-execution`, `monad-rpc` (DevOps' units) | Execution publishes the Execution Events ring (`--exec-event-ring`, on hugetlbfs); the service reads it at `/var/lib/hugetlbfs/user/monad/pagesize-2MB/event-rings/monad-exec-events` by default. JSON-RPC on `127.0.0.1:8080` serves discovery, the state mirror's reads and gap repairs, and keeps about 17 hours of blocks. Setup: [architecture.md](architecture.md) → *Node configuration* |
 | `mpamm.service` | `/var/lib/mpamm/bin/mpamm`, as `mpamm` | Everything else in one process: the ring reader on its own core, the commit pipeline, in-process quoting on `monad-evm2`, one SQLite writer, and on `127.0.0.1:8787` the REST API, the `/stream` WebSocket, `/api/depth/stream` (server-sent events) and the dashboard (`web/dist`) |
 | Litestream | `/var/lib/mpamm/bin/litestream`, the service's child | The database's write-ahead log copied to an S3-compatible bucket about once a second; its metrics on `127.0.0.1:9091` |
-| TLS proxy | nginx on ports 80 and 443 (DevOps') | `beta.mpamm.wtf` since 2026-12-14; `mpamm.wtf` and `www.mpamm.wtf` at the switch-over |
+| TLS proxy | nginx on ports 80 and 443 (DevOps') | `beta.mpamm.wtf` since 2026-12-14; `mpamm.wtf` and `www.mpamm.wtf` at the cutover |
 | Hosted RPC | Providers | The archive pool (history repairs, a catch-up past the node's history) and the hot node (fallback mode). Their URLs carry keys and exist only in the unit's environment |
-| Railway | The TypeScript service (`server/`) | `mpamm.wtf` until the switch-over, then the standby ([legacy/deploy.md](legacy/deploy.md)) |
 
 The host's firewall opens only the proxy's ports, the node's P2P ports and ssh. Everything
 else listens on loopback, the service included.
@@ -38,18 +35,18 @@ setting. What the proxy must do:
   untouched: a client must offer `mpamm.v2.gzip` or `mpamm.v2.json`, or the service answers
   400. The service pings each viewer every 30 s and cuts one that misses a ping, so the
   proxy's read and send timeouts must sit well above 30 s (3,600 s was asked for).
-- **Never buffer or compress `/api/depth/stream`.** It is server-sent events, today's depth
-  route (the dashboard takes the same curves as a `depth` topic on `/stream`). The service
-  sends `X-Accel-Buffering: no` and `Cache-Control: no-cache, no-transform`, and a
-  `: keepalive` comment every 15 s.
+- **Never buffer or compress `/api/depth/stream`.** It is server-sent events: the curves
+  of the `depth` topic on `/stream`, which the dashboard uses, for clients that read them
+  over plain HTTP. The service sends `X-Accel-Buffering: no` and `Cache-Control: no-cache,
+  no-transform`, and a `: keepalive` comment every 15 s.
 - **Leave REST and the dashboard's files as the service sends them.** The service
   compresses them itself (Brotli or gzip at quality 4: REST answers from 1 KB, the
   dashboard's files except images, never the SSE route). REST answers carry a weak `ETag`
   and, where a route needs one, their own `Cache-Control`; the dashboard's files carry
   `Last-Modified` only. The stream compresses its own frames, once per topic
   (`mpamm.v2.gzip`).
-- **Add HSTS.** The service sends no `Strict-Transport-Security`; production sends
-  `max-age=31536000; includeSubDomains`, so the proxy must send the same before `mpamm.wtf`
+- **Add HSTS.** The service sends no `Strict-Transport-Security`; `mpamm.wtf` already sends
+  `max-age=31536000; includeSubDomains`, so the proxy must send the same before the name
   moves.
 
 A minimal nginx site that does this (the certificate lines are whatever its ACME client
@@ -102,7 +99,7 @@ Everything the service owns is under `/var/lib/mpamm`, owned by `mpamm`:
   bin/mpamm          the service: what mpamm.service runs
   bin/mpamm-tools    the operator tools (service/README.md lists them)
   bin/litestream     the pinned copier (service/scripts/fetch-litestream.sh)
-  bin/mpamm-reader   the phase-1 reader, installed by hand (diagnostics)
+  bin/mpamm-reader   the ring reader for diagnostics, installed by hand
   mpamm.toml         settings, from service/deploy/mpamm.toml
   litestream.yml     the copier's settings, from service/deploy/litestream.yml
   mpamm.env          secrets: DevOps', root-only (the archive URLs)
@@ -237,7 +234,7 @@ rolled back. The script needs only ssh and the two grants above.
 | `FORCE_WEB=1` | Deploy a `web/dist` older than `web/src`, `web/index.html`, `web/public` or `shared/src` (refused otherwise) |
 | `TIMEOUT` | Seconds the new build has to become healthy (60) |
 | `PORT` | The service's local port for the check (8787) |
-| `HEALTH=reader` | Check the phase-1 reader's `health.json` instead |
+| `HEALTH=reader` | Check `mpamm-reader`'s `health.json` instead |
 
 Two things a rollback can't fix, both in [runbooks.md](runbooks.md) → *Deploy and roll
 back*: a hand-started run left on the port (stop it first), and a venue whose discovery
@@ -266,32 +263,29 @@ unset or uploads stall).
 
 **Never start the service on an empty database.** A service that finds no file creates an
 empty one, starts at the newest block and replays every venue's lifetime from the archives,
-which brings back trades and volume but not the gas, live markouts and markout curves
-today's history holds. So on a new host the database goes in place before the first deploy
-(which starts the unit): migrated from production, or restored from the replica.
+which brings back trades and volume but not the gas, live markouts and markout curves the
+stored history holds. So on a new host the database goes in place before the first deploy
+(which starts the unit), restored from the replica (below).
 
-To seed it from production, take a consistent `VACUUM INTO` snapshot of the TypeScript
-service's database on Railway ([legacy/deploy.md](legacy/deploy.md) → *Seeding or restoring
-`/data` from a snapshot*, step 2), copy it to the host with its `sha256sum` checked on both
-ends, and migrate it while the service is stopped:
+The host's database was migrated on 2026-11-27 from the previous (TypeScript) service's
+16:09 UTC snapshot, with the service stopped:
 
 ```bash
 ssh <node-host> 'sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools migrate --from /tmp/v1.db --to /var/lib/mpamm/data/mpamm.db'
 ```
 
-`migrate` reads the TypeScript service's schema 3, read-only, and refuses a target that
-already has a cursor. It verifies every trade's id, USD, amounts and markouts and the daily
-tables row for row. It keeps every meta key under `v1:`, so the history repairs production
-applied are adopted rather than run again, and production's fills cursor becomes the commit
-cursor: the service resumes at the block after it, from the ring or over RPC. Migrated gas
-days are marked `estimate`, and the snapshot's own day becomes `mixed` as the service adds
-exact gas to it. To replace a database, move the old one aside with its `-wal` and `-shm`
-(never delete it), and point `MPAMM_REPLICA_URL` at a new path before starting: a replaced
-database must not continue the old replica.
+`migrate` reads that service's schema 3, read-only, and refuses a target that already has a
+cursor. It verifies every trade's id, USD, amounts and markouts and the daily tables row for
+row. It keeps every meta key under `v1:`, so the history repairs that service applied are
+adopted rather than run again, and its fills cursor becomes the commit cursor: the service
+resumes at the block after it, from the ring or over RPC. Migrated gas days are marked
+`estimate`, and the snapshot's own day becomes `mixed` as the service adds exact gas to it.
+The service has costed every block since; migrating again would start a new file whose gas
+is estimated up to the new snapshot.
 
-The host's database was migrated from production's 2026-11-27 16:09 UTC snapshot, and the
-service has costed every block since. Migrating again would start a new file whose gas is
-estimated up to the new snapshot.
+To replace a database, move the old one aside with its `-wal` and `-shm` (never delete it),
+and point `MPAMM_REPLICA_URL` at a new path before starting: a replaced database must not
+continue the old replica.
 
 Replication is on once `mpamm.local.env` holds `MPAMM_REPLICA_URL` and the bucket's keys
 (`mpamm.toml` already names the binary): restart, then check that health's `replication`
@@ -311,17 +305,15 @@ Vite proxies `/api` and `/stream` to it (`BACKEND_URL` to point it elsewhere):
 ```bash
 (cd service && cargo run -p mpamm-api --example fake)   # API on :8787
 npm -w web run dev                                      # http://localhost:5173
-npm -w web run test:e2e:rust                            # the browser suite on a fake API of its own, as CI runs it
+npm -w web run test:e2e                                 # the browser suite on a fake API of its own, as CI runs it
 ```
 
 Building and testing the crates, and every `mpamm-tools` command: [service/README.md](../service/README.md).
 
-## Switch-over and the standby
+## The cutover
 
-`beta.mpamm.wtf` has been served by the host since 2026-12-14; `mpamm.wtf` and
-`www.mpamm.wtf` still point at Railway. The switch-over adds both names to the proxy with
-their certificate, then moves their DNS to the host; the TypeScript service stays on Railway
-as the standby. Rolling back is DNS pointed at Railway again ([runbooks.md](runbooks.md) →
-*Host loss*). Until then a venue or pricing change lands on both sides, and
-`service/scripts/parity-loop.sh` diffs the two every 4 hours ([runbooks.md](runbooks.md) →
-*Parity while both run*).
+`beta.mpamm.wtf` has been served by the host since 2026-12-14. The cutover adds `mpamm.wtf`
+and `www.mpamm.wtf` to the proxy with their certificate, then moves their DNS to the host;
+rolling it back is moving the DNS back. Until then, `service/scripts/parity-loop.sh` diffs
+the service against `mpamm.wtf`'s public API every 4 hours ([runbooks.md](runbooks.md) →
+*Parity before the cutover*).

@@ -1,6 +1,6 @@
 //! `gas-day`: one UTC day's quote-update gas per venue, recounted from the
-//! node's receipts and set beside what a database stored for that day (the
-//! M6 / M8 gate: exact gas equal to an independent chain recount).
+//! node's receipts and set beside what a database stored for that day: exact
+//! gas must equal an independent chain recount.
 //!
 //! The pipeline costs a transaction from its header while it commits (gas
 //! limit × the price its type pays, `FinalTxn::cost_wei`). The recount reads
