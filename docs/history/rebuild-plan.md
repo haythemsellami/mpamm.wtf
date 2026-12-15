@@ -48,7 +48,7 @@ replays read the hosted archives (their URLs in the unit's env file since 2026-1
 | M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | — | Shadow run under `mpamm.service` since 11-30; 7-day count and parity loop stopped 12-02 (the beta replaces them) |
 | M9 | Quote engine | 3 | M3, M4 | — | Built, with depth curves |
 | M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | — | All 11 ported and identical; p90 over local `monad-rpc` hit 95–120 ms (450 ms/block across 4 cores) → solved by M17 |
-| M17 | Zero-RPC quoting (`CallExecutor` + `monad-evm2` `StateMirror`) | 3 | M10 | — | In progress (promoted 2026-12-14): the ring copies state diffs, quote reads route per venue, and `mpamm-evm` is wired in behind `evm_venues` (empty); all 11 venues identical in process and on the node at one block (12-14). Next: ThogAMM + Uniswap v4 in process on the host under full shadow parity |
+| M17 | Zero-RPC quoting (`CallExecutor` + `monad-evm2` `StateMirror`) | 3 | M10 | — | In progress (promoted 2026-12-14): the ring copies state diffs; all 11 venues identical in process and on the node at one block (12-14), and every venue quotes in process with no RPC quote fallback (12-15; the shadow check is an optional diagnostic, off by default). Next: on the host, the mirror's node reads flat once warm, `monad-rpc` idle, and each venue's quote p90 |
 | M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported, byte budget locked; REST parity converging (leaderboards) |
 | M12 | Frontend on the service | 4 | M11, M17 | — | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream (11-29), today's protocol kept (11-30); 200 ms latency target waits on M17 |
 | M13 | Data migration and replication | 4 | M8 | object storage bucket | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; a replay through the hosted archives identical (12-01); the bucket left |
@@ -543,7 +543,7 @@ logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
       the call, so cooldowns and revert classifiers can't tell the executors apart. `quote-at`
       on the public node matched the base build's rows at the same block for all 11. Fallback
       mode now also starts depth passes on the hosted heads (a watched curve used to freeze
-      until the ring came back)
+      until the ring came back), until 2026-12-15, when fallback mode stopped quoting
 - [x] Extend `mpamm-ring`. Done 2026-12-14: the SDK's recorded snapshot (30 re-executed
       blocks, 14,246 storage writes, 25,530 account accesses) replays with every slot's
       writes and every account's balance and nonce chaining from one access to the next,
@@ -585,7 +585,8 @@ logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
         tokens are followed by slot; Uniswap v4's `PoolManager` whole (0.74 swaps a block).
         A `code_hash` the ring reports that the base disagrees with has the base read the
         account again; an account created in a proposal or named by an EIP-7702
-        authorization is answered by the node until a final block, never served stale
+        authorization is left unanswered until a final block (answered by the node until
+        2026-12-15), never served stale
   - [x] `EvmExecutor`: `MonadEvmFactory` + `MonadHardfork::from_chain_and_timestamp(143, ts)`,
         `tx.origin == caller == spec.from.unwrap_or(Address::ZERO)`, each call's own gas
         (`CALL_GAS = 8_000_000`), base fee 0 and no nonce, balance or fee checks, state
@@ -600,14 +601,31 @@ logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
   - [x] Fail-closed invalidation on a ring gap, expired payload, record error or reopen
         (`Output::Lost`), a final block the ring couldn't deliver (`Output::Missing`) and
         entering fallback mode, and async shadow parity sampling (`evm_shadow_sample`, calls
-        and storage reads, one check per venue at a time: a `quote.evm.mismatch` note, the
-        `evm_mismatch` alert, and the venue back on `RpcExecutor` until a restart; out of
-        gas on one side only is a difference, the node's other errors aren't compared)
-- [ ] Enable `evm_venues = ["thogamm", "uniswap-v4"]` in `mpamm.toml` with 100% shadow parity
-      on staging/beta for 24 h; verify 0 mismatches and measure `monad-rpc` CPU drop and
-      quote p90
-- [ ] Enable `EvmExecutor` for all 11 venues, lower `evm_shadow_sample` to 1%, and move
-      freed `monad-rpc` CPU cores into `mpamm`'s `rayon` pool
+        and storage reads, one check per venue at a time: a `quote.evm.mismatch` note and
+        the `evm_mismatch` alert; out of gas on one side only is a difference, the node's
+        other errors aren't compared). Until 2026-12-15 a difference also sent the venue
+        back to `RpcExecutor` until a restart
+- [x] In-process quoting as the only live path, for all 11 venues at once (decided
+      2026-12-15, replacing the staged rollout of ThogAMM and Uniswap v4 first behind
+      `evm_venues` under full shadow parity). Done 2026-12-15: `evm_venues` is gone (a host
+      file that still sets it fails to boot), every venue reads through `EvmExecutor`, and
+      nothing answers a quote over RPC: a batch the mirror can't answer whole (warming, no
+      view of the block, a failed read) fails `NotReady` and the venue misses that block,
+      its cold keys still followed, with no Uniswap v4 leg cooled and no outage latch
+      tripped. The node is read only to hydrate the mirror, pinned to a block hash, each
+      unfollowed key at most once per pass and thread (a scratch cache on the view, never
+      written to the base), and `/api/health` counts `evm.mirror.unfollowedReads` beside
+      `baseReads` and each venue's `unserved` reads. `evm_shadow_sample` defaults to 0
+      (a diagnostic whose differences are reported, never rerouted), `evm_threads = 6` on
+      the host, and fallback mode commits trades from the hosted node while quotes and
+      depth curves pause with the ring. `evm-parity` warms the mirror over up to 5 rounds
+      before it compares, and asks the node at most 500 calls at a time. On the public
+      nodes (blocks 131,005,797 to 131,011,777) it matched all 11 venues in process, each
+      warm within 4 rounds: ThogAMM's 1,224 calls and 330 rows (its warming pass made 268
+      reads of the node) and Uniswap v4's 160 legs and 55 rows (4,022 slots)
+- [ ] On the host: `evm.mirror.baseReads` and `unfollowedReads` flat once warm and
+      `monad-rpc` idle between discovery passes; each venue's quote p90; `evm-parity` for
+      all 11 at a host block, and the shadow check at 1.0 for the 24 h gate
 
 **Done when:** all 11 venues quote via `monad-evm2` with 0 shadow parity mismatches over
 24 h, per-venue quote p90 ≤ 60 ms (target single-digit ms), and local `monad-rpc` is idle
@@ -827,8 +845,10 @@ production for a while; `mpamm.wtf` moves to it after.
         before Litestream's final sync (fixes 10 s shutdown hang when `MPAMM_HOT_RPC_URL` is set)
   - [x] Return 200 (degraded/fallback) on `/api/health` while fallback mode is actively
         committing/quoting so `deploy.sh` does not auto-rollback deploys during node outages
+        (committing only since 2026-12-15, when fallback mode stopped quoting)
   - [x] Switch `Depth` and ERC-4626 wrapper-rate refresh to `hot` RPC during fallback mode,
-        guard `cursor == 0`, and bound fallback feed backpressure
+        guard `cursor == 0`, and bound fallback feed backpressure (depth no longer since
+        2026-12-15: it pauses with the ring)
   - [x] Fix `replace_history_day` to clear stale `markouts_bps`/`curve_bps` when decoded
         price/side/market changed, re-fetch in `history::Executor` if `venue.watch()` grows
         mid-day, and advance migrated `history_trades_from` past v1's partial retention day

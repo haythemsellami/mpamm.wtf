@@ -18,7 +18,7 @@ One file (or directory) under `service/crates/venues/src/`, implementing
 | `discover` | Reads the chain (`ChainCx`: the local node, the registry) | Runs at boot (retried until it succeeds) and every 10 min, and at once when a block holds on `NotReady` (5 s debounce). It MERGES into the venue's state, never replaces it |
 | `watch` | What the reader copies out of each block: log addresses with topic filters, and addresses whose calldata is kept | Must cover every log `decode` and the gas rules read. `NotReady` while discovery hasn't resolved it |
 | `decode` | One final block → trades (`DecodeCx`: registry, a pricer as of the block's time, the venue's durable state) | Pure: no chain reads. Emit only registered pairs (`registry.pair_of`). Ids `venue-txHash-logIndex` with the block-level log index. Skip one malformed log; return `Err` only when the block as a whole can't be decoded |
-| `quote` | One proposed block → quote rows (`QuoteCx`: `exec` [`CallExecutor`], registry, a frozen reference, the block) | Every read goes through `cx.exec` at `cx.block`: `chain::quote_many()` for calls of one kind, or `chain::spec()` → `cx.exec.call_batch()` → `CallOutcome::into_result()` → `chain::returns()` for a mixed batch (raw storage words: `cx.exec.storage_batch()`), each call with the explicit `CALL_GAS` (8M). `QuoteCx` has no node client (`call()` / `call_many()` on `Rpc` are discovery's). Today `RpcExecutor` runs the reads; M17 moves live quoting in-process (`monad-evm2` over `StateMirror`) and keeps `RpcExecutor` for warming, gaps, fallback mode, and CLI tools. Every leg failing is `Err` (`quote_health::check_outage`) |
+| `quote` | One proposed block → quote rows (`QuoteCx`: `exec` [`CallExecutor`], registry, a frozen reference, the block) | Every read goes through `cx.exec` at `cx.block`: `chain::quote_many()` for calls of one kind, or `chain::spec()` → `cx.exec.call_batch()` → `CallOutcome::into_result()` → `chain::returns()` for a mixed batch (raw storage words: `cx.exec.storage_batch()`), each call with the explicit `CALL_GAS` (8M). `QuoteCx` has no node client (`call()` / `call_many()` on `Rpc` are discovery's). Live, the reads run in process (`monad-evm2` over `StateMirror`, M17) and never over RPC; `RpcExecutor` runs them for the CLI tools. Every leg failing is `Err` (`quote_health::check_outage`) |
 | `markets` | Markets it quotes | Merge-only like discovery |
 | `entry_points` | Contracts takers enter through (attribution) | `router: None` = the venue itself |
 | `gas_sources` | Which transactions are its quote updates | See *Gas* |
@@ -29,6 +29,9 @@ One file (or directory) under `service/crates/venues/src/`, implementing
 - `VenueError::NotReady`: the venue can't say yet (a pool it hasn't discovered, a
   Take no seen event or discovery answer settles). The block HOLDS (nothing of it is
   written), rediscovery runs, and the block is read again.
+- `NotReady` from `cx.exec` in `quote()` means the state mirror can't answer that batch
+  yet (warming, or it lost events): the venue misses the block and nothing holds.
+  Propagate it before anything cools a leg or trips an outage latch; no call failed.
 - `VenueError::Decode`: the block as a whole failed; it holds and is retried.
 - Never swallow an error that would silently undercount trades; never fail a block
   for one malformed log.

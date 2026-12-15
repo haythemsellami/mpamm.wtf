@@ -25,17 +25,17 @@ Access on the host is limited to running commands as `mpamm` and
 block is held, under 30 s); `held` (held 30 s or more: 503); `stalled` (no ring event
 for `stall_secs`: 503); `no_ring` (the ring can't be opened: 503); `fallback` (the ring
 is down or stalled but fallback mode does its work: a final block committed in the last
-30 s and a hosted head quoted in the last 5 s; 200, so `deploy.sh` keeps a deploy made
-during a node outage).
+30 s; 200, so `deploy.sh` keeps a deploy made during a node outage, though quotes wait for
+the ring).
 
 | Alert | Means | Do |
 | --- | --- | --- |
-| `node_behind` | No execution event for 2 s | Check the node (`monad-execution`, `monad-bft`). With `MPAMM_HOT_RPC_URL` set, fallback mode takes over after 5 s (see *Fallback mode*); without it, quotes and trades wait on the node |
+| `node_behind` | No execution event for 2 s | Check the node (`monad-execution`, `monad-bft`). Quotes wait for its ring either way. With `MPAMM_HOT_RPC_URL` set, fallback mode counts trades from the hosted node after 5 s (see *Fallback mode*); without it, trades wait too |
 | `ring_lag` | The reader trails the ring by 500k events (the ring holds ~2^21) | The reader's core is starved: check the CPU pin (`reader_cpu`) and what else runs there |
 | `unrepaired_gap` | A block the ring lost can't be read over RPC | Read `pipeline.held`. A block older than the node's history (it starts at its last state sync) needs the archive URL (`archive_url_env`). The pipeline holds; it never skips |
 | `no_final_commit` | Nothing committed for 3 s | With `node_behind`: the node. Alone: read `pipeline.held` and the notes (a venue `NotReady` asks for a rediscovery at once, then holds) |
-| `venue_outage` | A venue published no quote in a minute | The message counts the minute's jobs. `failed`: `quotes.<venue>.lastError` names the cause (a revert names its reason). Only `late` (past the deadline) or `busy` (its previous job still running): no error, its reads are too slow for the deadline. Time it alone with `mpamm-tools quote-at`; if the venue is running via `RpcExecutor`, `concurrent requests limit` errors mean `monad-rpc`'s `eth_call` pool is saturated (`monad-rpc` defaults: 1,000 concurrent, 2 executor threads). If running via `EvmExecutor`, check CPU contention on the EVM `rayon` pool or repeated cold-hydration stalls. Its trades still decode |
-| `evm_mismatch` | The shadow check (`evm_shadow_sample`) saw a call or storage read answered in process differ from the local node's answer (`quote.evm.mismatch`) | Never a 503: the venue already reads the node again, until a restart, so viewers see the node's quotes. Read `evm.mismatches` on health (block, read, both answers), take the venue out of `evm_venues` before the next deploy, and see *In-process quoting* |
+| `venue_outage` | A venue published no quote in a minute | The message counts the minute's jobs. `failed`: `quotes.<venue>.lastError` names the cause (a revert names its reason; a `state mirror warming …` or `state mirror has no view …` reason means the mirror can't answer it yet, see *In-process quoting*). Only `late` (past the deadline) or `busy` (its previous job still running): no error, its calls are too slow for the deadline. Time it alone in process with `mpamm-tools evm-parity --venues <id>` (`evmRunMs`), and check CPU contention on the EVM's threads (`evm_threads`). Its trades still decode |
+| `evm_mismatch` | The shadow check (`evm_shadow_sample`, off by default) saw a call or storage read answered in process differ from the local node's answer (`quote.evm.mismatch`) | Never a 503, and the venue keeps quoting in process, so its quotes may be wrong. Read `evm.mismatches` on health (block, read, both answers) and see *In-process quoting* |
 | `replication_down` | The database isn't being copied off the host: replication off (no replica URL), the copier down for 30 s, a copier error in the last minute with no recovery since, or its position (or uploads) still for 2 min while the store commits | Read `replication` on health (`lastExit`, `lastError`) and the `replication.warn` notes. Never a 503: quotes and trades carry on. See *Replication and restore* |
 
 ## Deploy and roll back
@@ -99,68 +99,80 @@ whose history starts after the cursor needs the archive URL.
 
 With `MPAMM_HOT_RPC_URL` in `mpamm.local.env`, the service switches to the hosted hot node by
 itself when the local node goes quiet for 5 s, its ring can't be read (a node upgrade this
-build doesn't know), or it trails the hosted head by more than 10 blocks for 30 s: `StateMirror`
-is invalidated, quotes and depth curves switch to `RpcExecutor` on the hosted node, so do
-the wrapper-rate reads, final blocks are read over RPC (gas stays exact; at most 400 heights
-queued ahead of the commit cursor, and an empty database starts at the hosted node's
-finalized block), and discovery asks it. It switches back after 10
-healthy seconds on the ring (and `StateMirror` re-warms at the next finalized block). `/api/health`
-→ `fallback` (and the `fallback_mode` alert) while it's on, and `status: fallback` with 200
-while it commits and quotes; notes `fallback.enter` / `fallback.exit`.
+build doesn't know), or it trails the hosted head by more than 10 blocks for 30 s: final
+blocks are read over RPC (gas stays exact; at most 400 heights queued ahead of the commit
+cursor, and an empty database starts at the hosted node's finalized block), so are the
+wrapper rates, and discovery asks it. Quotes and depth curves never switch: every venue
+runs in process on the ring's blocks, so they pause with the ring, and `StateMirror` is
+invalidated on entry. They resume with the ring's first fresh blocks, once a final block
+seeds the mirror again, and the service switches the rest back after 10 healthy seconds on
+the ring. `/api/health` → `fallback` (and the `fallback_mode` alert) while it's on, and
+`status: fallback` with 200 while it commits; notes `fallback.enter` / `fallback.exit`.
 Armed on the host since 2026-12-02: `fallback` on health is present (null means no URL), and
 `hotHead` follows the hosted node's head, a block or so behind the local ring's.
 
-- Nothing to do while it runs; fix the node. Viewers see quotes a few hundred ms later.
+- Nothing to do while it runs; fix the node. Viewers see the stall banner and no new
+  quotes, while trades keep counting at the hosted node's finality.
 - Node upgrades: upgrade the node, let the service run in fallback until the matching
   build is deployed, then deploy it (the ring is read again; fallback ends on its own).
-- Without the variable there is no fallback: a node outage stalls quotes and trades until
-  it's back (the pipeline holds; nothing is lost).
+  Quotes pause for the window.
+- Without the variable there is no fallback: a node outage stalls trades too until it's
+  back (the pipeline holds; nothing is lost).
 
 ## In-process quoting
 
-The venues in `evm_venues` (`mpamm.toml`, venue ids; empty by default) read their quotes
-and depth curves in process: `monad-evm2` runs their quoters' calls over the state
-mirror, which follows what those calls read from the ring ([architecture.md](architecture.md)
-→ *State mirror and `monad-evm2`*). Every other venue reads the local node, and so does an
-in-process call that reads something new (for a block or two, while the ring starts
-copying it) or comes after the mirror lost events (until the next final block).
-
-To move a venue in process:
-
-1. Quote it at the newest final block both ways. `evm-parity` compares every call
-   (return and revert bytes, errors as worded) and every row, and exits non-zero on any
-   difference:
-
-   ```bash
-   sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools capture-prices --out /tmp/prices.json
-   sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools evm-parity --venues thogamm --prices /tmp/prices.json
-   ```
-
-2. Add it to `evm_venues` in `service/deploy/mpamm.toml` with `evm_shadow_sample = 1.0`
-   (every in-process batch is sampled: the node answers it too, off the quote's path, one
-   check per venue at a time, and every call and storage read is compared), and deploy.
-3. Watch `evm` on health for a day: `mismatched` stays 0, and once the venue is warm
-   `byNode` grows only after the mirror loses events. Then lower `evm_shadow_sample` to
-   0.01.
+Every venue reads its quotes and depth curves in process: `monad-evm2` runs its quoters'
+calls over the state mirror, which follows what those calls read from the ring
+([architecture.md](architecture.md) → *State mirror and `monad-evm2`*). Nothing answers
+them over RPC. A batch the mirror can't answer whole fails `NotReady` (a `state mirror …`
+reason in `quotes.<venue>.lastError`) and the venue misses that block: while a call
+reads something new (for a block or two, while the ring starts copying it: after a start,
+for a new market), after the mirror lost events (until the next final block), or when a
+read of the node fails. The node is read only to fill the mirror: the base at a final
+block's hash, state not followed yet at the quoted block's hash, each key at most once per
+pass and EVM thread.
 
 ```bash
-curl -s 127.0.0.1:8787/api/health | jq '.evm | {mirror: (.mirror | {baseBlock, proposals, invalidations, lastInvalidation}), venues, mismatches}'
+curl -s 127.0.0.1:8787/api/health | jq '.evm | {shadowSample, mirror: (.mirror | {baseBlock, proposals, invalidations, lastInvalidation, baseReads, unfollowedReads, codeRereads}), venues, mismatches}'
 ```
 
-- **A difference sends the venue back to the node until a restart**: the `evm_mismatch`
-  alert (with the venue), a `quote.evm.mismatch` note, and the read (block, contract, call
-  selector or storage slot, both answers) in `evm.mismatches`. Running out of gas on one
-  side only is a difference; the node's other errors (a failed read, a revert it words its
-  own way) aren't compared. Take the venue out of `evm_venues` before the next deploy,
-  reproduce with `evm-parity --block <n>` at the block named while the node still holds
-  it, fix, and add it back.
+- Once warm, `venues[].unserved` stops growing, and `mirror.baseReads` (keys read into the
+  base) and `mirror.unfollowedReads` (keys read for calls still warming) grow only when a
+  quote reads state it never read before (a price moving into new ticks or levels) or after
+  an invalidation: steady quoting reads nothing from the node. `unserved` counts reads left
+  without an answer, `cold` the calls that found state the mirror doesn't follow yet. A venue
+  whose `unserved` keeps growing while the rest are warm says why in its `lastError`.
 - `evm.mirror.invalidations` and `lastInvalidation` count and name what the mirror lost (a
   ring gap, a record error, a final block the ring couldn't deliver, fallback mode).
-  Nothing to do: in-process venues read the node until the next final block seeds it.
-- `evm_threads` (default 4) sizes the EVM's own thread pool. A pass past its deadline stops
-  at its next read, and one pass per venue at a time reads state the mirror doesn't follow
-  yet (another job's calls that need it count in `byNode` and `cold`), so warming never
-  stacks reads of the node on the pool.
+  Nothing to do: quotes resume once the next final block seeds it.
+- `evm_threads` (4 by default, 6 in `service/deploy/mpamm.toml`) sizes the EVM's own thread
+  pool. A pass past its deadline stops at its next read, and one pass per venue at a time
+  reads state the mirror doesn't follow yet (another job's calls that need it count in
+  `unserved` and `cold`), so warming never stacks reads of the node on the pool.
+
+To check venues against the node (a new venue, an engine or node upgrade, a quote that
+looks wrong), quote them at the newest final block both ways. `evm-parity` compares every
+call (return and revert bytes, errors as worded) and every row, and exits non-zero on any
+difference or a venue that never warms:
+
+```bash
+sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools capture-prices --out /tmp/prices.json
+sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools evm-parity --venues thogamm --prices /tmp/prices.json
+```
+
+`evm_shadow_sample` (0 by default) is a diagnostic: the node answers that fraction of the
+batches answered in process too, off the quote's path, one check per venue at a time, and
+every call and storage read is compared. Each sample is `eth_call`s on `monad-rpc`, so set
+it in `service/deploy/mpamm.toml` (1.0 samples every batch) for a deploy you watch, then
+back to 0.
+
+- **A difference is reported, never rerouted**: the `evm_mismatch` alert (with the venue),
+  a `quote.evm.mismatch` note for the venue's first, and the latest 20 reads that differed
+  (block, contract, call selector or storage slot, both answers) in `evm.mismatches`. The
+  venue keeps quoting in process. Running out of gas on one side only is a difference; the
+  node's other errors (a failed read, a revert it words its own way) aren't compared.
+  Reproduce with `evm-parity --block <n>` at the block named while the node still holds it,
+  fix the mirror or the engine, and deploy.
 
 ## History repairs
 

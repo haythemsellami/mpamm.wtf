@@ -49,7 +49,9 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   replaces it (it re-runs every 10 minutes). Every quote read goes through `QuoteCx.exec`
   (`CallExecutor`, pinned to the block hash with explicit `CALL_GAS = 8_000_000`) — never
   make raw `cx.rpc.*` calls inside `quote()`. Live quoting runs in-process on `monad-evm2`
-  over `StateMirror` (M17) and falls back transparently to `RpcExecutor`.
+  over `StateMirror` (M17) and never over RPC: a batch the mirror can't answer yet fails
+  `NotReady` and the venue misses that block, so return a batch error before it can cool a
+  leg or trip an outage latch.
 - A protocol that **redeploys** keeps its venue id (renaming deletes its history): add a
   generation and compose both (`generations.rs`; Metric is the reference).
 - A change to what a venue decodes ships its own `HistoryRevision`; a change to its gas
@@ -96,13 +98,14 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   `service/crates/api/tests/stream.rs` holds a recorded Execution tab to its byte budget.
 - **Three kinds of RPC, and the choice matters.** Live quotes run in-process via
   `monad-evm2` over a ring-fed `StateMirror` (M17); the local node (the ring, and JSON-RPC
-  at `127.0.0.1:8080`) handles discovery, cold slot/code hydration pinned to
-  `finalized.hash`, gap repairs, and shadow parity, keeping about 17 hours of blocks.
+  at `127.0.0.1:8080`) handles discovery, hydrating the mirror (account and storage reads
+  pinned to a block hash), gap repairs, and the optional shadow check (`evm_shadow_sample`,
+  0 by default), keeping about 17 hours of blocks.
   The archive pool (`MPAMM_ARCHIVE_RPC_URL`, then `MPAMM_ARCHIVE_RPC_BACKUP_URL`) serves
   anything older: history repairs, backfill, a catch-up after a long outage. The hosted
   hot node (`MPAMM_HOT_RPC_URL`) is only for fallback mode, when the local node goes quiet
-  or falls behind. Hosted URLs carry keys: they come only from the environment, and
-  `mpamm-chain` errors never carry a URL.
+  or falls behind: final blocks and wrapper rates, never quotes. Hosted URLs carry keys:
+  they come only from the environment, and `mpamm-chain` errors never carry a URL.
 - Dashboard colours come from each venue's registry entry per theme; new colours must be
   distinct and colour-blind safe in both themes. The dashboard reads ONLY the API.
 
