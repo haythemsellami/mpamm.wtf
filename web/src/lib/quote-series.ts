@@ -25,6 +25,9 @@ function rowMid(row: QuoteRow): number | null {
   return Number.isFinite(mid) && mid > 0 ? mid : null;
 }
 
+/** Samples kept per venue: three visible spans (the server's `/api/quotes/history` holds one; the rest accumulates live). */
+export const QUOTE_BUFFER_MS = 3 * QUOTE_CHART_WINDOW_MS;
+
 /** Append one real frame for every venue. Missing rows/sides become nulls so
  *  every series shares one time axis and the canvas can show the absence. */
 export function appendQuoteSnapshot(
@@ -57,7 +60,7 @@ export function appendQuoteSnapshot(
     else points.push(point);
 
     // keep the last sample before the cutoff (even an empty one): it anchors the level held across the left edge.
-    // A prefix scan tolerates a ts that steps back (block order and emission telemetry can mix) where a binary search cannot.
+    // A prefix scan tolerates a ts that steps back (block order and emission telemetry can mix); `windowOf` binary-searches and assumes ts is non-decreasing, so a stepped-back sample can shift its slice by one.
     const cutoff = ts - windowMs;
     let drop = 0;
     while (drop + 1 < points.length && points[drop + 1].ts < cutoff) drop++;
@@ -65,6 +68,17 @@ export function appendQuoteSnapshot(
     if (drop) points.splice(0, drop);
   }
 }
+
+/** First index whose `ts` is greater than `ts`: the sample window ends there. */
+export function upperBound(points: readonly QuotePoint[], ts: number): number {
+  let lo = 0, hi = points.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (points[m].ts <= ts) lo = m + 1; else hi = m; }
+  return lo;
+}
+
+/** The samples a view draws: the last one at or before `fromTs` (anchor of the level held across the left edge) through the first after `toTs`. */
+export const windowOf = (points: readonly QuotePoint[], fromTs: number, toTs: number): QuotePoint[] =>
+  points.slice(Math.max(0, upperBound(points, fromTs) - 1), upperBound(points, toTs) + 1);
 
 /** Contiguous runs for a side/ribbon. A missing venue row, missing side, or
  *  skipped block breaks the path instead of drawing across unavailable data.

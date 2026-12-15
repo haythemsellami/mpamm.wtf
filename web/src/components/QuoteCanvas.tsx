@@ -1,21 +1,24 @@
 import { recordCanvasDraw } from '../lib/frame-timing';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { QUOTE_CHART_WINDOW_MS, type QuoteRow, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
 import { hexA, venueColor, CH } from '../theme';
-import { continuousQuoteRuns, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
+import { continuousQuoteRuns, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, windowOf, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
 import { QuoteClock, SpanTracker, dashCell, dashesOf, type Span } from '../lib/quote-viewport';
+import { clampTime, panTime, panValue, scaleValue, wheelFactor, zoomTime, type HeldView } from '../lib/quote-view';
 import { STALE_AFTER_MS } from '../lib/freshness';
+import { clamp01 } from '../lib/math';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
-/** Animation repaint cap: 15–20 fps depending on where vsync lands. The trace
- *  moves about 15 px/s, so that is about a pixel per paint; a narrow chart,
- *  where a shift stays under MIN_SHIFT_PX longer, paints less often still. */
-const FRAME_MS = 50;
+/** repaint caps on a 60 Hz display: 30 fps while the reader drags or zooms (and a second after), 20 fps idle. The
+ *  trace moves about 15 px/s, so idle is about a pixel per paint; a narrow chart, where a shift stays under
+ *  MIN_SHIFT_PX longer, paints less often still. */
+const FRAME_MS = 33, IDLE_MS = 50;
 const MIN_SHIFT_PX = 0.5;
 const DASHES: number[] = [];
 /** backing-store pixel budget: fill cost scales with it, so a very large hi-DPI canvas trades DPR for frame time. */
 const MAX_BACKING_PX = 4e6;
+type Zone = 'plot' | 'yaxis' | 'xaxis';
 
 /** `live`: the run ends at the venue's newest sample, so its level holds (`holdEnd`). */
 interface Run { points: QuotePoint[]; live: boolean }
@@ -40,12 +43,15 @@ function buildScene(
   pair: string,
   size: number,
   startTs: number,
+  endTs: number,
 ): Scene | null {
-  const runsOf = (points: readonly QuotePoint[], side: 'bid' | 'ask' | 'both'): Run[] =>
-    continuousQuoteRuns(points, side, startTs).map((run) => ({ points: run, live: run.at(-1) === points.at(-1) }));
+  const runsOf = (points: readonly QuotePoint[], side: 'bid' | 'ask' | 'both', last: QuotePoint | undefined): Run[] =>
+    continuousQuoteRuns(points, side, startTs).map((run) => ({ points: run, live: run.at(-1) === last }));
   const drawn = active.flatMap((venue) => {
     const s = series[venue.id];
-    return s ? [{ venue, points: s.points, ask: runsOf(s.points, 'ask'), bid: runsOf(s.points, 'bid') }] : [];
+    if (!s) return [];
+    const last = s.points.at(-1), points = windowOf(s.points, startTs, endTs);
+    return [{ venue, points, last, ask: runsOf(points, 'ask', last), bid: runsOf(points, 'bid', last) }];
   });
   // off-scale sides (lib/quote-series: OFF_SCALE_FACTOR) stay out of the
   // domain; they are drawn pinned to the edge and labelled.
@@ -59,6 +65,7 @@ function buildScene(
     for (const side of ['ask', 'bid'] as const) {
       for (const run of v[side]) {
         for (const p of run.points) {
+          if (p.ts > endTs) break; // a panned-back view ignores what happened after its right edge
           const px = p[side]!;
           if (offScale(px, p.mid)) { pinned.add(v.venue.id); continue; }
           if (px < mn) mn = px;
@@ -77,10 +84,10 @@ function buildScene(
     const r = rows.find((x) => x.venueId === v.id && x.market === pair && x.sizeUsd === size);
     return r ? Math.abs(r.spreadBps) : Infinity; // no live quote → treat as widest (underneath)
   };
-  const strokes = drawn.map(({ venue, points, ask, bid }) => ({
+  const strokes = drawn.map(({ venue, points, last, ask, bid }) => ({
     venue, ask, bid,
     // a pinned venue's ribbon would be clamped into a band covering half the plot
-    both: pinned.has(venue.id) ? [] : runsOf(points, 'both'),
+    both: pinned.has(venue.id) ? [] : runsOf(points, 'both', last),
   }));
   const fills = strokes.filter((v) => v.both.length)
     .map((v) => ({ v, spread: spreadOf(v.venue) }))
@@ -89,9 +96,8 @@ function buildScene(
 
   // one label per side whose CURRENT quote is off the plot
   const labels: EdgeLabel[] = [];
-  for (const { venue, points } of drawn) {
-    const last = points.at(-1);
-    if (!last || last.ts < startTs || last.mid === null) continue;
+  for (const { venue, last } of drawn) {
+    if (!last || last.ts < startTs || last.ts > endTs || last.mid === null) continue; // a panned-back window has no current quote
     for (const side of ['ask', 'bid'] as const) {
       const px = last[side];
       if (px === null || !offScale(px, last.mid)) continue;
@@ -99,6 +105,70 @@ function buildScene(
     }
   }
   return { key: `${pair}|${size}`, strokes, fills, limit, range: { mn: mn - pad, mx: mx + pad }, labels };
+}
+
+const agoLabel = (ago: number, win: number): string =>
+  (ago >= 0 ? '-' : '+') + (win < 20_000 ? Math.abs(ago).toFixed(1) : Math.round(Math.abs(ago))) + 's';
+
+/** The last paint's geometry: the pointer handlers map screen to time and price through it. */
+interface Geo {
+  w: number; h: number; padL: number; padR: number; padT: number; padB: number; bot: number; plotW: number; plotH: number;
+  y: Span; liveEnd: number; startTs: number; win: number; endTs: number; limit: number | null; oldest: number;
+}
+const xOf = (g: Geo, ts: number) => g.padL + (ts - g.startTs) / g.win * g.plotW;
+const yOf = (g: Geo, p: number) => g.padT + (1 - clamp01((p - g.y.mn) / (g.y.mx - g.y.mn))) * (g.bot - g.padT);
+// an off-scale side is pinned to the edge on ITS side of ITS frame's mid, never projected (detection is per-frame bps, the domain window-wide price)
+function sideY(g: Geo, point: QuotePoint, side: 'bid' | 'ask'): number {
+  const px = point[side]!;
+  return g.limit !== null && (quoteDistanceBps(px, point.mid) ?? 0) > g.limit ? (px > point.mid! ? g.padT : g.bot) : yOf(g, px);
+}
+/** where the run's last level stops (`holdEnd` for a live run) */
+function runEnd(g: Geo, run: Run): number {
+  const last = run.points[run.points.length - 1].ts;
+  return run.live ? holdEnd(last, g.endTs) : last;
+}
+/** A dashed run: dashes sit on the absolute-time grid, so they stay on the same times as the chart scrolls, zooms or
+ *  rescales (setLineDash restarts at the path's left end); a step inside a dash stays at its sample's x. */
+function dashRun(ctx: CanvasRenderingContext2D, g: Geo, run: Run, end: number): void {
+  const p = run.points, d = dashesOf(Math.max(p[0].ts, g.startTs), Math.min(end, g.endTs), dashCell(g.plotW / g.win), DASHES, p[0].ts >= g.startTs);
+  ctx.beginPath();
+  for (let k = 0, i = 0; k < d.length; k += 2) {
+    while (i + 1 < p.length && p[i + 1].ts <= d[k]) i++;
+    let y = sideY(g, p[i], 'bid');
+    ctx.moveTo(xOf(g, d[k]), y);
+    while (i + 1 < p.length && p[i + 1].ts < d[k + 1]) {
+      const ny = sideY(g, p[++i], 'bid');
+      if (ny === y) continue; // an unchanged level is already on the path
+      const x = xOf(g, p[i].ts);
+      ctx.lineTo(x, y); ctx.lineTo(x, y = ny);
+    }
+    ctx.lineTo(xOf(g, d[k + 1]), y);
+  }
+  ctx.stroke();
+}
+function strokeRun(ctx: CanvasRenderingContext2D, g: Geo, run: Run, side: 'bid' | 'ask'): void {
+  const p = run.points, end = runEnd(g, run);
+  if (side === 'bid' && (p.length > 1 || end > p[0].ts)) { dashRun(ctx, g, run, end); return; }
+  ctx.beginPath();
+  if (p.length > 1 || end > p[0].ts) {
+    let ly = sideY(g, p[0], side);
+    ctx.moveTo(xOf(g, p[0].ts), ly);
+    for (let i = 1; i < p.length; i++) {
+      const y = sideY(g, p[i], side);
+      if (y === ly) continue; // an unchanged level is already on the path
+      const x = xOf(g, p[i].ts);
+      ctx.lineTo(x, ly); ctx.lineTo(x, y); // hold, then step
+      ly = y;
+    }
+    ctx.lineTo(xOf(g, end), ly);
+  } else {
+    ctx.arc(xOf(g, p[0].ts), sideY(g, p[0], side), 1.35, 0, Math.PI * 2);
+  }
+  ctx.stroke();
+}
+function line(ctx: CanvasRenderingContext2D, g: Geo, runs: readonly Run[], side: 'bid' | 'ask', color: string, width: number): void {
+  ctx.strokeStyle = color; ctx.lineWidth = width;
+  for (const run of runs) strokeRun(ctx, g, run, side);
 }
 
 /**
@@ -119,6 +189,10 @@ function buildScene(
  * Canvas size and devicePixelRatio are re-read each paint, so resize and
  * monitor moves need no listeners.
  *
+ * Drag, wheel, pinch or the toolbar take a HELD view (`quote-view`) that stops
+ * following the market and repaints only when owed; double-click or the follow
+ * button resumes.
+ *
  * The canvas ref self-heals via the `data-quote` marker if it's missing or detached.
  */
 export function QuoteCanvas() {
@@ -129,9 +203,20 @@ export function QuoteCanvas() {
   const sceneRef = useRef<Scene | null>(null);
   const buildRef = useRef<() => void>(() => {});
   const spans = useMemo(() => new SpanTracker(), []);
-  // `dirty`: a paint is owed for new data; `plotW`: the last paint's plot width;
-  // `builtAt`: wall time of the last scene build
-  const motion = useRef({ animating: false, visible: true, dirty: false, plotW: 0, builtAt: 0 });
+  // `dirty`: a paint is owed for new data; `pending`: a rebuild is owed (view change); `owed`: a repaint is owed;
+  // `plotW`: the last paint's plot width; `builtAt`: wall time of the last scene build; `raf`: the static-mode frame;
+  // `last`: time of the last paint; `wake` / `active`: the reader interacted (lifts the cap to FRAME_MS for a second)
+  const motion = useRef({ animating: false, visible: true, dirty: false, owed: false, pending: false, plotW: 0, builtAt: 0, raf: 0, last: -Infinity, wake: false, active: -Infinity });
+  const held = useRef<HeldView | null>(null);
+  const [isHeld, setIsHeld] = useState(false);
+  const wrap = useRef<HTMLDivElement | null>(null);
+  const geo = useRef<Geo>({ w: 0, h: 0, padL: 10, padR: 58, padT: 12, padB: 22, bot: 0, plotW: 1, plotH: 1, y: { mn: 0, mx: 1 }, liveEnd: 0, startTs: 0, win: 1, endTs: 0, limit: null, oldest: 0 });
+  const timeView = (now: number) => {
+    const liveEnd = clock.endAt(now);
+    const h = held.current;
+    if (!h) return { liveEnd, win: QUOTE_WINDOW_MS, end: liveEnd };
+    return { liveEnd, ...clampTime(h.win, h.end, { liveEnd, maxWin: QUOTE_WINDOW_MS, oldest: geo.current.oldest }) };
+  };
 
   const draw = () => {
     const now = Date.now();
@@ -153,20 +238,22 @@ export function QuoteCanvas() {
     const scene = sceneRef.current;
     if (!scene) return;
 
-    const padR = 10, padT = 12, padB = 22;
+    const padL = 10, padT = 30, padB = 22; // the top strip holds the controls
+    const bot = h - padB; // bottom of the price plot
     const ch = CH[d.theme]; // theme-aware canvas chrome colors (can't use var())
 
     // Keep the window attached to wall time (on the frame timeline, see QuoteClock).
     // If the stream stalls, the last observed quote visibly ages leftward instead
     // of remaining pinned at NOW.
-    const endTs = clock.endAt(now);
-    const startTs = endTs - QUOTE_WINDOW_MS;
-    const { limit } = scene;
-    const offScale = (px: number, mid: number | null) => limit !== null && (quoteDistanceBps(px, mid) ?? 0) > limit;
+    const { end: endTs, win: WIN, liveEnd } = timeView(now);
+    const startTs = endTs - WIN;
 
     // value axis eases toward this window's range; growth snaps, shrink eases.
     // A market's first span and any span in its SPAN_SETTLE_MS window snap; after that shrink eases (long gaps snap via easeSpan).
-    const { mn, mx } = spans.step(scene.key, scene.range, now);
+    // A held view with no explicit range eases both ways and paints only when owed: keep it coming until the range arrives.
+    const hv = held.current;
+    const { mn, mx } = hv?.y ?? spans.step(scene.key, scene.range, now, !!hv);
+    if (hv && !hv.y && !spans.settled) owe();
 
     ctx.font = '9px "JetBrains Mono", monospace';
     // Tick precision comes from the STEP BETWEEN GRIDLINES, never the absolute
@@ -175,115 +262,71 @@ export function QuoteCanvas() {
     // "0.00001", leaving the axis with no information at all.
     const GRID = 4;
     const tickDp = Math.min(10, Math.max(0, -Math.floor(Math.log10((mx - mn) / GRID))));
-    const ticks = Array.from({ length: GRID + 1 }, (_, g) => mn + (mx - mn) * g / GRID);
-    const labels = ticks.map((p) => p.toFixed(tickDp));
+    const labels: string[] = [];
+    let tw = 0;
+    for (let i = 0; i <= GRID; i++) {
+      labels.push((mn + (mx - mn) * i / GRID).toFixed(tickDp));
+      tw = Math.max(tw, ctx.measureText(labels[i]).width);
+    }
     // MEASURE the gutter rather than guessing it. The old constant 58px clipped
     // a 5-digit BTC price ("62210.02" drew as "2210.02"), and no constant can
     // also fit the extra decimals a small-unit pair needs — so the axis pays
-    // for exactly the width its own labels take.
-    const padL = Math.max(58, Math.ceil(Math.max(...labels.map((l) => ctx.measureText(l).width))) + 12);
+    // for exactly the width its own labels take. The price scale sits on the
+    // right (trading-terminal convention), which is also the axis-drag zone.
+    const padR = Math.max(58, Math.ceil(tw) + 12);
 
     const plotW = w - padL - padR;
     if (plotW <= 0) return; // nothing fits, and a negative width inverts X
     motion.current.plotW = plotW;
-    // unclamped: pre-window anchors start left of the plot and the clip cuts them at the edge
-    const X = (ts: number) => padL + (ts - startTs) / QUOTE_WINDOW_MS * plotW;
-    const Y = (p: number) => padT + (1 - Math.max(0, Math.min(1, (p - mn) / (mx - mn)))) * (h - padT - padB);
-    // An off-scale side is pinned to the edge on ITS side of ITS frame's mid —
-    // never projected: detection is per-frame bps, the domain is window-wide
-    // price, so after the mid drifts an off-scale price can sit inside mn..mx.
-    const pointY = (point: QuotePoint, side: 'bid' | 'ask') => {
-      const px = point[side]!;
-      return offScale(px, point.mid) ? (px > point.mid! ? padT : h - padB) : Y(px);
-    };
+    const g = geo.current;
+    g.w = w; g.h = h; g.padL = padL; g.padR = padR; g.padT = padT; g.padB = padB; g.bot = bot; g.plotW = plotW; g.plotH = bot - padT;
+    g.liveEnd = liveEnd; g.startTs = startTs; g.win = WIN; g.endTs = endTs; g.limit = scene.limit; g.y.mn = mn; g.y.mx = mx;
 
     ctx.lineWidth = 1;
-    for (let g = 0; g <= GRID; g++) {
-      const y = Y(ticks[g]);
+    for (let i = 0; i <= GRID; i++) {
+      const y = yOf(g, mn + (mx - mn) * i / GRID);
       ctx.strokeStyle = ch.grid;
       ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
-      ctx.fillStyle = ch.label; ctx.textAlign = 'right'; ctx.fillText(labels[g], padL - 6, y + 3);
+      ctx.fillStyle = ch.label; ctx.textAlign = 'left'; ctx.fillText(labels[i], w - padR + 6, y + 3);
     }
     ctx.textAlign = 'center';
     // The x-axis is wall time, not "sample index × nominal cadence". A dropped
     // block therefore occupies real horizontal space instead of being erased.
     const TICKS = 6;
     for (let k = 0; k <= TICKS; k++) {
-      const ts = startTs + (k / TICKS) * QUOTE_WINDOW_MS, x = X(ts);
-      const secAgo = Math.round((1 - k / TICKS) * QUOTE_WINDOW_MS / 1000);
+      const ts = startTs + (k / TICKS) * WIN, x = xOf(g, ts);
+      const ago = (liveEnd - ts) / 1000; // always relative to NOW, so a panned view reads in the past
       ctx.strokeStyle = ch.grid2;
       ctx.beginPath(); ctx.moveTo(x, padT); ctx.lineTo(x, h - padB); ctx.stroke();
-      ctx.fillStyle = ch.label2; ctx.fillText('-' + secAgo + 's', x, h - 7);
+      ctx.fillStyle = ch.label2; ctx.fillText(agoLabel(ago, WIN), Math.min(x, w - 14), h - 7);
     }
-
-    // `end`: where the run's last level stops (`holdEnd` for a live run)
-    const endOf = (run: Run) => {
-      const last = run.points[run.points.length - 1].ts;
-      return run.live ? holdEnd(last, endTs) : last;
-    };
-    const cell = dashCell(plotW / QUOTE_WINDOW_MS);
-    const strokeRun = (run: Run, side: 'bid' | 'ask') => {
-      const p = run.points, end = endOf(run);
-      ctx.beginPath();
-      if (side === 'bid' && (p.length > 1 || end > p[0].ts)) {
-        // dashes on an absolute-time grid, each at the level held where it starts: a dash pattern set with setLineDash
-        // restarts at the path's left end, so it crawled as the window scrolled
-        const dash = dashesOf(Math.max(p[0].ts, startTs), Math.min(end, endTs), cell, DASHES, p[0].ts >= startTs);
-        for (let k = 0, i = 0; k < dash.length; k += 2) {
-          while (i + 1 < p.length && p[i + 1].ts <= dash[k]) i++;
-          let y = pointY(p[i], side);
-          ctx.moveTo(X(dash[k]), y);
-          while (i + 1 < p.length && p[i + 1].ts < dash[k + 1]) { // steps inside the dash stay at their own x
-            const ny = pointY(p[++i], side);
-            if (ny === y) continue; // an unchanged level is already on the path
-            const x = X(p[i].ts);
-            ctx.lineTo(x, y); ctx.lineTo(x, y = ny);
-          }
-          ctx.lineTo(X(dash[k + 1]), y);
-        }
-      } else if (p.length > 1 || end > p[0].ts) {
-        let ly = pointY(p[0], side);
-        ctx.moveTo(X(p[0].ts), ly);
-        for (let i = 1; i < p.length; i++) {
-          const y = pointY(p[i], side);
-          if (y === ly) continue; // an unchanged level is already on the path
-          const x = X(p[i].ts);
-          ctx.lineTo(x, ly); ctx.lineTo(x, y); // hold, then step
-          ly = y;
-        }
-        ctx.lineTo(X(end), ly);
-      } else {
-        ctx.arc(X(p[0].ts), pointY(p[0], side), 1.35, 0, Math.PI * 2);
-      }
-      ctx.stroke();
-    };
 
     // clipped to the plot rect: the held level and any pinned side stay inside the frame
     ctx.save();
-    ctx.beginPath(); ctx.rect(padL, padT, plotW, h - padT - padB); ctx.clip();
+    ctx.beginPath(); ctx.rect(padL, padT, plotW, bot - padT); ctx.clip();
     // FILLS first — widest-spread band underneath so tighter venues stay legible.
     for (const { venue, both } of scene.fills) {
       // baseline (standard-DEX) venues render as a HEAVIER cost-envelope band —
       // the design's ribbonB — so the propAMM lines visibly sit inside it.
       ctx.fillStyle = hexA(venueColor(venue, d.theme), venue.role === 'baseline' ? ch.ribbonB : ch.ribbon);
       for (const run of both) {
-        const p = run.points, last = p.length - 1, end = endOf(run);
+        const p = run.points, last = p.length - 1, end = runEnd(g, run);
         if (!last && end === p[0].ts) continue; // a lone sample has no width to fill
         ctx.beginPath();
-        ctx.moveTo(X(p[0].ts), Y(p[0].ask!));
+        ctx.moveTo(xOf(g, p[0].ts), yOf(g, p[0].ask!));
         for (let i = 1; i <= last; i++) {
           if (p[i].ask === p[i - 1].ask) continue; // unchanged level: already on the path
-          ctx.lineTo(X(p[i].ts), Y(p[i - 1].ask!));
-          ctx.lineTo(X(p[i].ts), Y(p[i].ask!));
+          ctx.lineTo(xOf(g, p[i].ts), yOf(g, p[i - 1].ask!));
+          ctx.lineTo(xOf(g, p[i].ts), yOf(g, p[i].ask!));
         }
-        ctx.lineTo(X(end), Y(p[last].ask!));
-        ctx.lineTo(X(end), Y(p[last].bid!));
+        ctx.lineTo(xOf(g, end), yOf(g, p[last].ask!));
+        ctx.lineTo(xOf(g, end), yOf(g, p[last].bid!));
         for (let i = last; i > 0; i--) {
           if (p[i].bid === p[i - 1].bid) continue;
-          ctx.lineTo(X(p[i].ts), Y(p[i].bid!));
-          ctx.lineTo(X(p[i].ts), Y(p[i - 1].bid!));
+          ctx.lineTo(xOf(g, p[i].ts), yOf(g, p[i].bid!));
+          ctx.lineTo(xOf(g, p[i].ts), yOf(g, p[i - 1].bid!));
         }
-        ctx.lineTo(X(p[0].ts), Y(p[0].bid!));
+        ctx.lineTo(xOf(g, p[0].ts), yOf(g, p[0].bid!));
         ctx.closePath();
         ctx.fill();
       }
@@ -292,12 +335,9 @@ export function QuoteCanvas() {
     // STROKES on top — solid stepped ask, dashed stepped bid (each side drawn
     // independently so a one-sided venue still shows its real line).
     for (const { venue, ask, bid } of scene.strokes) {
-      const bench = venue.role === 'baseline'; // heavier strokes frame the band (design)
-      ctx.strokeStyle = venueColor(venue, d.theme);
-      ctx.lineWidth = bench ? 1.9 : 1.5;
-      for (const run of ask) strokeRun(run, 'ask');
-      ctx.lineWidth = bench ? 1.4 : 1.1;
-      for (const run of bid) strokeRun(run, 'bid');
+      const bench = venue.role === 'baseline', c = venueColor(venue, d.theme); // heavier strokes frame the band (design)
+      line(ctx, g, ask, 'ask', c, bench ? 1.9 : 1.5);
+      line(ctx, g, bid, 'bid', c, bench ? 1.4 : 1.1);
     }
     ctx.restore();
 
@@ -309,16 +349,43 @@ export function QuoteCanvas() {
       const slot = above ? edgeLabels.top++ : edgeLabels.bottom++;
       ctx.fillStyle = venueColor(venue, d.theme);
       ctx.fillText(`${above ? '▲' : '▼'} ${venue.name} ${side} ${bps > 0 ? '+' : '−'}${Math.abs(bps).toFixed(0)}bps`,
-        w - padR - 4, above ? padT + 10 + slot * 11 : h - padB - 4 - slot * 11);
+        w - padR - 4, above ? padT + 10 + slot * 11 : bot - 4 - slot * 11);
     }
   };
+  // One paint decision for the loop and the static rAF: owed paints land at most every FRAME_MS (IDLE_MS when the reader is idle),
+  // data frames keep their cadence, a held view waits, a stall rebuilds.
+  const step = (t: number): boolean => {
+    const m = motion.current;
+    if (m.wake) { m.active = t; m.wake = false; }
+    const ms = t - m.active < 1000 ? FRAME_MS : IDLE_MS;
+    if (!m.dirty && t - m.last < (m.pending || m.owed ? ms : held.current ? Infinity : Math.max(ms, MIN_SHIFT_PX * QUOTE_WINDOW_MS / (m.plotW || 1)))) return false;
+    m.last = t;
+    const fresh = m.dirty, rebuild = m.pending || Date.now() - m.builtAt > STALE_AFTER_MS;
+    m.dirty = m.pending = m.owed = false;
+    // a stalled stream still slides out of the window: rebuild so stale edge labels and the old range drop with it
+    if (rebuild) buildRef.current();
+    paintRef.current(fresh);
+    return true;
+  };
+  const schedule = () => {
+    const m = motion.current;
+    if (m.animating || !m.visible || m.raf) return;
+    const run = (t: number) => { m.raf = 0; if (!m.animating && m.visible && !step(t) && (m.pending || m.owed)) m.raf = requestAnimationFrame(run); };
+    m.raf = requestAnimationFrame(run);
+  };
+  const invalidate = () => { motion.current.pending = true; schedule(); };
+  const owe = () => { motion.current.owed = true; schedule(); };
   // rebuilt every render so they close over the latest theme / quotes
   buildRef.current = () => {
     const now = Date.now();
     const cexRef = d.referenceFor(d.pair);
     const chips: VenueMeta[] = [...d.displayVenues, ...d.baselines, ...(cexRef ? [cexRef] : [])];
     const active = chips.filter((v) => d.venueToggles[v.id]);
-    sceneRef.current = buildScene(active, d.series, d.quotes?.rows ?? [], d.pair, d.size, clock.endAt(now) - QUOTE_WINDOW_MS);
+    let oldest = Infinity;
+    for (const v of active) { const first = d.series[v.id]?.points[0]; if (first && first.ts < oldest) oldest = first.ts; }
+    geo.current.oldest = oldest;
+    const t = timeView(now);
+    sceneRef.current = buildScene(active, d.series, d.quotes?.rows ?? [], d.pair, d.size, t.end - t.win, held.current ? t.end : Infinity);
     motion.current.builtAt = now;
   };
   paintRef.current = (fresh) => {
@@ -331,25 +398,17 @@ export function QuoteCanvas() {
   useEffect(() => {
     const m = motion.current;
     const reduce = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
-    let raf = 0, paintedAt = -Infinity;
-    const tick = (t: number) => {
-      raf = requestAnimationFrame(tick);
-      const gap = Math.max(FRAME_MS, MIN_SHIFT_PX * QUOTE_WINDOW_MS / (m.plotW || 1));
-      if (!m.dirty && t - paintedAt < gap) return;
-      paintedAt = t;
-      // a stalled stream still slides out of the window: rebuild so stale
-      // edge labels and the old range drop with it
-      if (Date.now() - m.builtAt > STALE_AFTER_MS) buildRef.current();
-      const fresh = m.dirty;
-      m.dirty = false;
-      paintRef.current(fresh);
-    };
+    let raf = 0;
+    const tick = (t: number) => { raf = requestAnimationFrame(tick); step(t); };
     const sync = () => {
       m.animating = m.visible && !reduce?.matches;
-      if (m.animating && !raf) { paintedAt = -Infinity; raf = requestAnimationFrame(tick); }
+      if (m.animating && !raf) { m.last = -Infinity; raf = requestAnimationFrame(tick); }
       if (!m.animating && raf) { cancelAnimationFrame(raf); raf = 0; }
       // static mode: a paint owed while off-screen lands on return
-      if (!m.animating && m.visible && m.dirty) { m.dirty = false; paintRef.current(true); }
+      if (!m.animating && m.visible) {
+        if (m.pending) invalidate(); // an owed rebuild lands through the capped static rAF
+        else if (m.dirty) { m.dirty = false; paintRef.current(true); }
+      }
     };
     const io = typeof IntersectionObserver === 'function' && ref.current
       ? new IntersectionObserver((entries) => {
@@ -362,10 +421,21 @@ export function QuoteCanvas() {
     sync();
     return () => {
       cancelAnimationFrame(raf); raf = 0; m.animating = false;
+      cancelAnimationFrame(m.raf); m.raf = 0;
       io?.disconnect();
       reduce?.removeEventListener('change', sync);
     };
   }, []);
+
+  const repaint = () => {
+    const m = motion.current;
+    m.dirty = true;
+    if (!m.animating && m.visible) { m.dirty = false; paintRef.current(true); }
+  };
+  // a held view belongs to the market it was made on: its explicit price range and panned time
+  // would squash the next pair's lines (or hide them), so a pair / size change resumes following;
+  // declared before the data effect, so the new market's scene is built unheld
+  useEffect(() => { held.current = null; setIsHeld(false); }, [d.pair, d.size]);
 
   // Data frames (and venue/pair/size changes) rebuild the scene; theme changes
   // only repaint. The loop paints it on its next frame; without the loop it
@@ -373,12 +443,110 @@ export function QuoteCanvas() {
   useEffect(() => {
     if (d.quotes) clock.observe(quoteFrameTime(d.quotes), Date.now());
     buildRef.current();
+    repaint();
   }, [d.frame, d.quotes, d.venueToggles, d.venues, d.pair, d.size, d.series]);
-  useEffect(() => {
-    const m = motion.current;
-    m.dirty = true;
-    if (!m.animating && m.visible) { m.dirty = false; paintRef.current(true); }
-  }, [d.frame, d.quotes, d.venueToggles, d.venues, d.pair, d.size, d.series, d.theme]);
+  useEffect(repaint, [d.theme]); // a new theme only repaints
 
-  return <canvas ref={ref} data-quote="1" style={{ display: 'block', width: '100%', height: 360 }} />;
+  const bounds = () => ({ liveEnd: geo.current.liveEnd, maxWin: QUOTE_WINDOW_MS, oldest: geo.current.oldest });
+  const take = (): HeldView => held.current ?? (() => {
+    const t = timeView(Date.now());
+    return { win: t.win, end: t.end, y: null };
+  })();
+  const heldY = (v: HeldView): Span => v.y ?? geo.current.y;
+  const hold = (v: HeldView | null) => {
+    const p = held.current;
+    held.current = v; motion.current.wake = true; setIsHeld(!!v);
+    if (p && v && p.win === v.win && p.end === v.end) owe(); else invalidate(); // a price-only change keeps the scene
+  };
+  const resume = () => hold(null);
+  /** zoom time about `fx` (plot fraction, default the NOW edge); false when a live chart has nothing to zoom, so it keeps following */
+  const zoomBy = (k: number, fx = 1) => {
+    const v = take(), next = zoomTime(v, fx, k, bounds());
+    if (!held.current && next.win === v.win) return false;
+    hold(next);
+    return true;
+  };
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const pts = new Map<number, { x: number; y: number }>();
+    let zone: Zone = 'plot', pinch = 0, cursor = '';
+    const setCursor = (c: string) => { if (c !== cursor) el.style.cursor = cursor = c; };
+    const at = (e: { clientX: number; clientY: number }) => {
+      const r = el.getBoundingClientRect(), g = geo.current;
+      return { x: e.clientX - r.left, y: e.clientY - r.top, g };
+    };
+    const zoneAt = (e: { clientX: number; clientY: number }): Zone => {
+      const { x, y, g } = at(e);
+      return x > g.w - g.padR && y <= g.bot ? 'yaxis' : y > g.h - g.padB ? 'xaxis' : 'plot';
+    };
+    const cursorFor = (z: Zone) => (z === 'yaxis' ? 'ns-resize' : z === 'xaxis' ? 'ew-resize' : pts.size ? 'grabbing' : 'grab');
+    const fracX = (clientX: number) => clamp01((clientX - el.getBoundingClientRect().left - geo.current.padL) / geo.current.plotW);
+    const down = (e: PointerEvent) => {
+      if (e.button > 0 || (e.target as Element).closest('button')) return;
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try { el.setPointerCapture(e.pointerId); } catch { /* synthetic pointers have no capture */ }
+      if (pts.size === 1) zone = zoneAt(e);
+      if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); }
+      setCursor(cursorFor(zone));
+    };
+    const move = (e: PointerEvent) => {
+      const p = pts.get(e.pointerId);
+      if (!p) {
+        if (e.pointerType === 'mouse') setCursor(cursorFor(zoneAt(e)));
+        return;
+      }
+      const g = geo.current;
+      if (pts.size >= 2) {
+        p.x = e.clientX; p.y = e.clientY;
+        const [a, b] = [...pts.values()];
+        const dist = Math.hypot(a.x - b.x, a.y - b.y);
+        if (pinch > 0 && dist > 0) zoomBy(dist / pinch, fracX((a.x + b.x) / 2));
+        pinch = dist;
+        return;
+      }
+      const dx = e.clientX - p.x, dy = e.clientY - p.y;
+      p.x = e.clientX; p.y = e.clientY;
+      if (!dx && !dy) return;
+      const v = take();
+      if (zone === 'yaxis') hold({ ...v, y: scaleValue(heldY(v), dy / g.plotH) });
+      else if (zone === 'xaxis') zoomBy(Math.exp(-dx / g.plotW * 3), fracX(e.clientX));
+      else hold({ ...panTime(v, dx / g.plotW, bounds()), y: dy ? panValue(heldY(v), dy / g.plotH) : v.y });
+    };
+    const up = (e: PointerEvent) => { pts.delete(e.pointerId); pinch = 0; setCursor(cursorFor(zone)); };
+    const wheel = (e: WheelEvent) => {
+      // nothing to zoom on a live chart: the page scrolls
+      if (zoomBy(wheelFactor(e.deltaY, e.deltaMode), fracX(e.clientX))) e.preventDefault();
+    };
+    const on: Record<string, EventListener> = { pointerdown: down, pointermove: move, pointerup: up, pointercancel: up, dblclick: (e: Event) => { if (!(e.target as Element).closest('button')) resume(); }, wheel } as never;
+    for (const k in on) el.addEventListener(k, on[k], k === 'wheel' ? { passive: false } : undefined);
+    return () => { for (const k in on) el.removeEventListener(k, on[k]); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const toggleFollow = () => (held.current ? resume() : hold(take()));
+
+  const pill = (on: boolean): CSSProperties => ({
+    padding: '3px 8px', borderRadius: 4, cursor: 'pointer', fontSize: 10, letterSpacing: '.05em',
+    border: '1px solid var(--pill-border)', background: on ? 'var(--overlay)' : 'color-mix(in srgb, var(--bg) 82%, transparent)', color: on ? 'var(--text)' : 'var(--faint)',
+  });
+  type Btn = [label: string, path: string, onClick: () => void, on?: boolean, color?: string];
+  const icon = ([label, path, onClick, on, color]: Btn) => (
+    <button key={label} type="button" aria-label={label} title={label} aria-pressed={on} onClick={onClick} style={{ ...pill(!!on), display: 'flex', padding: '4px 5px', ...(color && { color }) }}>
+      <svg width="12" height="12" viewBox="0 0 16 16" fill={color ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={path} /></svg>
+    </button>
+  );
+  const left: Btn[] = [
+    isHeld ? ['Follow live', 'M5 3l8 5-8 5z', toggleFollow, undefined, 'var(--amber)'] : ['Pause', 'M8 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z', toggleFollow, undefined, 'var(--green)'],
+    ['Zoom out', 'M3 8h10', () => zoomBy(1 / 1.5)], ['Zoom in', 'M3 8h10M8 3v10', () => zoomBy(1.5)],
+  ];
+  return (
+    <div ref={wrap} style={{ position: 'relative', touchAction: 'pan-y', userSelect: 'none', cursor: 'grab' }}>
+      <canvas ref={ref} data-quote="1" style={{ display: 'block', width: '100%', height: 360 }} />
+      <div style={{ position: 'absolute', left: 14, top: 4, right: 70, display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}
+        title="Drag to pan · wheel or pinch to zoom time · drag the price axis to rescale · double-click to follow live">
+        {left.map(icon)}
+      </div>
+    </div>
+  );
 }
