@@ -105,3 +105,8 @@ input[type="date"]::-webkit-calendar-picker-indicator { opacity: 0.55; cursor: p
    wider than the viewport (and flipped to the left edge on narrow screens). */
 .venue-menu { right: 0; width: min(232px, calc(100vw - 16px)); }
 @media (max-width: 700px) { .venue-menu { left: 0; right: auto; } }
+
+/* Venues multi-select: the native checkbox is a blue tick in a white box in
+   both themes; take the accent, and dark chrome on the dark theme. */
+.venue-menu input[type="checkbox"] { accent-color: var(--accent); }
+:root[data-theme="dark"] .venue-menu input[type="checkbox"] { color-scheme: dark; }
