@@ -2,7 +2,7 @@
 
 > **Legacy.** This describes the TypeScript service (`server/`), which serves `mpamm.wtf` until the switch-over and then stays the Railway standby until it is retired. The current design is [architecture.md](../architecture.md); venues are in [venues.md](../venues.md).
 
-How the dashboard works end to end **as built** — which venues, which feeds, how quotes/fills/history flow, and what is persisted. The venue-agnostic design (invariants, contracts, decisions) lives in [spec.md](spec.md); for **adding a venue**, read [adapters.md](adapters.md); for hosting, [deploy.md](../deploy.md).
+How the dashboard works end to end **as built** — which venues, which feeds, how quotes/fills/history flow, and what is persisted. The venue-agnostic design (invariants, contracts, decisions) lives in [spec.md](spec.md); for **adding a venue**, read [adapters.md](adapters.md); for hosting, [deploy.md](deploy.md).
 
 ## What counts as a propAMM
 

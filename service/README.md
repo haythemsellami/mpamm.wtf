@@ -56,7 +56,8 @@ slow; later runs reuse the cached volumes.
 `mpamm.service` runs `/var/lib/mpamm/bin/mpamm` (since 2026-11-30). A deploy installs a
 build with its settings (`service/deploy/mpamm.toml`, `service/deploy/litestream.yml`), the
 dashboard (`web/dist`) and `mpamm-tools`, restarts the unit, checks health, and puts the
-previous set back if it never becomes healthy:
+previous set back if it never becomes healthy (the host's layout, the TLS proxy and every
+setting: [docs/deploy.md](../docs/deploy.md)):
 
 ```bash
 npm run build && service/scripts/build-linux.sh

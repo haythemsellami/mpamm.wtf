@@ -1,284 +1,327 @@
 # Deploy
 
-The dashboard ships as a **single container**: one Node process serves the REST/WS API **and** the built frontend on the same origin (the SPA's relative `/api` + `/stream` URLs need no config). It is a stateful WS indexer — persistent CEX/Monad connections, a poll loop, single-writer SQLite — so host it on a **persistent-process** platform (not serverless/edge) and run **one replica**.
+mpamm.wtf runs as one Rust binary, `mpamm.service`, on a bare-metal host beside its own
+Monad node. nginx puts it on the internet over TLS, and Litestream copies its SQLite
+database to object storage as it changes. This page is the host's setup: what runs where,
+the proxy, the files and settings, and how a build gets there. Running it (health, alerts,
+history repairs, restores) is in [runbooks.md](runbooks.md), the design in
+[architecture.md](architecture.md). The TypeScript service on Railway, which serves
+`mpamm.wtf` until the switch-over and stays the standby after it, is in
+[legacy/deploy.md](legacy/deploy.md).
 
-The [`Dockerfile`](../Dockerfile) builds the frontend and runs the server serving it.
+The repo is public: the host's name and addresses, and every RPC URL and key, stay out of
+it. Commands write the host as `<node-host>`, an entry in the operator's ssh config.
 
-## Railway (production — [mpamm.wtf](https://mpamm.wtf))
+## What runs where
 
-[`.railway/railway.ts`](../.railway/railway.ts) is the service definition, written as Railway Infrastructure as Code. It describes one service, `mpamm-virginia`:
-- built from `main` with the Dockerfile, one replica, pinned to **US East Metal (Virginia, `us-east4-eqdc4a`)**
-- volume `mpamm-virginia-mpamm-data-virginia` at `/data` (`DB_PATH=/data/mpamm.db`), so the SQLite history survives deploys
-- an `/api/health` rollout check
-- the RPC URLs kept as Railway-held secrets (`preserve()`)
+| Part | Runs | Owns |
+| --- | --- | --- |
+| Monad full node | `monad-bft`, `monad-execution`, `monad-rpc` (DevOps' units) | Execution publishes the Execution Events ring (`--exec-event-ring`, on hugetlbfs); the service reads it at `/var/lib/hugetlbfs/user/monad/pagesize-2MB/event-rings/monad-exec-events` by default. JSON-RPC on `127.0.0.1:8080` serves discovery, the state mirror's reads and gap repairs, and keeps about 17 hours of blocks. Setup: [architecture.md](architecture.md) → *Node configuration* |
+| `mpamm.service` | `/var/lib/mpamm/bin/mpamm`, as `mpamm` | Everything else in one process: the ring reader on its own core, the commit pipeline, in-process quoting on `monad-evm2`, one SQLite writer, and on `127.0.0.1:8787` the REST API, the `/stream` WebSocket, `/api/depth/stream` (server-sent events) and the dashboard (`web/dist`) |
+| Litestream | `/var/lib/mpamm/bin/litestream`, the service's child | The database's write-ahead log copied to an S3-compatible bucket about once a second; its metrics on `127.0.0.1:9091` |
+| TLS proxy | nginx on ports 80 and 443 (DevOps') | `beta.mpamm.wtf` since 2026-12-14; `mpamm.wtf` and `www.mpamm.wtf` at the switch-over |
+| Hosted RPC | Providers | The archive pool (history repairs, a catch-up past the node's history) and the hot node (fallback mode). Their URLs carry keys and exist only in the unit's environment |
+| Railway | The TypeScript service (`server/`) | `mpamm.wtf` until the switch-over, then the standby ([legacy/deploy.md](legacy/deploy.md)) |
 
-Keep the service close to the hot RPC: every block-pinned quote frame pays the network round trip. A volume follows its service's region, so a region change is an offline migration of the whole history.
+The host's firewall opens only the proxy's ports, the node's P2P ports and ssh. Everything
+else listens on loopback, the service included.
 
-`npm run typecheck` checks the file against the pinned `railway` SDK. `railway config plan` (read-only) and `railway config apply` need Railway CLI **≥ 5.42.1**. Always plan before applying:
+## The public endpoint
 
-- **Names must match the live service.** Renaming the service or volume in the file makes `apply` create a new one beside it, with an empty `/data`.
-- **The file manages variables.** A variable set on the service but missing from the file is removed on `apply`. Add every new knob to the file. Set secret values with `railway variable set KEY --stdin --skip-deploys`, and declare them as `preserve()`.
+The proxy terminates TLS and forwards everything to `http://127.0.0.1:8787`. The dashboard
+and its API share that origin, so the app's relative `/api` and `/stream` URLs need no
+setting. What the proxy must do:
 
-**How it runs on Railway:**
+- **TLS with HTTP/2**, a publicly trusted certificate, and a `301` from plain HTTP.
+- **Pass the `/stream` WebSocket upgrade.** The upgrade is HTTP/1.1 (`101 Switching
+  Protocols`), so the proxy forwards `Upgrade` and `Connection`, and `Sec-WebSocket-Protocol`
+  untouched: a client must offer `mpamm.v2.gzip` or `mpamm.v2.json`, or the service answers
+  400. The service pings each viewer every 30 s and cuts one that misses a ping, so the
+  proxy's read and send timeouts must sit well above 30 s (3,600 s was asked for).
+- **Never buffer or compress `/api/depth/stream`.** It is server-sent events, today's depth
+  route (the dashboard takes the same curves as a `depth` topic on `/stream`). The service
+  sends `X-Accel-Buffering: no` and `Cache-Control: no-cache, no-transform`, and a
+  `: keepalive` comment every 15 s.
+- **Leave REST and the dashboard's files as the service sends them.** The service
+  compresses them itself (Brotli or gzip at quality 4: REST answers from 1 KB, the
+  dashboard's files except images, never the SSE route). REST answers carry a weak `ETag`
+  and, where a route needs one, their own `Cache-Control`; the dashboard's files carry
+  `Last-Modified` only. The stream compresses its own frames, once per topic
+  (`mpamm.v2.gzip`).
+- **Add HSTS.** The service sends no `Strict-Transport-Security`; production sends
+  `max-age=31536000; includeSubDomains`, so the proxy must send the same before `mpamm.wtf`
+  moves.
 
-- **Deploys come from Railway's GitHub integration:** every push to `main` builds the Dockerfile and deploys. [`ci.yml`](../.github/workflows/ci.yml) runs verification (typecheck → tests → frontend build → Docker build) on every push + PR.
-- **Every deploy has a short outage.** A volume can't be mounted by two deployments, so the old one stops before the new one starts. `drainingSeconds` must stay above the 5s shutdown flush in `server/src/index.ts`.
-- **The health check proves very little.** The server binds its port before warm-up (RPC probe, discovery, history load), and `/api/health` returns 200 from that moment on. So the rollout check passes before startup finishes, and its timeout does not bound the boot. Railway never re-probes a live deploy. A boot that later fails exits and is retried by the restart policy (Railway's default: on failure, 10 retries), but a hung (not crashed) process is never restarted.
-- **The edge does not compress.** Railway forwards responses byte-for-byte, so the server compresses REST and static responses itself (brotli/gzip, `server.ts`) on top of the WebSocket's permessage-deflate. `stream-egress.test.ts` locks both in. Egress is billed at $0.05/GB; compute is billed by usage, not by instance size. Volume storage is billed on bytes used, so size headroom costs nothing.
-- **Domains:** `mpamm.wtf` and `www.mpamm.wtf` are custom domains on the service. DNS is at Namecheap. The root needs an **ALIAS** record (a CNAME is not allowed next to the zone's MX/TXT records), `www` takes a CNAME, and each name has its own `_railway-verify` TXT record.
+A minimal nginx site that does this (the certificate lines are whatever its ACME client
+writes):
 
-**RPC variables** (secrets; see the knob table below for defaults):
+```nginx
+server {
+    listen 80;
+    server_name beta.mpamm.wtf;
+    return 301 https://$host$request_uri;
+}
 
-- **`RPC_HTTP_URL` is a trusted Monad node**, and the one that serves block-pinned quote calls. Pick it for **distance to the tip**: some providers serve a head several blocks behind, which puts that much staleness into every quote on the Execution page before any local tuning applies. Check with `eth_blockNumber` against a second node. Quotes use a dedicated zero-wait HTTP batch lane while sharing this pool's endpoint/failover state with heads and fills. Set `RPC_WS_URL` when that same hot provider exposes `eth_subscribe`/`monadNewHeads` (with `newHeads` fallback); the service automatically keeps fast HTTP head polling active as a watchdog and fallback.
-- **Set `RPC_DEPTH_URL` to a separate tip-fresh node.** The 25-point Execution curve runs in an isolated child process, so it cannot stall the main event loop. A separate endpoint also prevents it from consuming `RPC_HTTP_URL`'s connection/rate-limit budget. `RPC_DEPTH_WS_URL` is optional. If `RPC_DEPTH_URL` is omitted, the worker reuses the hot node and logs a warning: CPU/event-loop isolation remains, provider-capacity isolation does not.
-- **`RPC_ARCHIVE_URL` is the other half.** The tip-freshest nodes are usually pruning fullnodes (a couple of days of history), which cannot serve the venue-lifetime backfills, `blockAtOrAfter`'s search from block 0, or the gas crawl. The archive node must serve logs, headers and receipts at any depth **and** historical `eth_getCode` (the gas tracker bisects it to date a destination's deployment). Verify with `eth_getCode` at an old block before trusting an endpoint. Set it to an archive node and the deep crawls move there while quotes stay on the fast one. Leave it unset and both ride `RPC_HTTP_URL` (the pre-split behavior). Failover will **not** cover this for you: a pruned block is a JSON-RPC error, which never trips the breaker, so a pruning primary with an archive *backup* stalls history instead of degrading to it.
-- **RPC failover is on by default for the HOT pool**, whose backups default to the public endpoint (`RPC_HTTP_BACKUP_URLS`). The **archive pool ships with no backup at all** (`RPC_ARCHIVE_BACKUP_URLS` defaults to empty). The public endpoint cannot serve historical `eth_getCode`, so failing over to it would satisfy every crawl except the gas bootstrap, which would then retry forever while the pool looked healthy. Set it only to an endpoint meeting the full archive contract. Within a pool, a dead primary switches to that pool's backups, and the primary is probed every minute and snaps back once it's healthy. The TopBar's amber `RPC` chip is hot-pool-only; inspect `state.rpcArchive` or `state.notes` for archive health. Heavy history crawls pause while the archive pool is on a backup; live quotes/fills keep flowing.
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name beta.mpamm.wtf;
+    # ssl_certificate, ssl_certificate_key: from the ACME client
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 
-### Seeding or restoring `/data` from a snapshot
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+    }
+    location = /stream {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+    location = /api/depth/stream {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+    }
+}
+```
 
-Use this procedure to seed production history onto the volume, or to restore it from any snapshot.
+With Caddy, `reverse_proxy 127.0.0.1:8787` plus the HSTS header is the whole site: it passes
+WebSocket upgrades and flushes `text/event-stream` on its own. A Caddy config reload closes
+every open stream unless `stream_close_delay` is set, and every open tab then reconnects at
+once.
 
-Never let the indexer boot on an empty or wrong `/data`: an empty volume re-runs every venue-lifetime backfill. Volume file commands and `railway ssh` need an SSH key registered with Railway (`railway ssh keys add`) **and** an active deployment. So the service first runs a holding server that answers health checks without opening the database.
+## The host
 
-1. **Hold.** Override the start command, which redeploys:
-   ```bash
-   railway environment edit --json <<'JSON'
-   {"services":{"<service-id>":{"deploy":{"startCommand":"node -e \"require('http').createServer((q,r)=>r.end('maintenance')).listen(process.env.PORT||8787)\""}}}}
-   JSON
-   ```
-2. **Snapshot** the source database (inside a running mpamm container, e.g. `railway ssh`). The image has no `sqlite3` CLI, so use node, and write to `/tmp` when the source volume lacks room for a second copy:
-   ```bash
-   node -e "new (require('node:sqlite').DatabaseSync)('/data/mpamm.db',{readOnly:true}).exec(\"VACUUM INTO '/tmp/mpamm-snapshot.db'\")"
-   ```
-   `VACUUM INTO` is transactionally consistent (WAL included) and drops the free pages. Copy it out, e.g. `gzip -1 -c … | base64` over `railway ssh`, and compare `sha256sum` on both ends.
-3. **Move the current database aside; don't delete it.** Move the `-wal`/`-shm` files too: a stale WAL replayed onto a different database corrupts it.
-   ```bash
-   railway ssh --service mpamm-virginia -- "mkdir -p /data/old-<date> && mv /data/mpamm.db* /data/old-<date>/"
-   ```
-4. **Upload under a temporary name, verify, then rename.** Volume paths are relative to the `/data` mount:
-   ```bash
-   railway volume files --volume mpamm-virginia-mpamm-data-virginia upload ./mpamm-snapshot.db /mpamm.db.incoming
-   ```
-   Inside the container (`railway ssh`), check `sha256sum` and `PRAGMA integrity_check`, then `mv /data/mpamm.db.incoming /data/mpamm.db`.
-5. **Release the hold.** `railway config plan` should show the start command being cleared and nothing destructive; then `railway config apply`. The boot log must say `tail.resume: resuming: gap-filling N block(s)`; `cold start` means the indexer did not find the restored file. Keep the snapshot-to-boot gap short. The fills tail catches up from the archive pool until it is within ~1000 blocks of the head (`tail.archive` in the boot log; the hot pool is the fallback), so the gap's fills and volume are recovered whatever the hot node retains, but fills inside the gap lose their short-horizon markouts.
-6. **Verify:**
-   - `/api/bootstrap` returns 200 (it is 503 until history has loaded, unlike `/api/health`).
-   - Every completed day in `/api/volume` and `/api/gas` matches the source.
-   - `/api/fills` holds the same recent ids.
-   - `state.notes` has no `rpc.` warnings.
-   - `/api/health` `realtime.coveragePct60s` is near 100 and `realtime.lagBlocks` is 0–1 (`quoteFrame.missingVenues` names any venue that emitted no row; `state.notes` has no `quote.realtime.degraded` line).
-   - `/api/health` `tail.held` is false and `tail.lagBlocks` is falling to a few blocks. A restore starts behind and catches up; `held: true` means the cursor has stopped, and the header shows `FILLS HELD` for it (`state.notes` has the `tail.held` line).
+Everything the service owns is under `/var/lib/mpamm`, owned by `mpamm`:
 
-## Any container host / local
+```text
+/var/lib/mpamm/
+  bin/mpamm          the service: what mpamm.service runs
+  bin/mpamm-tools    the operator tools (service/README.md lists them)
+  bin/litestream     the pinned copier (service/scripts/fetch-litestream.sh)
+  bin/mpamm-reader   the phase-1 reader, installed by hand (diagnostics)
+  mpamm.toml         settings, from service/deploy/mpamm.toml
+  litestream.yml     the copier's settings, from service/deploy/litestream.yml
+  mpamm.env          secrets: DevOps', root-only (the archive URLs)
+  mpamm.local.env    secrets: ours, owned by mpamm, mode 600, loaded second
+  data/mpamm.db      the database (SQLite, WAL), Litestream's lock and state beside it
+  web/dist/          the dashboard the service serves
+  archives/          the exchanges' archives, cached (~7 MB a day, pruned after 9 days)
+  *.prev             the rollback slot: bin/mpamm, bin/mpamm-tools, mpamm.toml,
+                     litestream.yml and web/dist as the last deploy found them
+```
+
+DevOps owns the node's units and the unit file of `mpamm.service`. The unit runs
+`bin/mpamm` with no arguments as `mpamm` in `/var/lib/mpamm`, starts at boot, restarts on
+failure and stops with SIGTERM. It reads `mpamm.env`, then `mpamm.local.env` if present,
+so ours wins for a name in both. The log is the unit's journal (`journalctl -u mpamm`).
+On the host we may only run commands as `mpamm` and `systemctl start|stop|restart
+mpamm.service`; anything else is DevOps'.
+
+A stop takes about 50 s at worst: the block in flight (up to 10 s), the writer's last
+writes (up to 5 s), then Litestream's final sync (up to 35 s). So the unit's stop timeout
+must stay above a minute; systemd's default, 90 s, is.
+
+The environment files take one `NAME=value` a line, with no `export` and no `$VAR`
+expansion. Never print or copy either. Edit ours as `mpamm`, so no secret lands in a shell
+history or a process list, then restart:
 
 ```bash
-docker build -t mpamm .
-docker run --rm -p 8787:8787 -v mpamm-data:/data \
-  -e RPC_HTTP_URL=https://your-monad-node \
-  -e RPC_DEPTH_URL=https://your-separate-monad-node \
-  mpamm
-# open http://localhost:8787
+ssh -t <node-host> 'sudo -u mpamm nano /var/lib/mpamm/mpamm.local.env'
+ssh <node-host> 'sudo systemctl restart mpamm.service'
 ```
 
-## Configuration knobs
+## Configuration
 
-All optional (defaults in [`server/src/config.ts`](../server/src/config.ts)):
+`mpamm` takes each setting from its flag, then from the environment for the three that read
+one (`MPAMM_CONFIG`, `MPAMM_HISTORY_RESET`, `WEB_DIST`), then from the `[service]` table of
+`--config` (default `/var/lib/mpamm/mpamm.toml`), then its default. A flag is the key with
+dashes: `reader_cpu` is `--reader-cpu`. A missing file counts as empty, but an unknown key
+in `[service]` stops the boot, which is why a rollback restores the settings with the
+binary. `service/deploy/mpamm.toml` is the file deploys install; it holds no secrets.
 
-| Variable | What |
-|---|---|
-| `RPC_HTTP_URL` | hot Monad node — quotes + the fills tail at the tip (default: public endpoint). Choose for tip freshness |
-| `RPC_WS_URL` | optional hot-node WebSocket; prefers `monadNewHeads`, falls back to `newHeads` (default: unset ⇒ HTTP head watcher only) |
-| `RPC_HTTP_BACKUP_URLS` | ordered failover nodes for the hot pool, comma-separated (default: public endpoint; `""` disables failover). `RPC_BACKUP_URLS` is the pre-split name, still honored |
-| `RPC_WS_BACKUP_URLS` | positional WS peers of `RPC_HTTP_BACKUP_URLS`; empty entries use HTTP only. No endpoint URL is inferred from another protocol |
-| `RPC_WARM_MS` | standby head-probe cadence, default 15000ms, minimum 5000ms; preserves configured provider order |
-| `RPC_DEPTH_URL` | dedicated tip-fresh node for high-resolution depth curves (recommended; unset ⇒ reuses `RPC_HTTP_URL`) |
-| `RPC_DEPTH_WS_URL` | optional depth-node WebSocket (unset ⇒ uses hot WS only when the depth HTTP URL equals the hot URL) |
-| `RPC_DEPTH_BACKUP_URLS` | ordered failover nodes for a configured `RPC_DEPTH_URL`, comma-separated (default: none); when `RPC_DEPTH_URL` is unset, the worker inherits `RPC_HTTP_BACKUP_URLS` instead |
-| `RPC_DEPTH_WS_BACKUP_URLS` | positional WS peers of `RPC_DEPTH_BACKUP_URLS`; empty entries use HTTP only; when `RPC_DEPTH_URL` is unset, the worker inherits `RPC_WS_BACKUP_URLS` instead |
-| `RPC_ARCHIVE_URL` | deep-history node — volume backfill, markout onboarding, gas, `blockAtOrAfter`, and the fills tail while it is gap-filling (default: unset ⇒ same node as `RPC_HTTP_URL`). Choose for retention |
-| `RPC_ARCHIVE_BACKUP_URLS` | ordered failover nodes for the archive pool (default: **none** — the public endpoint serves headers/logs/receipts to block 0 but refuses historical `eth_getCode`, which the gas tracker needs). Rejected at boot without `RPC_ARCHIVE_URL` |
-| `GETLOGS_CHUNK` | getLogs span the tail attempts (default 900 — the devcore4 fleet serves 1000/call; the public endpoint caps at ~100) |
-| `GETLOGS_MIN_CHUNK` | narrowest span, and the floor every adaptive crawl shrinks to (default 90 — works on the public endpoint). Keep `<= BACKFILL_CHUNK` |
-| `HEAD_POLL_MS` | HTTP new-head fallback/watchdog cadence (default 75ms) |
-| `DEPTH=off` · `DEPTH_SAMPLES` · `DEPTH_MIN_INTERVAL_MS` | disable depth, set curve resolution (default 25), or cap block-pass start cadence (default 0: each observed head, with pending work coalesced) |
-| `QUOTE_INTERVAL_MS` | simulator quote cadence only (default 500ms); live quotes are block-triggered |
-| `TAIL_INTERVAL_MS` | live fills-tail cadence floor (default 500ms) |
-| `DATA_SOURCE=sim` | offline simulator instead of live |
-| `VENUES=id,id` | run a subset of the adapter registry (adapter development) |
-| `API_PORT` | HTTP/WS port (default 8787) |
-| `BACKEND_URL` | dev only: where the Vite proxy targets `/api` + `/stream` (default `http://localhost:8787` — set it when you change `API_PORT`) |
-| `DB_PATH` | SQLite path (default `data/mpamm.db`) |
-| `TAKER_BPS` / `BINANCE_TAKER_BPS` | CEX benchmark taker fees (defaults: Bybit Supreme VIP 4.5, Binance VIP9 2.25) |
-| `BACKFILL=off` · `BACKFILL_CHUNK` · `BACKFILL_PACE_MS` | venue-lifetime volume backfill |
-| `MARKOUT_BACKFILL=off` · `MARKOUT_BACKFILL_DAYS` | onboarding markout backfill (archived CEX prices) |
-| `GAS_METRIC=off` · `GAS_SAMPLE_STRIDE_BLOCKS` | QUOTE_UPDATE_BURN tracker |
-| `SUBGRAPH_URL` | Clober discovery subgraph override (the endpoint tried first; Clober's own Ormi Labs fallback is always tried after it) |
-| `BACKFILL_RESET=spec[,spec]` | operator override for a one-shot re-scan of a venue's history (the normal path is a `historyRevisions` entry in the adapter — see below). Volume backfill AND fills/markout onboarding for closed days, plus a re-read of today. `venue` replays the lifetime; `venue:<block>` or `venue:YYYY-MM-DD` replays only from there (today included). `@n` is a re-run nonce, never a start (`venue@2`). Each entry is remembered once applied, so change it to re-run |
+| `[service]` key | Default | Shipped | What it sets |
+| --- | --- | --- | --- |
+| `db` | `/var/lib/mpamm/data/mpamm.db` | | The database |
+| `ring` | the node's default ring path (above) | | The Execution Events ring |
+| `rpc_url` | `http://127.0.0.1:8080` | | The local node: discovery, the state mirror's reads, gap repairs |
+| `reader_cpu` | unpinned | `0` | The core the ring reader thread pins itself to |
+| `http` | `127.0.0.1:8787` | | Where REST, `/stream`, `/api/depth/stream`, `/api/health` and the dashboard listen |
+| `web_dist` | none: the API alone | `/var/lib/mpamm/web/dist` | The dashboard, served for every path the API doesn't own |
+| `finalize_wait_ms` | 2000 | | How long a finalized height waits for its block on the ring before it is read over RPC |
+| `stall_secs` | 5 | | No ring event for this long: `stalled` on health (503) |
+| `quote_deadline_ms` | 150 | | Each venue's quote deadline per block |
+| `depth_min_interval_ms` | 0: every block | `1000` | The least time between two depth passes |
+| `evm_threads` | 4 | `6` | The in-process EVM's thread pool, shared by every venue |
+| `evm_shadow_sample` | 0 | `0.0` | The fraction (0 to 1) of in-process batches the node also answers, compared read by read. A diagnostic: 0 sends no `eth_call` to the node |
+| `archive_url_env` | `MPAMM_ARCHIVE_RPC_URL` | `MPAMM_ARCHIVE_RPC_BACKUP_URL` | The variable holding the first-choice archive URL |
+| `archive_backup_url_env` | `MPAMM_ARCHIVE_RPC_BACKUP_URL` | `MPAMM_ARCHIVE_RPC_URL` | The variable holding the backup archive URL |
+| `archive_concurrency` | 4 | | Archive requests in flight |
+| `archive_chunk` | 1000 | | Blocks per archive `eth_getLogs`, at most the archives' limit |
+| `hot_url_env` | `MPAMM_HOT_RPC_URL` | | The variable holding the hosted hot node (fallback mode; unset, none) |
+| `history_reset` | empty | | Operator replays, `venue[:from][@nonce]`, each run once ([runbooks.md](runbooks.md) → *History repairs*) |
+| `archive_cache` | `/var/lib/mpamm/archives` | | The exchanges' archives cache (markouts after the fact) |
+| `litestream` | none: no replication | `/var/lib/mpamm/bin/litestream` | The copier the service runs |
+| `litestream_config` | `/var/lib/mpamm/litestream.yml` | | Its settings |
+| `litestream_addr` | `127.0.0.1:9091` | | Its metrics listener, read for `/api/health` |
+| `replica_url_env` | `MPAMM_REPLICA_URL` | | The variable holding the replica URL |
 
-### Re-deriving history after an adapter change
+The two archive variables are swapped on purpose: DevOps' file names the two hosted
+archives the other way round from the order chosen on 2026-11-28, and `mpamm.toml` maps
+them back. The `[reader]` table is read only by `mpamm-reader` (`mpamm` ignores it); the
+shipped file pins it to core 0 (`cpu`), and its other keys are `ring`, `out_dir`, `rpc_url`,
+`archive_url_env`, `summary_secs`, `stall_secs`, `keep_days` and `finalize_wait_ms`.
 
-A change to what an adapter decodes (a redeploy's new sources, a units fix)
-ships its own history repair: declare it in the adapter and deploy — no host
-setting.
+Secrets come only from the environment, by name. Never write their values anywhere else:
 
-```ts
-historyRevisions: [{ id: 'v1-deploy-day', from: '2026-10-12' }],
+| Variable | File | For |
+| --- | --- | --- |
+| `MPAMM_ARCHIVE_RPC_URL`, `MPAMM_ARCHIVE_RPC_BACKUP_URL` | `mpamm.env` | The hosted archive nodes |
+| `MPAMM_HOT_RPC_URL` | `mpamm.local.env` | The hosted hot node; set, fallback mode is armed |
+| `MPAMM_REPLICA_URL` | `mpamm.local.env` | The replica, `s3://<bucket>/mpamm?endpoint=<endpoint>` |
+| `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY` | `mpamm.local.env` | The bucket's keys, read by Litestream itself |
+| `MPAMM_HISTORY_RESET` | `mpamm.local.env`, when needed | Operator replays; it beats `history_reset` in the file |
+
+`RUST_LOG` sets the log filter (default `info`). The service hands Litestream `MPAMM_DB` and
+`MPAMM_LITESTREAM_ADDR` itself.
+
+## Build
+
+Never build on the node host: a release build takes the node's cores. Releases are
+`x86-64-v3` Linux builds of `mpamm`, `mpamm-tools` and `mpamm-reader`, made one of two ways:
+
+- **CI.** `.github/workflows/service.yml` runs fmt, clippy, the tests and the release build
+  on every push or pull request that touches `service/`, `web/` or `shared/`, and keeps the
+  binaries for 30 days as the artifact `mpamm-service-<commit>-node-<tag>`. `<tag>` is the
+  node release the event-ring SDK is pinned to (`service/Cargo.toml`): a build for another
+  node release can't read the ring (`no_ring`). Artifacts lose the executable bit, which
+  `deploy.sh` checks:
+
+  ```bash
+  gh run download <run-id> -n mpamm-service-<commit>-node-<tag> -D service/dist
+  chmod +x service/dist/mpamm service/dist/mpamm-tools service/dist/mpamm-reader
+  ```
+
+- **Locally.** `service/scripts/build-linux.sh` builds the same three in the build container
+  (Docker, Ubuntu 24.04) into `service/dist/`.
+
+The dashboard ships with the binary: `npm run build` writes `web/dist`, from the same
+commit, since the dashboard must match the API it talks to. `service/scripts/fetch-litestream.sh`
+puts the pinned Litestream release (v0.5.18, checked against its SHA-256) in
+`service/dist/litestream`.
+
+## Deploy and roll back
+
+```bash
+service/scripts/deploy.sh <node-host>              # service/dist/mpamm, or the binary given second
+service/scripts/deploy.sh <node-host> --rollback   # the previous set
 ```
 
-On the first boot of that build each database applies each unseen `id` once:
-closed days from `from` are deleted and replayed (volume + fills), and TODAY is
-re-read from midnight to the live tail's cursor, so the hours before the deploy
-are decoded by the new build too. A start of today is valid (today only). A
-replay never moves a scan forward: on a fresh database, or one whose lifetime
-scan is still crawling, the scan is left to cover those days itself. Revisions
-wait for a run with both `BACKFILL` and `MARKOUT_BACKFILL` on. Never edit an
-applied entry — add a new id.
+A deploy copies the binary, `mpamm-tools` (when `service/dist/mpamm-tools` is built), both
+settings files, the dashboard and, when its checksum differs from the host's, the Litestream
+binary. It stages each as `.new`, copies what it replaces to `.prev`, moves the new set in
+and restarts the unit: down about 2 s. Then it waits up to `TIMEOUT` for the unit to be
+active and `GET /api/health` on `127.0.0.1:8787` to answer 200. `starting`, `holding` and
+`fallback` pass; a 503 (`held`, `stalled`, `no_ring`) fails. If it never passes, the `.prev`
+set goes back and is restarted. The set moves together because an older binary can refuse a
+newer settings file and the dashboard must match its API. Litestream's binary is never
+rolled back. The script needs only ssh and the two grants above.
 
-**A replay rewrites every closed day from `from`, not just the wrong ones**, and
-two things in those days do not come back exactly as they were. Cross-quoted
-pairs (`*/MON`, `*/ETH`) are re-valued from the exchanges' archived prices as of
-each fill's own block, to within a few seconds (`server/src/closed-day-prices.ts`:
-Bybit's book mids for MON, Binance 1-minute closes joined by lines for the
-rest), where the tail had valued them at the live mid a second after the fill:
-close, not identical. A pair quoted in an asset with no archive (an xStock) is still
-valued at the price on the day of the replay, and the replay says so
-(`backfill.price.live`). Closed-day fills also lose their live markout curves,
-which have no archive (`markout-curves.ts`). Set `from` to the first wrong day.
+| Variable | Effect |
+| --- | --- |
+| `WEB=none` | Leave the host's dashboard as it is |
+| `WEB=<dir>` | Deploy that dashboard build instead of `web/dist` |
+| `FORCE_WEB=1` | Deploy a `web/dist` older than `web/src`, `web/index.html`, `web/public` or `shared/src` (refused otherwise) |
+| `TIMEOUT` | Seconds the new build has to become healthy (60) |
+| `PORT` | The service's local port for the check (8787) |
+| `HEALTH=reader` | Check the phase-1 reader's `health.json` instead |
 
-The replay holds (`backfill.paused`, retried automatically) while an archive it
-needs is not published yet: Bybit's book file for a day appears the next day,
-at times hours after midnight. It does not fall back to today's price while
-the file may still come; one still missing three days after its day closed is
-treated as an asset with no archive (live price, noted).
-Two decodes of old blocks still use the live price: the re-read of TODAY
-(today is in no archive yet; the price is at most a day old) and a `markets`
-revision (it reads no block time before it decodes).
+Two things a rollback can't fix, both in [runbooks.md](runbooks.md) → *Deploy and roll
+back*: a hand-started run left on the port (stop it first), and a venue whose discovery
+broke on a protocol upgrade (the previous build fails the same way; fix the venue module).
 
-Until this was added (2026-11) every replay valued cross-quoted fills at the
-price on the day it ran. BTR's lifetime backfill of 2026-11-16 booked its
-October MON- and ETH-quoted fills 24.5% low, and was repaired by the
-`fill-time-usd` revision. A venue-day that an earlier replay wrote, and no
-later one has rewritten, is still valued at that replay's price.
+After a deploy, check the service on the host, then through the proxy:
 
-**When the fills are right and only the days are wrong** (fills booked on the
-wrong UTC day), re-derive the days from the fills instead:
-
-```ts
-historyRevisions: [{ id: 'replay-0921-midnight', source: 'fills', from: '2026-09-17', until: '2026-09-20' }],
+```bash
+ssh <node-host> 'curl -s 127.0.0.1:8787/api/health | jq "{status, alerts, lagBlocks}"'
+curl -sI https://beta.mpamm.wtf/ | head -1                  # HTTP/2 200
+curl -s https://beta.mpamm.wtf/api/health | jq .status       # "ok"
+curl -si --http1.1 --max-time 3 https://beta.mpamm.wtf/stream \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Sec-WebSocket-Protocol: mpamm.v2.gzip' | head -4
+# 101 Switching Protocols, with sec-websocket-protocol: mpamm.v2.gzip
+curl -sN --max-time 5 'https://beta.mpamm.wtf/api/depth/stream?market=MON%2FUSDC'
+# retry: 1000, then a data: line per depth pass (one a second at most, as shipped)
 ```
 
-It SETs each venue-day in `[from, until)` to the sum of that venue's retained
-fills and commits the days with the revision's marker in one snapshot. It
-reads no chain, deletes nothing, re-prices nothing and touches no other day.
-It runs only when that is safe:
+`status` is `ok` once the first final block commits with nothing held. Every alert and what
+to do about it is in [runbooks.md](runbooks.md) → *Health and alerts*; with replication
+configured, `alerts` is empty (`replication_down` appears only when `MPAMM_REPLICA_URL` is
+unset or uploads stall).
 
-- It **waits** while the window has not closed, while the venue's volume
-  backfill or fills onboarding is still running, or while fills in the window
-  are not persisted yet.
-- It is **refused** (warned, and stamped) when the window starts before fills
-  retention, because pruned days cannot be summed. Ship it before `from` ages
-  out: `FILLS_RETENTION_DAYS` (31) days after `from`.
-- It is **held** (warned, re-checked each boot) when the window's stored total
-  and its fills total differ by more than 0.5%. Moving fills between days
-  conserves the total, so a bigger gap means fills are missing.
+## The database
 
-The 2026-09-21 replay's midnight misbooking for clober-vault (09-18..19) and
-hanji (09-17..19) was repaired this way. A chain replay for hanji would have
-moved its late-September cross-pair days by 3–9%.
+**Never start the service on an empty database.** A service that finds no file creates an
+empty one, starts at the newest block and replays every venue's lifetime from the archives,
+which brings back trades and volume but not the gas, live markouts and markout curves
+today's history holds. So on a new host the database goes in place before the first deploy
+(which starts the unit): migrated from production, or restored from the replica.
 
-**When a venue lists a market it had been missing** (it traded, but the
-adapter did not decode it), add that market's history instead of replaying
-the venue:
+To seed it from production, take a consistent `VACUUM INTO` snapshot of the TypeScript
+service's database on Railway ([legacy/deploy.md](legacy/deploy.md) → *Seeding or restoring
+`/data` from a snapshot*, step 2), copy it to the host with its `sha256sum` checked on both
+ends, and migrate it while the service is stopped:
 
-```ts
-historyRevisions: [{ id: 'xaut-book', source: 'markets', from: '2026-09-21', markets: ['XAUt/USDC'] }],
+```bash
+ssh <node-host> 'sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools migrate --from /tmp/v1.db --to /var/lib/mpamm/data/mpamm.db'
 ```
 
-It reads the chain from `from` (archive pool, cursor-resumable) and keeps only
-the listed markets' fills. Each one is added to its day, and inserted unless
-stored already (the fills onboarding may have stored it without counting it).
-Every other market's row is left as stored: nothing is deleted, re-priced or
-stripped of its curve. Each flush commits its day increments, fills and
-cursor in one snapshot, inside the tail gate after the tail's own state is on
-disk. The rules:
+`migrate` reads the TypeScript service's schema 3, read-only, and refuses a target that
+already has a cursor. It verifies every trade's id, USD, amounts and markouts and the daily
+tables row for row. It keeps every meta key under `v1:`, so the history repairs production
+applied are adopted rather than run again, and production's fills cursor becomes the commit
+cursor: the service resumes at the block after it, from the ring or over RPC. Migrated gas
+days are marked `estimate`, and the snapshot's own day becomes `mixed` as the service adds
+exact gas to it. To replace a database, move the old one aside with its `-wal` and `-shm`
+(never delete it), and point `MPAMM_REPLICA_URL` at a new path before starting: a replaced
+database must not continue the old replica.
 
-- Its scope is everything an older build decoded: up to `b0`, the first block
-  this build's tail read, recorded on the build's first boot whatever stages
-  are on. Below `b0` no build counted these markets; from `b0` the tail does.
-  So the deploy day's hours before the deploy are added at once, not after
-  midnight.
-- Days a volume replay re-SETs with this build are not its own. A replay
-  inherited unfinished makes it **wait** until the replay is done, then add
-  what the replay did not reach: the deploy day's older hours when it stopped
-  before that day closed. On a fresh database that is usually nothing. A
-  chain reset of the venue since hands every block from its start day to
-  this build, and the revision stops there. That applies only when the reset
-  rebuilds volume; with `BACKFILL=off` it keeps every closed row, and only
-  today, which its re-read replaces, changes hands. A today re-read inherited
-  from a previous run does the same.
-- Until it applies, the boot swap reconcile leaves the venue's days from
-  `from` alone, on every boot whatever stages run. A fill the onboarding
-  stored there is not counted yet, and rewriting from it would count it
-  twice once the revision adds it.
-- It runs ahead of the fills onboarding and the volume replay in each history
-  pass, and a failure holds that pass behind it. An archive range that stays
-  unreadable is skipped and warned, as the replay does.
-- Inserted fills get archive markouts from the remark sweep. Each pass that
-  inserted rewinds the listed markets' remark cursors to `from`, under the
-  remark lock, since a sweep that ran mid-scan has already walked past them.
+The host's database was migrated from production's 2026-11-27 16:09 UTC snapshot, and the
+service has costed every block since. Migrating again would start a new file whose gas is
+estimated up to the new snapshot.
 
-Hanji's XAUt0/USDC book (listed 2026-10-20 after trading $2.41M unlisted since
-09-24) shipped this way. A chain replay would have re-priced the ~53% of
-Hanji's volume quoted in ETH or MON, costing about −$5.1M.
+Replication is on once `mpamm.local.env` holds `MPAMM_REPLICA_URL` and the bucket's keys
+(`mpamm.toml` already names the binary): restart, then check that health's `replication`
+shows `state` running with `txidAgeMs` and `putsAgeMs` a few seconds at most. Litestream
+takes a full snapshot daily and keeps it a week, so any second of the last 7 days can be
+restored. It never stops quotes or trades: a broken copier raises `replication_down`, never
+a 503. Turning it on, the one-copier rule and the restore itself (service stopped,
+`litestream restore -integrity-check full`, then a new replica path) are in
+[runbooks.md](runbooks.md) → *Replication and restore*.
 
-### Recovering a window the live tail missed
+## Developing without a node
 
-```
-BACKFILL_RESET=metric:2026-08-14
+`mpamm` runs only on Linux, beside a node that publishes Execution Events. For the dashboard,
+the API crate's fake example serves synthetic live data on `127.0.0.1:8787` on any OS, and
+Vite proxies `/api` and `/stream` to it (`BACKEND_URL` to point it elsewhere):
+
+```bash
+(cd service && cargo run -p mpamm-api --example fake)   # API on :8787
+npm -w web run dev                                      # http://localhost:5173
+npm -w web run test:e2e:rust                            # the browser suite on a fake API of its own, as CI runs it
 ```
 
-The same replay as an operator override, for what no code change describes
-(an RPC outage hole, a better archive node). It replays that venue from the
-given day (or block) to head instead of its whole lifetime — for Metric that is
-~955k blocks rather than ~29M — then re-reads today. Both halves are
-idempotent: day rows are SET-per-day and fills dedupe on deterministic ids, so a
-replay can overlap what is already stored. Watch for `backfill.reset`,
-`backfill.reread` and `backfill.start` in `state.notes`; a start in the future
-is refused loudly rather than silently downgraded to a lifetime replay.
+Building and testing the crates, and every `mpamm-tools` command: [service/README.md](../service/README.md).
 
-**Before revisions, a reset recovered every day but the one it was deployed
-on.** The replay stops at midnight and the tail only reads forward, so the
-deploy day's prefix kept the old decode (Metric v1, 2026-10-12: $572k served of
-~$3M). The today re-read (`backfill.reread`) is what closes that gap; it SETs
-the day bucket against the tail's own cursor, keeps unchanged fills (and their
-live markouts) as they are, and replaces or deletes the rest.
+## Switch-over and the standby
 
-**A new venue had the same gap.** Its replay stops at the midnight it ran
-on, and the tail decodes it only from the deploy that added it. A replay
-that finished on the deploy day left that day's earlier hours to nobody:
-Crystal Vault's 2026-10-27 held 434 of 1,606 fills. Every finished replay
-now re-reads its day too (the `backfill.done` note says so). That re-read
-only adds the fills the tail missed (`(missing fills only)` on its note):
-nothing changed the decode, and a second decode of a cross-quoted fill
-prices it at a later mid. Its marker is `reread_add_<venue>`, apart from
-`reread_day_<venue>`, so a restart past midnight never turns it into a
-carried reset. It re-reads the closed day from the archive instead, still
-only adding. Fills it inserts rewind their markets' markout cursors before
-its marker clears, so a day the sweep already walked gets marked. A repaired
-closed day resyncs open Volume tabs. A `'markets'` revision that inherits one
-pending leaves that day to it. Crystal's own day is repaired by its
-`deploy-day` revision.
-
-## Operational notes
-
-- **Memory**: the JS heap is capped at `NODE_OPTIONS=--max-old-space-size=320` (set in `.railway/railway.ts`); the leaderboard aggregation is paged and the backfills stream. Railway has no instance sizes: memory is billed by usage up to the plan's per-service limit. If steady-state OOMs recur, raise the heap cap in the file rather than looking for a bigger box.
-- **Restarts are safe everywhere**: every long job (volume backfill, markout onboarding, gas scan) is cursor-resumable, and ingest commits atomically with its cursor — a kill mid-scan never double-counts. One SQLite worker owns every post-boot mutation and acknowledges each only after COMMIT; shutdown attempts one final live snapshot and reports a failed acknowledgement before exiting.
-- **Watch `state.notes`** (`/api/markets`, and the same lines in the service log): every degradation — starving reference feed, deferred CEX archive, unreadable RPC ranges — is surfaced there, sanitized of URLs/keys. Filter `level: "warn"` for the ones that want a human, or a `code` prefix (`rpc.`, `backfill.`, `markout.`, `gas.`) for one subsystem.
-
-### Execution block cadence
-
-Quote and depth state reads require EIP-1898 `blockHash` support on hot/depth providers. Reads remain unavailable if a provider cannot serve the exact proposal; they never silently fall back to a different state. HTTP-only observation resolves a block header once per pass. The active HTTP pool selects its matching WebSocket; a backup with no configured WS uses HTTP polling. Speculative replacements clear affected server history and reset browser quote samples. Commitment upgrades alone do not compute another quote.
-
-`.railway/railway.ts` keeps `DEPTH_MIN_INTERVAL_MS=1000` for the initial rollout. Execution's quote-driven block display takes effect on deployment. Enable every-head depth with `0` only after checking CPU throttling, quote latency and adapter completion on the deployed service. Change it in `.railway/railway.ts` and apply; the file is the service's only source of variables. Keep `DEPTH_SAMPLES=25`. A positive interval remains an explicit capacity cap; setting `1000` restores the previous depth start rate without a code rollback. Restore the previous application image to roll back the complete change; no database migration is involved.
-
-A deadline produces missing curves, never retained prices labeled as fresh. Browser diagnostics are opt-in with `?timing=1`; `window.__mpammTiming` holds at most 600 local receipt/decode/draw/presentation-opportunity records. These records are never sent to the service.
+`beta.mpamm.wtf` has been served by the host since 2026-12-14; `mpamm.wtf` and
+`www.mpamm.wtf` still point at Railway. The switch-over adds both names to the proxy with
+their certificate, then moves their DNS to the host; the TypeScript service stays on Railway
+as the standby. Rolling back is DNS pointed at Railway again ([runbooks.md](runbooks.md) →
+*Host loss*). Until then a venue or pricing change lands on both sides, and
+`service/scripts/parity-loop.sh` diffs the two every 4 hours ([runbooks.md](runbooks.md) →
+*Parity while both run*).

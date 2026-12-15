@@ -184,4 +184,4 @@ WS  /stream                        channels: state, quotes, fill, volume (compre
 - **Boot**: live boot fail-fasts on a chain sanity check (chain id, Multicall3) so a supervisor restarts it. The simulator (`DATA_SOURCE=sim`) is the explicit offline mode — registry-driven, same contract, never a silent fallback.
 - **Every long job is cursor-resumable** and commits atomically with its cursor — kills mid-scan never double-count.
 - **Developer notes**: every degradation (starving feed, deferred archive, skipped ranges) is surfaced in `state.notes` as `{ ts, level, code, venue?, msg }`, sanitized so credentials never leak. Maintainer-facing telemetry, not rendered in the UI — and read from `GET /api/markets` or the service log, never from the WS stream, which does not carry it.
-- **Deploy**: single container, one replica (single-writer SQLite + in-memory state), persistent disk. See [deploy.md](../deploy.md).
+- **Deploy**: single container, one replica (single-writer SQLite + in-memory state), persistent disk. See [deploy.md](deploy.md).

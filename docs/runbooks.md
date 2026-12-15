@@ -1,9 +1,9 @@
 # Runbooks
 
-Operations for the service on its node host ([architecture.md](architecture.md)). Until
-`mpamm.wtf` moves to the host, the TypeScript service on Railway serves it
-([deploy.md](deploy.md)); after, it stays the standby. Steps marked *(not yet run)* have
-not been exercised on the host.
+Operations for the service on its node host ([architecture.md](architecture.md); the host's
+setup, settings and deploys: [deploy.md](deploy.md)). Until `mpamm.wtf` moves to the host,
+the TypeScript service on Railway serves it ([legacy/deploy.md](legacy/deploy.md)); after,
+it stays the standby. Steps marked *(not yet run)* have not been exercised on the host.
 
 ## Where things are
 
@@ -47,6 +47,9 @@ service/scripts/build-linux.sh
 service/scripts/deploy.sh <node-host>             # installs, restarts, waits for health, rolls back if it never gets healthy
 service/scripts/deploy.sh <node-host> --rollback  # the previous binary
 ```
+
+Where a build comes from (the CI artifact or `build-linux.sh`) and the script's settings
+(`WEB=none`, `FORCE_WEB=1`, `TIMEOUT`) are in [deploy.md](deploy.md).
 
 The health check passes only when the unit is active and `/api/health` answers, so a
 hand-started run left on the port can't pass for a unit that failed: stop any such run
@@ -218,11 +221,13 @@ and health reports it (`replication`: `state`, `metrics.txid`, `txidAgeMs`, `put
 `lastError`).
 
 - **Turning it on:** `mpamm.local.env` gets `MPAMM_REPLICA_URL`
-  (`s3://<bucket>/mpamm?endpoint=<endpoint>`) and the bucket's keys,
+  (`s3://<bucket>/mpamm?endpoint=<endpoint>`, adding `&region=auto&forcePathStyle=false&signPayload=true&requireContentMD5=false`
+  for Tigris-backed S3 buckets that use virtual-hosted style) and the bucket's keys,
   `LITESTREAM_ACCESS_KEY_ID` and `LITESTREAM_SECRET_ACCESS_KEY` (the operator adds them;
   never in the repo or a chat). `mpamm.toml` already names the binary. Restart, then
   check that `replication.state` is `running` and `txidAgeMs` and `putsAgeMs` stay under a
-  few seconds.
+  few seconds. Note: systemd reads unquoted `&` in `mpamm.local.env` verbatim, while a
+  manual shell restore must quote the URL rather than running bare `source mpamm.local.env`.
 - **One copier per replica, ever.** The copier holds `.mpamm.db-litestream.lock` beside the
   database for its life, and a restarted service waits for the previous copier's final
   sync. Never run `litestream replicate` by hand against the service's database.

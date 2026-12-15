@@ -5,9 +5,10 @@ the tasks in each, what "done" means, and what waits on DevOps. The spec says *w
 and *why*; this file says *how* and *in what order*. Tick a box when its work is on
 `v2` (PR #176); a milestone is done only when its **Done when** checks pass.
 
-Status as of 2026-12-14: the service runs on the node host under `mpamm.service` with
-all 11 venues, on production's migrated database, deployed and rolled back with the
-script, with history repairs proven through the hosted archives. **Decided 2026-12-02:**
+Status as of 2026-12-15: the service runs on the node host under `mpamm.service` with
+all 11 venues quoting in process (M17), on production's migrated database, deployed and
+rolled back with the script, with history repairs proven through the hosted archives, and
+public at `beta.mpamm.wtf` behind DevOps' nginx since 2026-12-14. **Decided 2026-12-02:**
 the time-gated runs stop (M1's 7-day reader run, M8's 7 identical parity days); instead
 the service goes public at `beta.mpamm.wtf` and runs beside today's production for a
 while before `mpamm.wtf` moves to it (M15). **Decided 2026-12-14:** promote M17
@@ -47,13 +48,13 @@ replays read the hosted archives (their URLs in the unit's env file since 2026-1
 | M7 | Markouts and analytics | 2 | M4, M5 | — | Built, archives included |
 | M8 | Shadow run and daily parity (phase-2 gate) | 2 | M5–M7 | — | Shadow run under `mpamm.service` since 11-30; 7-day count and parity loop stopped 12-02 (the beta replaces them) |
 | M9 | Quote engine | 3 | M3, M4 | — | Built, with depth curves |
-| M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | — | All 11 ported and identical; p90 over local `monad-rpc` hit 95–120 ms (450 ms/block across 4 cores) → solved by M17 |
-| M17 | Zero-RPC quoting (`CallExecutor` + `monad-evm2` `StateMirror`) | 3 | M10 | — | In progress (promoted 2026-12-14): the ring copies state diffs; all 11 venues identical in process and on the node at one block (12-14), and every venue quotes in process with no RPC quote fallback (12-15; the shadow check is an optional diagnostic, off by default). Next: on the host, the mirror's node reads flat once warm, `monad-rpc` idle, and each venue's quote p90 |
+| M10 | Venue quote ports and same-block parity (phase-3 gate) | 3 | M5, M9 | — | All 11 ported and identical; p90 over local `monad-rpc` hit 95–120 ms (450 ms/block across 4 cores) → solved by M17 (under 46 ms in process on the host, 12-15) |
+| M17 | Zero-RPC quoting (`CallExecutor` + `monad-evm2` `StateMirror`) | 3 | M10 | — | Live on the host (12-15): every venue quotes in process with no RPC quote fallback, the mirror's node reads flat once warm, per-venue quote p90 under 46 ms once warm, and `evm-parity` on the host identical for all 11. Left: `monad-rpc` measured idle and the optional 24 h shadow check |
 | M11 | Stream and REST | 4 | M8, M10 | — | Today's REST and v2 stream ported, byte budget locked; REST parity converging (leaderboards) |
 | M12 | Frontend on the service | 4 | M11, M17 | — | Dashboard unchanged on the Rust API; render rules and timing done; one shared stream (11-29), today's protocol kept (11-30); 200 ms latency target waits on M17 |
-| M13 | Data migration and replication | 4 | M8 | object storage bucket | Rehearsed on production's database; history repairs built and proven; replication built and its restore drill passed; a replay through the hosted archives identical (12-01); the bucket left |
-| M14 | Operations readiness | 4 | M11, M13 | hot node key and WebSocket, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven, armed on the host (12-02); the service on the unit since 11-30; TLS + pre-beta fixes left |
-| M15 | Beta, switch-over and merge (phase-4 gate) | 4 | M12–M14, M17 | TLS and firewall for `beta.mpamm.wtf` | Not started |
+| M13 | Data migration and replication | 4 | M8 | — | Done (2026-12-15): migrated production DB live; history repairs proven through hosted archives; Litestream replicating live to an S3-compatible bucket (1.00 GB restore drill passed in 39.6 s) |
+| M14 | Operations readiness | 4 | M11, M13 | hot node key and WebSocket, TLS hostname, on-call | Alerts, notes, runbooks, fallback mode built and proven, armed on the host (12-02); the service on the unit since 11-30; the TLS endpoint (12-14), pre-beta fixes (12-14) and `deploy.md` (12-15) done; the CPU set and the untried runbooks left |
+| M15 | Beta, switch-over and merge (phase-4 gate) | 4 | M12–M14, M17 | TLS and firewall for `beta.mpamm.wtf` | Beta public at `beta.mpamm.wtf` since 12-14 beside production with 0 alerts; the switch-over, its rollback drill and the merge left |
 | M16 | Edge relays (optional) | 5 | M15 | relay hosting | Only if chosen |
 
 ```mermaid
@@ -491,7 +492,7 @@ pace with every block for 24 h without a missed job.
       Hanji, ThogAMM and Capricorn (identical at 6 blocks each: 68, 162 and 1 rows); Clober
       (identical at 5 blocks of 2026-10 with rows, and its dark verdict at 3 live ones) and
       Lunarbase (identical at 3 blocks of 2026-07/08 with rows, and paused at 3 live ones)
-- [ ] Per-venue timing on the host under live load. 2026-11-27, six quoting venues: at
+- [x] Per-venue timing on the host under live load. 2026-11-27, six quoting venues: at
       first BTR p90 77 ms and Uniswap v4 130 ms (39 of 199 jobs late); with calls sent as
       concurrent batches of 25 and Uniswap's failing legs sitting out 25 blocks, every
       venue's p90 is within 60 ms and none is late (BTR 50, Uniswap 60, WOOFi 47, Crystal 41,
@@ -503,7 +504,11 @@ pace with every block for 24 h without a missed job.
       per block on the eth_calls, mostly ThogAMM's ~345 legs at ~0.4M gas and Uniswap's.
       Today's production frame takes ~205 ms. Decided 2026-12-14: rather than asking DevOps
       for more `monad-rpc` cores, move hot quoting into M17's in-process `monad-evm2`
-      state mirror fed by the ring's `STORAGE_ACCESS` / `ACCOUNT_ACCESS` events
+      state mirror fed by the ring's `STORAGE_ACCESS` / `ACCOUNT_ACCESS` events. Done
+      2026-12-15 with every venue in process (M17), at 13:03 UTC over ~200 proposals each:
+      ThogAMM 42.2 ms, Hanji 36.0, WOOFi 35.2, POE 35.0, BTR 34.4, Capricorn 33.7, Uniswap v4
+      33.4, Lunarbase 33.1, Clober 4.3, Crystal 0.9 (Metric had no pool to quote), none
+      late. Once warm, ThogAMM's p90 read 37.7 to 45.8 ms across three snapshots
 
 **Done when:** every venue's rows match today's at the same block; per-venue p90 ≤ 60 ms
 is achieved by M17.
@@ -623,9 +628,21 @@ logic, using Category Labs' `monad-evm2` (`category-labs/monad-alloy-evm2` on
       nodes (blocks 131,005,797 to 131,011,777) it matched all 11 venues in process, each
       warm within 4 rounds: ThogAMM's 1,224 calls and 330 rows (its warming pass made 268
       reads of the node) and Uniswap v4's 160 legs and 55 rows (4,022 slots)
-- [ ] On the host: `evm.mirror.baseReads` and `unfollowedReads` flat once warm and
-      `monad-rpc` idle between discovery passes; each venue's quote p90; `evm-parity` for
-      all 11 at a host block, and the shadow check at 1.0 for the 24 h gate
+- [x] On the host, 2026-12-15: the build of `5843773` live at 12:58 UTC (`evm_threads = 6`,
+      `evm_shadow_sample = 0`), every venue quoting in process, each publishing 200 of 200
+      jobs with none late, busy or failed, 0 invalidations. The mirror's node reads flat once
+      warm: `unfollowedReads` 2,910 from 35 s of uptime on, `baseReads` 8,266 → 8,289 over
+      the next three minutes, then +5 in 16 s while 55,580 quote calls were answered (43,238
+      run, 12,342 reused). Each venue's quote p90 is in M10. MON/USDC depth p50 3.7 ms, p90
+      37.4 ms over its first 8 passes once a viewer opened it (an early sample). `evm-parity`
+      on the host matched all 11 venues over two runs: ten at blocks 130,988,199 to
+      130,988,549 with the previous build's tools (10:29 to 10:31 UTC), and ThogAMM after
+      the deploy at block 131,018,048 (1,224 of 1,224 calls, 564 returns and 660 reverts,
+      and 323 rows), where the node's 1,000-call limit had left the first run inconclusive
+- [ ] `monad-rpc` idle between discovery passes, measured on the node (not yet: no quote
+      reaches it at `evm_shadow_sample = 0`, but the mirror still reads it to fill), and,
+      optionally, the shadow check at 1.0 for 24 h (not run: the host `evm-parity` runs
+      stood in)
 
 **Done when:** all 11 venues quote via `monad-evm2` with 0 shadow parity mismatches over
 24 h, per-venue quote p90 ≤ 60 ms (target single-digit ms), and local `monad-rpc` is idle
@@ -766,16 +783,20 @@ browser, with proposal → paint p50 at most 200 ms near the host.
       snapshot. Eight minutes steady: one position a second, one checkpoint a minute, the
       write-ahead log under 1.5 MB, no errors; the replica 828 MB once the first full
       image left L0, then ~150 KB a minute
-- [ ] Replication to object storage, and a follow-mode replica on Railway
-      (`litestream restore -f`) *(bucket: DevOps, or a Railway bucket)*
-- [x] Restore drill, 2026-11-28: the test instance stopped with SIGTERM (the copier's
-      final sync), the replica restored on the host (6.5 s) and on a laptop (copied in
-      4.5 min, restored in 5 s), `-integrity-check full` passing on both; all 12 tables
-      (574,964 rows) identical to the source by row count and content hash, the cursor
-      the last block committed. The service booted on the restored copy resumed at the
-      cursor + 1, caught up 1,135 blocks from the ring, and its trades over them matched
-      the shadow run's (13 of 13, ids, USD, labels). Again from object storage once the
-      bucket exists
+- [x] Replication to object storage: live 2026-12-15 on an S3-compatible Railway bucket
+      (`alerts: []`, `replication.state: "running"`, 1-second incremental WAL uploads at
+      ~7.5 KB/s, 0 errors); a follow-mode replica on Railway (`litestream restore -f`)
+      remains optional
+- [x] Restore drill, 2026-11-28 (file replica): the test instance stopped with SIGTERM
+      (the copier's final sync), the replica restored on the host (6.5 s) and on a laptop
+      (copied in 4.5 min, restored in 5 s), `-integrity-check full` passing on both; all
+      12 tables (574,964 rows) identical to the source by row count and content hash, the
+      cursor the last block committed. The service booted on the restored copy resumed at
+      the cursor + 1, caught up 1,135 blocks from the ring, and its trades over them
+      matched the shadow run's (13 of 13, ids, USD, labels). Repeated 2026-12-15 against
+      the live S3 bucket (read-only, zero downtime): 1.00 GB database restored in 39.6 s,
+      both `-integrity-check full` and `PRAGMA integrity_check` `ok`, every table count
+      matching live and cursor tracking within ~1 s of the live tip
 
 **Done when:** a full migration rehearsal verifies with zero differences, and the restore
 drill completes.
@@ -818,14 +839,21 @@ drill completes.
       viewer (3.8 MB/s in all at 1,000); proposal → receive p50 178 → 188 ms, p90 246 →
       244 ms; the service at 10–30% of one core and 290 MB; venue quote times and the
       pipeline's lag unchanged (production had 1 viewer that hour)
-- [ ] Public endpoint: TLS hostname, firewall *(DevOps)*
-- [ ] Rewrite `AGENTS.md` and `docs/deploy.md` for the Rust service, in PR #176 before it
+- [x] Public endpoint: TLS hostname, firewall *(DevOps)*. Done 2026-12-14 for
+      `beta.mpamm.wtf`: ports 80 and 443 open, nginx with a Let's Encrypt certificate in
+      front of `127.0.0.1:8787`, first answering at 13:15 UTC. Checked from outside
+      2026-12-15: HTTP/2, a 301 from plain HTTP, the `/stream` upgrade answering 101 with
+      its subprotocol (400 without one), `/api/depth/stream` streaming unbuffered. It sends
+      no HSTS yet, which it must before `mpamm.wtf` moves ([deploy.md](../deploy.md)); its
+      timeouts were not checked. `mpamm.wtf` and `www` join at the switch-over (M15)
+- [x] Rewrite `AGENTS.md` and `docs/deploy.md` for the Rust service, in PR #176 before it
       merges (decided 2026-12-02). Done 2026-12-03 but `deploy.md`: `AGENTS.md`, the
       README, `service/README.md` and the PR template rewritten for the service; the
       rebuild docs renamed (`architecture.md`, `venues.md`, `runbooks.md`, this plan to
       `history/`), the TypeScript service's docs moved to `legacy/` with a banner, every
-      link in the repo updated. `deploy.md` (today Railway's) is rewritten once the beta is
-      live, to record the real host setup
+      link in the repo updated. `deploy.md` done 2026-12-15, once the beta was live: the
+      host as it runs (what runs where, the TLS proxy, files, settings, build, deploy,
+      seeding the database), with Railway's moved to `legacy/deploy.md`
 
 **Done when:** each runbook has been executed once on the host, and fallback mode has
 served live traffic during a planned node restart.
@@ -860,17 +888,20 @@ production for a while; `mpamm.wtf` moves to it after.
         checksum re-snapshot loop did not reproduce: a 30-min capture of TSLAx, NVDAx and
         SPYx (25,761 book messages) replayed through the service's book code with 0
         mismatches; capture the raw frames on the host if it recurs
-- [ ] `beta.mpamm.wtf` served by the host: ports 80 and 443 open and a TLS proxy in front
+- [x] `beta.mpamm.wtf` served by the host: ports 80 and 443 open and a TLS proxy in front
       of `127.0.0.1:8787` that passes the stream's WebSocket upgrade *(DevOps)*; the DNS
-      record at the registrar (in place 2026-12-08). Neither can be done from our side: the
-      host's firewall refuses every port but the node's and ssh, ports below 1024 need
-      root to bind, and our sudo covers only running as `mpamm` and restarting the unit
+      record at the registrar (in place 2026-12-08). Neither could be done from our side:
+      the host's firewall refused every port but the node's and ssh, ports below 1024 need
+      root to bind, and our sudo covers only running as `mpamm` and restarting the unit.
+      Done by DevOps 2026-12-14 with nginx (M14's public endpoint)
 - [ ] Both in production for a while: today's system at `mpamm.wtf`, the service at
-      `beta.mpamm.wtf`, with `service/scripts/parity-loop.sh` diffing them every 4 hours
-      over the last 16 (6 over 30 until 2026-12-04, when trading outgrew production's
-      50,000-fill answer; running since 2026-12-02; first run: 37,324 trades identical id
-      for id, volume identical, 8 MON-quoted USD values apart during an 8% MON move)
-- [ ] Docs rewritten for the Rust service in this PR, before it merges (M14)
+      `beta.mpamm.wtf` (public since 2026-12-14), with `service/scripts/parity-loop.sh`
+      diffing them every 4 hours over the last 16 (6 over 30 until 2026-12-04, when trading
+      outgrew production's 50,000-fill answer; running since 2026-12-02; first run: 37,324
+      trades identical id for id, volume identical, 8 MON-quoted USD values apart during an
+      8% MON move)
+- [x] Docs rewritten for the Rust service in this PR, before it merges (M14; `deploy.md`
+      last, 2026-12-15)
 - [ ] Final migration and catch-up from the snapshot cursor
 - [ ] DNS to the host; Railway keeps page files, replica and today's system as standby
 - [ ] Rollback drill (DNS back to the standby and forward again)
@@ -905,8 +936,8 @@ a deploy replaces the binary at its path and restarts the unit, with no DevOps s
 | Registry credentials for CI publishing | M2 (publishing) | Asked |
 | Bigger event ring at the next node restart | Not blocking | Asked |
 | Hot-fallback node WebSocket (`monadNewHeads`) | M14 | Asked |
-| Object storage bucket (S3-compatible; a Railway bucket works) | M13 | Asked |
-| TLS hostname, firewall for the public endpoint | M14 | Asked |
+| Object storage bucket (S3-compatible; a Railway bucket works) | M13 | Done 2026-12-15 (Railway S3-compatible bucket; live restore drill passed) |
+| TLS hostname, firewall for the public endpoint | M14 | Done 2026-12-14 for `beta.mpamm.wtf` (nginx); HSTS not sent yet (12-15); `mpamm.wtf` and `www` at the switch-over |
 | Node-upgrade notice | Ongoing | Asked |
 | Build toolchain on the host (optional) | — | Asked |
 

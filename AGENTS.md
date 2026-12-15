@@ -8,13 +8,15 @@ React). `shared/` holds the dashboard's types and the pair/token registry
 (`shared/registry.json`, compiled into the service). Everything is keyed by `venueId`:
 venues live ONLY in `service/crates/venues/src/`; the core and the dashboard never name one.
 
-How it works and why: [docs/architecture.md](docs/architecture.md). Operations, deploys
-included: [docs/runbooks.md](docs/runbooks.md).
+How it works and why: [docs/architecture.md](docs/architecture.md). The host, the TLS
+proxy, settings and deploys: [docs/deploy.md](docs/deploy.md). Operations:
+[docs/runbooks.md](docs/runbooks.md).
 
 `server/` is the TypeScript service this replaced. It serves `mpamm.wtf` from Railway until
 the switch-over, then stays the standby until it's retired; its docs are in
-[docs/legacy/](docs/legacy/) and its hosting in [docs/deploy.md](docs/deploy.md). Add no features there. While it still serves production, a
-venue or pricing change lands on both sides (see *Parity with production*).
+[docs/legacy/](docs/legacy/) and its hosting in [docs/legacy/deploy.md](docs/legacy/deploy.md).
+Add no features there. While it still serves production, a venue or pricing change lands
+on both sides (see *Parity with production*).
 
 ## Commands
 
@@ -125,8 +127,10 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   URLs) and `mpamm.local.env` (ours, owned by `mpamm`, loaded second so it wins). Never
   print or copy either.
 - Never build on the host: a release build takes the node's cores.
-- Everything operational (health, alerts, deploy and rollback, node upgrades, fallback
-  mode, history repairs, replication, host loss) is in [docs/runbooks.md](docs/runbooks.md).
+- The host's layout, the TLS proxy, every setting and how a build gets there are in
+  [docs/deploy.md](docs/deploy.md). Everything operational (health, alerts, deploy and
+  rollback, node upgrades, fallback mode, history repairs, replication, host loss) is in
+  [docs/runbooks.md](docs/runbooks.md).
 
 ## Parity with production
 

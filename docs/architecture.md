@@ -4,9 +4,10 @@ How the mpamm.wtf service works and why. It began as the rebuild spec (2026-11-2
 kept current as decisions change; each later decision carries its date. Below, "today",
 "today's system" and "production" mean the TypeScript service it replaces (`server/`, on
 Railway), which serves `mpamm.wtf` until the switch-over and stays the standby after it;
-its own docs are in [legacy/](legacy/). Operations are in [runbooks.md](runbooks.md), venue
-modules in [venues.md](venues.md), and how it was built in
-[history/rebuild-plan.md](history/rebuild-plan.md). Drawings are in `docs/assets/rebuild-*.png`.
+its own docs are in [legacy/](legacy/). Hosting and deploys are in [deploy.md](deploy.md),
+operations in [runbooks.md](runbooks.md), venue modules in [venues.md](venues.md), and how
+it was built in [history/rebuild-plan.md](history/rebuild-plan.md). Drawings are in
+`docs/assets/rebuild-*.png`.
 
 mpamm.wtf is rebuilt as one Rust service running beside its own Monad node. It reads Monad's Execution Events, shows each venue's quote within one block of the block being proposed, and counts each trade when its block is final. Today's code and design are inputs, not constraints: what carries over is the correctness of the numbers.
 
