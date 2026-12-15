@@ -429,3 +429,33 @@ describe('QuoteCanvas controls', () => {
     expect(button().getAttribute('aria-label')).toBe('Pause');
   });
 });
+
+describe('QuoteCanvas crosshair', () => {
+  it('draws a dashed crosshair and a time chip under the mouse, and clears on leave', () => {
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    const el = container.querySelector('canvas')!.parentElement!;
+    const pointer = (type: string) => act(() => { el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 500, clientY: 100, pointerType: 'mouse' })); });
+    const dashed = () => calls.some(([k, a]) => k === 'setLineDash' && (a[0] as number[]).length > 0);
+    pointer('pointermove'); calls = []; frame();
+    expect(dashed()).toBe(true);
+    expect(calls.some(([k, a]) => k === 'fillRect' && a[1] === 360 - 22 + 3)).toBe(true); // the chip box just under the plot (canvas height − padB + 3); tick labels use fillText, never fillRect
+    expect(calls.some(([k, a]) => k === 'fillText' && a[2] === 360 - 22 + 13)).toBe(true); // its label
+    pointer('pointerleave'); calls = []; frame();
+    expect(dashed()).toBe(false);
+  });
+
+  it('repaints a paused chart without the crosshair on a plain click', () => {
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Pause"]')!.click(); });
+    const el = container.querySelector('canvas')!.parentElement!;
+    const pointer = (type: string) => act(() => { el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 500, clientY: 100, pointerType: 'mouse' })); });
+    const dashed = () => calls.some(([k, a]) => k === 'setLineDash' && (a[0] as number[]).length > 0);
+    pointer('pointermove'); calls = []; frame();
+    expect(dashed()).toBe(true);
+    pointer('pointerdown'); calls = []; frame();
+    expect(calls.length).toBeGreaterThan(0); // repainted
+    expect(dashed()).toBe(false);
+  });
+});

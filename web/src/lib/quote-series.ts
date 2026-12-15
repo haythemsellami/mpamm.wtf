@@ -80,6 +80,17 @@ export function upperBound(points: readonly QuotePoint[], ts: number): number {
 export const windowOf = (points: readonly QuotePoint[], fromTs: number, toTs: number): QuotePoint[] =>
   points.slice(Math.max(0, upperBound(points, fromTs) - 1), upperBound(points, toTs) + 1);
 
+/** bps of the newest sample at or before `ts` against its own mid; null where the chart draws no level there: before the
+ *  first sample, past `holdEnd` of the newest, or across a skipped block. */
+export function bpsAt(points: readonly QuotePoint[] | undefined, ts: number): { bid: number | null; ask: number | null; spread: number | null } | null {
+  const i = points ? upperBound(points, ts) - 1 : -1;
+  if (!points || i < 0) return null;
+  const p = points[i], next = points[i + 1];
+  if (p.mid === null || ts > (next && next.block !== p.block + 1 ? p.ts : holdEnd(p.ts, ts))) return null;
+  const bps = (px: number | null) => (px === null ? null : (px / p.mid! - 1) * 1e4);
+  return { bid: bps(p.bid), ask: bps(p.ask), spread: p.bid !== null && p.ask !== null ? (p.ask - p.bid) / p.mid * 1e4 : null };
+}
+
 /** Contiguous runs for a side/ribbon. A missing venue row, missing side, or
  *  skipped block breaks the path instead of drawing across unavailable data.
  *

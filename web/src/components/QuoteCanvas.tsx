@@ -7,15 +7,16 @@ import { continuousQuoteRuns, holdEnd, offScaleLimitBps, quoteDistanceBps, quote
 import { QuoteClock, SpanTracker, dashCell, dashesOf, type Span } from '../lib/quote-viewport';
 import { clampTime, panTime, panValue, scaleValue, wheelFactor, zoomTime, type HeldView } from '../lib/quote-view';
 import { STALE_AFTER_MS } from '../lib/freshness';
+import { setHoverTs, snapTs } from '../lib/chart-prefs';
 import { clamp01 } from '../lib/math';
 
 const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
-/** repaint caps on a 60 Hz display: 30 fps while the reader drags or zooms (and a second after), 20 fps idle. The
+/** repaint caps on a 60 Hz display: 30 fps while the reader hovers, drags or zooms (and a second after), 20 fps idle. The
  *  trace moves about 15 px/s, so idle is about a pixel per paint; a narrow chart, where a shift stays under
  *  MIN_SHIFT_PX longer, paints less often still. */
 const FRAME_MS = 33, IDLE_MS = 50;
 const MIN_SHIFT_PX = 0.5;
-const DASHES: number[] = [];
+const DASHED = [3, 3], NO_DASH: number[] = [], DASHES: number[] = [];
 /** backing-store pixel budget: fill cost scales with it, so a very large hi-DPI canvas trades DPR for frame time. */
 const MAX_BACKING_PX = 4e6;
 type Zone = 'plot' | 'yaxis' | 'xaxis';
@@ -210,6 +211,7 @@ export function QuoteCanvas() {
   const held = useRef<HeldView | null>(null);
   const [isHeld, setIsHeld] = useState(false);
   const wrap = useRef<HTMLDivElement | null>(null);
+  const cross = useRef<{ y: number; ts: number } | null>(null); // the pointer's row, and the time under it
   const geo = useRef<Geo>({ w: 0, h: 0, padL: 10, padR: 58, padT: 12, padB: 22, bot: 0, plotW: 1, plotH: 1, y: { mn: 0, mx: 1 }, liveEnd: 0, startTs: 0, win: 1, endTs: 0, limit: null, oldest: 0 });
   const timeView = (now: number) => {
     const liveEnd = clock.endAt(now);
@@ -340,6 +342,17 @@ export function QuoteCanvas() {
       line(ctx, g, bid, 'bid', c, bench ? 1.4 : 1.1);
     }
     ctx.restore();
+
+    const cr = cross.current, cx = cr ? xOf(g, cr.ts) : 0; // the line rides its sample as the chart scrolls
+    if (cr && cx >= padL && cx <= padL + plotW && cr.y >= padT && cr.y <= bot) {
+      ctx.strokeStyle = ch.label; ctx.lineWidth = 1; ctx.setLineDash(DASHED);
+      ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, bot); ctx.moveTo(padL, cr.y); ctx.lineTo(w - padR, cr.y); ctx.stroke();
+      ctx.setLineDash(NO_DASH);
+      const label = agoLabel((liveEnd - cr.ts) / 1000, WIN), lw = ctx.measureText(label).width + 8;
+      const lx = Math.max(padL, Math.min(cx - lw / 2, w - padR - lw));
+      ctx.fillStyle = ch.label; ctx.fillRect(lx, bot + 3, lw, 14);
+      ctx.fillStyle = ch.panel; ctx.textAlign = 'center'; ctx.fillText(label, lx + lw / 2, bot + 13);
+    } else if (cr) { cross.current = null; setHoverTs(null); } // its sample scrolled out: the legends go back to live
 
     // OFF-SCALE labels — one per side whose CURRENT quote is off the plot, on
     // the edge it is pinned to, so the value is never silently clipped away.
@@ -482,8 +495,10 @@ export function QuoteCanvas() {
     };
     const cursorFor = (z: Zone) => (z === 'yaxis' ? 'ns-resize' : z === 'xaxis' ? 'ew-resize' : pts.size ? 'grabbing' : 'grab');
     const fracX = (clientX: number) => clamp01((clientX - el.getBoundingClientRect().left - geo.current.padL) / geo.current.plotW);
+    const clearCross = () => { if (cross.current) { cross.current = null; owe(); } setHoverTs(null); };
     const down = (e: PointerEvent) => {
       if (e.button > 0 || (e.target as Element).closest('button')) return;
+      clearCross();
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       try { el.setPointerCapture(e.pointerId); } catch { /* synthetic pointers have no capture */ }
       if (pts.size === 1) zone = zoneAt(e);
@@ -493,7 +508,18 @@ export function QuoteCanvas() {
     const move = (e: PointerEvent) => {
       const p = pts.get(e.pointerId);
       if (!p) {
-        if (e.pointerType === 'mouse') setCursor(cursorFor(zoneAt(e)));
+        if (e.pointerType !== 'mouse') return;
+        setCursor(cursorFor(zoneAt(e)));
+        const { x, y, g } = at(e);
+        if (x < g.padL || x > g.padL + g.plotW || y < g.padT || y > g.bot) {
+          // off the plot: never set a cross the next paint would clear
+          clearCross();
+          return;
+        }
+        const ts = snapTs(g.startTs + (x - g.padL) / g.plotW * g.win); // snapped once, so the line and the legends show one sample
+        cross.current = { y, ts }; motion.current.wake = true;
+        setHoverTs(ts);
+        owe();
         return;
       }
       const g = geo.current;
@@ -518,9 +544,9 @@ export function QuoteCanvas() {
       // nothing to zoom on a live chart: the page scrolls
       if (zoomBy(wheelFactor(e.deltaY, e.deltaMode), fracX(e.clientX))) e.preventDefault();
     };
-    const on: Record<string, EventListener> = { pointerdown: down, pointermove: move, pointerup: up, pointercancel: up, dblclick: (e: Event) => { if (!(e.target as Element).closest('button')) resume(); }, wheel } as never;
+    const on: Record<string, EventListener> = { pointerdown: down, pointermove: move, pointerup: up, pointercancel: up, pointerleave: clearCross, dblclick: (e: Event) => { if (!(e.target as Element).closest('button')) resume(); }, wheel } as never;
     for (const k in on) el.addEventListener(k, on[k], k === 'wheel' ? { passive: false } : undefined);
-    return () => { for (const k in on) el.removeEventListener(k, on[k]); };
+    return () => { for (const k in on) el.removeEventListener(k, on[k]); setHoverTs(null); }; // the hover store outlives the chart
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

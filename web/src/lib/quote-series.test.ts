@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuoteSnapshot } from '@shared';
-import { appendQuoteSnapshot, continuousQuoteRuns, holdEnd, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
+import { STALE_AFTER_MS } from './freshness';
+import { appendQuoteSnapshot, bpsAt, continuousQuoteRuns, holdEnd, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
 
 function snapshot(block: number, ts: number, venues: string[]): QuoteSnapshot {
   return {
@@ -147,5 +148,22 @@ describe('off-scale limit', () => {
     const noMid = { points: [{ block: 1, ts: 1_000, bid: 0.5, ask: 1.5, mid: null }] };
     expect(offScaleLimitBps([stale, noMid, line(-5, 5)], 100)).toBeNull();
     expect(offScaleLimitBps([stale, line(-5, 5), line(-6, 6)], 100)).toBeCloseTo(110, 6);
+  });
+});
+
+describe('bpsAt', () => {
+  const pts: QuotePoint[] = [{ block: 1, ts: 100, bid: 99, ask: 101, mid: 100 }, { block: 2, ts: 200, bid: 100, ask: 102, mid: 101 }];
+  it('reads the newest sample at or before the time', () => {
+    const at = bpsAt(pts, 150)!;
+    expect([at.bid, at.ask, at.spread]).toEqual([expect.closeTo(-100, 6), expect.closeTo(100, 6), expect.closeTo(200, 6)]);
+    expect(bpsAt(pts, 1e9)).toBeNull(); // stalled: no level held
+    expect(bpsAt(pts, 50)).toBeNull();
+  });
+  it('is empty where the chart draws no level: stale tail, skipped block', () => {
+    expect(bpsAt(pts, 200 + STALE_AFTER_MS)?.ask).toBeCloseTo((102 / 101 - 1) * 1e4);
+    expect(bpsAt(pts, 201 + STALE_AFTER_MS)).toBeNull();
+    const gap: QuotePoint[] = [pts[0], { ...pts[1], block: 5 }];
+    expect(bpsAt(gap, 150)).toBeNull();
+    expect(bpsAt(gap, 100)?.bid).toBeCloseTo(-100, 6);
   });
 });

@@ -28,7 +28,7 @@ beforeEach(() => {
   commits.depth = 0;
   Object.assign(dashboard, {
     pair: 'MON/USDC', size: 100, theme: 'dark', displayVenues: [venue], baselines: [], venues: [venue],
-    venueToggles: { a: true }, referenceFor: () => null, quotes: snapshot(0), frame: 0, late: [], state: null, quoteStats: null, set: () => {},
+    venueToggles: { a: true }, referenceFor: () => null, quotes: snapshot(0), frame: 0, late: [], state: null, series: {}, quoteStats: null, set: () => {},
   });
   root = createRoot(document.body.appendChild(document.createElement('div')));
 });

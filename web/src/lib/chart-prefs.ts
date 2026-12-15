@@ -1,0 +1,21 @@
+import { useSyncExternalStore } from 'react';
+import { EPOCH_MS } from './quote-viewport';
+
+/** Presentation-only state lives outside the dashboard store, so a change repaints just the pieces that read it. */
+function store<T>(init: T) {
+  let v = init;
+  const subs = new Set<() => void>();
+  const sub = (cb: () => void) => { subs.add(cb); return () => { subs.delete(cb); }; }, get = () => v; // stable, so React keeps the subscription
+  return {
+    get,
+    set: (next: T) => { v = next; subs.forEach((s) => s()); },
+    use: () => useSyncExternalStore(sub, get),
+  };
+}
+
+/** The hovered time (frame timeline, snapped to half an epoch so the crosshair and the legends show the same sample and re-render
+ *  only when a value can change); null = latest. */
+const hover = store<number | null>(null);
+export const snapTs = (t: number): number => Math.round(t / (EPOCH_MS / 2)) * (EPOCH_MS / 2);
+export const setHoverTs = (t: number | null): void => { if (t !== hover.get()) hover.set(t); }; // callers snap (once)
+export const useHoverTs = hover.use;
