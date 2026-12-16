@@ -11,7 +11,7 @@ use mpamm_analytics::{compute_leaderboard, compute_markout_curves, CurveRow, LbR
 use mpamm_chain::{Rpc, RpcExecutor};
 use mpamm_pipeline::{Committed, Stats};
 use mpamm_pricing::{Fees, Prices};
-use mpamm_quotes::{depth::Depth, Engine, Outcome, VenueQuote};
+use mpamm_quotes::{depth::Depth, Engine, Outcome, Phase, RotationChange, VenueQuote};
 use mpamm_ring::live::FollowStats;
 use mpamm_store::{BlockCommit, GasAccrual, GasMethod};
 use mpamm_types::{FillCategory, QuoteRow, Side, TimeSource, VenueDaily, VenueGasDaily};
@@ -67,6 +67,7 @@ fn answer(venue: &str, block: u64, rows: Vec<QuoteRow>) -> Arc<VenueQuote> {
         venue: venue.into(),
         block,
         block_ref: mpamm_core::BlockRef { number: block, id: [block as u8; 32], hash: [block as u8; 32] },
+        phase: Phase::Watched,
         proposal_ms: now - 50.0,
         started_ms: now - 10.0,
         done_ms: now,
@@ -179,7 +180,7 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     let registry = Registry::get();
     let prices = Prices::new(registry, Fees::default());
     let venues: Vec<Arc<dyn Venue>> = vec![Arc::new(mpamm_venues::poe::Poe::default())];
-    let engine = Engine::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150));
+    let engine = Engine::new(venues.clone(), none(), none(), prices.clone(), registry, Duration::from_millis(150));
     let depth =
         Depth::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150), Duration::ZERO);
     let health = health(&prices, &engine, &depth);
@@ -398,7 +399,7 @@ async fn volume_and_gas_stay_what_the_store_reads_through_days_repairs_and_lag()
     let registry = Registry::get();
     let prices = Prices::new(registry, Fees::default());
     let venues: Vec<Arc<dyn Venue>> = vec![Arc::new(mpamm_venues::poe::Poe::default())];
-    let engine = Engine::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150));
+    let engine = Engine::new(venues.clone(), none(), none(), prices.clone(), registry, Duration::from_millis(150));
     let depth =
         Depth::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150), Duration::ZERO);
     let health = health(&prices, &engine, &depth);
@@ -495,7 +496,7 @@ async fn volume_and_gas_the_source_could_not_read_are_not_served_as_ready() {
     let registry = Registry::get();
     let prices = Prices::new(registry, Fees::default());
     let venues: Vec<Arc<dyn Venue>> = vec![Arc::new(mpamm_venues::poe::Poe::default())];
-    let engine = Engine::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150));
+    let engine = Engine::new(venues.clone(), none(), none(), prices.clone(), registry, Duration::from_millis(150));
     let depth =
         Depth::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150), Duration::ZERO);
     let health = health(&prices, &engine, &depth);
@@ -602,7 +603,7 @@ fn source_on(db: &std::path::Path, warming: Warming) -> (Arc<ServiceSource>, Arc
     let registry = Registry::get();
     let prices = Prices::new(registry, Fees::default());
     let venues: Vec<Arc<dyn Venue>> = vec![Arc::new(mpamm_venues::poe::Poe::default())];
-    let engine = Engine::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150));
+    let engine = Engine::new(venues.clone(), none(), none(), prices.clone(), registry, Duration::from_millis(150));
     let depth =
         Depth::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150), Duration::ZERO);
     let health = health(&prices, &engine, &depth);
@@ -926,7 +927,7 @@ async fn depth_curves_follow_a_viewer_through_the_router() {
     let stub = Arc::new(DepthStub(Default::default()));
     let calls = || stub.0.load(std::sync::atomic::Ordering::SeqCst);
     let venues: Vec<Arc<dyn Venue>> = vec![stub.clone()];
-    let engine = Engine::new(vec![], none(), prices.clone(), registry, Duration::from_millis(150));
+    let engine = Engine::new(vec![], none(), none(), prices.clone(), registry, Duration::from_millis(150));
     let depth =
         Depth::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150), Duration::ZERO);
     let health = health(&prices, &engine, &depth);
@@ -989,5 +990,182 @@ async fn depth_curves_follow_a_viewer_through_the_router() {
     assert_eq!(calls(), 2, "no viewer, no work");
     let (s, last) = get(&router, "/api/depth?market=MON%2FUSDC").await;
     assert_eq!((s, &last["asOfBlock"]), (200, &Value::from(21)), "the last curve stays readable");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Quotes MON/USDC and BTC/USDC, those its frame has a mid for, at every
+/// size it is asked; each row's spread and fee are the number of rows its
+/// job returned, which tells a frame job's rows from a background job's.
+struct Matrix;
+
+#[async_trait]
+impl Venue for Matrix {
+    fn id(&self) -> &str {
+        "matrix"
+    }
+    fn meta(&self) -> Vec<VenueMeta> {
+        let mut m = mpamm_pricing::reference_venues(&Fees::default()).remove(0);
+        m.id = "matrix".into();
+        vec![m]
+    }
+    async fn discover(&self, _: &mpamm_core::ChainCx<'_>) -> Result<(), mpamm_core::VenueError> {
+        Ok(())
+    }
+    fn watch(&self) -> Result<mpamm_ring::WatchSet, mpamm_core::VenueError> {
+        Ok(mpamm_ring::WatchSet::default())
+    }
+    fn decode(
+        &self,
+        _: &mpamm_core::DecodeCx<'_>,
+        _: &mpamm_core::FinalBlock,
+    ) -> Result<Vec<Fill>, mpamm_core::VenueError> {
+        Ok(vec![])
+    }
+    fn markets(&self) -> Vec<String> {
+        vec!["MON/USDC".into(), "BTC/USDC".into()]
+    }
+    async fn quote(
+        &self,
+        cx: &mpamm_core::QuoteCx<'_>,
+        sizes: &[f64],
+    ) -> Result<Vec<QuoteRow>, mpamm_core::VenueError> {
+        let markets: Vec<String> = self.markets().into_iter().filter(|m| cx.pricer.pair_mid(m) > 0.0).collect();
+        let n = (markets.len() * sizes.len()) as f64;
+        Ok(markets
+            .iter()
+            .flat_map(|m| {
+                sizes.iter().map(move |&size| QuoteRow {
+                    market: m.clone(),
+                    size_usd: size,
+                    spread_bps: n,
+                    fee_bps: n,
+                    ..row("matrix")
+                })
+            })
+            .collect())
+    }
+}
+
+/// A block's frame carries the watched selections alone, and so does the
+/// stream: the background's rows reach the full matrix (`/api/quotes`,
+/// `/api/markets`) and the history (`/api/quotes/history`, `/stats`), never
+/// a stream message. Demand taken through the source joins the next frame,
+/// and each change of a venue's background share is a note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_answers_reach_the_matrix_and_the_history_but_never_the_stream() {
+    let dir = std::env::temp_dir().join(format!("mpamm-source-phases-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("mpamm.db");
+    drop(Store::open(&db).unwrap());
+
+    let registry = Registry::get();
+    let prices = Prices::new(registry, Fees::default());
+    let now = mpamm_pricing::feeds::now_ms();
+    for (ex, sym, mid) in [
+        (&prices.feeds.bybit, "MONUSDT", 0.03),
+        (&prices.feeds.bybit, "USDCUSDT", 1.0),
+        (&prices.feeds.binance, "BTCUSDT", 90_000.0),
+        (&prices.feeds.binance, "USDCUSDT", 1.0),
+    ] {
+        ex.touch(now);
+        ex.update(sym, now, |s| {
+            s.book.set(mpamm_pricing::Side::Sell, mid * 0.9999, 1e9);
+            s.book.set(mpamm_pricing::Side::Buy, mid * 1.0001, 1e9);
+            (s.best_bid, s.best_ask) = (mid * 0.9999, mid * 1.0001);
+        });
+    }
+    let venues: Vec<Arc<dyn Venue>> = vec![Arc::new(Matrix)];
+    let engine = Engine::new(venues.clone(), none(), none(), prices.clone(), registry, Duration::from_millis(150));
+    let depth =
+        Depth::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150), Duration::ZERO);
+    let health = health(&prices, &engine, &depth);
+    let reads = Arc::new(crate::reads::Reads::new(db, super::READS));
+    let source = ServiceSource::new(registry, venues, prices, depth, health, reads, crate::notes::NoteBuffer::new());
+    let (committed, _) = broadcast::channel(16);
+    let mut rx = source.messages();
+    source.start(&engine, committed.subscribe());
+    let router = mpamm_api::router(source.clone());
+    let block = |n: u64| mpamm_core::BlockRef { number: n, id: [n as u8; 32], hash: [n as u8; 32] };
+    let legs = |q: &QuoteSnapshot| -> Vec<(String, f64)> {
+        q.rows.iter().filter(|r| r.venue_id == "matrix").map(|r| (r.market.clone(), r.size_usd)).collect()
+    };
+    let leg = |m: &str, s: f64| (m.to_string(), s);
+
+    // Nobody watches: the frame is the opening selection alone.
+    engine.on_executed(block(20), 0);
+    let StreamMessage::Quotes(f) = next(&mut rx, "quotes").await else { unreachable!() };
+    assert_eq!((f.block, legs(&f)), (20, vec![leg("MON/USDC", 1000.0)]));
+    // Then the background quotes both markets at every size, and its rows
+    // join the block's frame in the history.
+    let has_background =
+        || source.quote_history("BTC/USDC", 100.0).iter().any(|q| q.rows.iter().any(|r| r.venue_id == "matrix"));
+    until(has_background, "the background's rows in the history").await;
+    let (_, hist) = get(&router, "/api/quotes/history?market=BTC%2FUSDC&size=100").await;
+    let points: Vec<(u64, f64)> = hist
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|q| {
+            let block = q["block"].as_u64().unwrap();
+            q["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["venueId"] == "matrix")
+                .map(move |r| (block, r["spreadBps"].as_f64().unwrap()))
+        })
+        .collect();
+    assert_eq!(points, [(20, 8.0)]);
+    let (_, stats) = get(&router, "/api/quotes/stats?market=BTC%2FUSDC&size=100").await;
+    let mine = stats["rows"].as_array().unwrap().iter().find(|r| r["venueId"] == "matrix").expect("its spread counts");
+    assert_eq!((mine["n"].as_u64(), mine["p50"].as_f64()), (Some(1), Some(8.0)));
+    // The full matrix: every leg under the newest frame's head, the frame's
+    // row where both phases have one.
+    let (s, quotes) = get(&router, "/api/quotes").await;
+    assert_eq!((s, &quotes["block"]), (200, &Value::from(20)));
+    let rows: Vec<QuoteRow> = serde_json::from_value(quotes["rows"].clone()).unwrap();
+    let matrix: Vec<(&str, f64, f64)> =
+        rows.iter().filter(|r| r.venue_id == "matrix").map(|r| (r.market.as_str(), r.size_usd, r.fee_bps)).collect();
+    let want: Vec<(&str, f64, f64)> = ["MON/USDC", "BTC/USDC"]
+        .into_iter()
+        .flat_map(|m| {
+            registry.sizes_usd.iter().map(move |&s| (m, s, if (m, s) == ("MON/USDC", 1000.0) { 1.0 } else { 8.0 }))
+        })
+        .collect();
+    assert_eq!(matrix, want);
+    assert_eq!(rows[0].venue_id, "matrix", "the venues before the exchanges");
+    let (_, markets) = get(&router, "/api/markets?market=BTC%2FUSDC&size=100").await;
+    let venues: Vec<&str> =
+        markets["quotes"]["rows"].as_array().unwrap().iter().map(|r| r["venueId"].as_str().unwrap()).collect();
+    assert_eq!(venues, ["matrix", "binance"]);
+    // None of it reached the stream: the frame was the block's only message.
+    let frames: Vec<u64> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|m| match m {
+            StreamMessage::Quotes(q) => Some(q.block),
+            _ => None,
+        })
+        .collect();
+    assert!(frames.is_empty(), "{frames:?}");
+
+    // A selection watched through the source joins the next block's frame,
+    // the watched markets at the watched sizes, until released.
+    let held = source.watch_quotes("BTC/USDC", 100.0);
+    engine.on_executed(block(21), 0);
+    let StreamMessage::Quotes(f) = next(&mut rx, "quotes").await else { unreachable!() };
+    let want = [leg("MON/USDC", 100.0), leg("MON/USDC", 1000.0), leg("BTC/USDC", 100.0), leg("BTC/USDC", 1000.0)];
+    assert_eq!((f.block, legs(&f)), (21, want.to_vec()));
+    drop(held);
+    assert_eq!(engine.watched(), (vec!["MON/USDC".to_string()], vec![1000.0]));
+
+    // A change of a venue's share is a note, a warning when the share
+    // shrinks.
+    engine.rotation_changes.send(RotationChange { venue: "matrix".into(), from: 1, to: 2 }).unwrap();
+    until(|| source.notes.has("quote_rotation", "each background job quotes 1/2 of its markets (was 1/1)"), "the note")
+        .await;
+    let (_, markets) = get(&router, "/api/markets?quotes=0").await;
+    let note = markets["state"]["notes"].as_array().unwrap().iter().find(|n| n["code"] == "quote_rotation").cloned();
+    let note = note.expect("served on REST");
+    assert_eq!((&note["level"], &note["venue"]), (&json!("warn"), &json!("matrix")));
     let _ = std::fs::remove_dir_all(&dir);
 }

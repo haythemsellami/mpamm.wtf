@@ -2,12 +2,14 @@
 //! captured once, before any venue starts, so every row of the job is sized
 //! and anchored against the same reference (today's captureReferenceFrame).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mpamm_core::Pricer;
 use mpamm_pricing::Prices;
 use mpamm_registry::Registry;
 
+/// Cloned for each job of a block, each keeping the markets it quotes.
+#[derive(Clone)]
 pub struct FramePricer {
     registry: &'static Registry,
     pair_mids: HashMap<String, f64>,
@@ -40,7 +42,8 @@ impl FramePricer {
     /// builds calls for these markets and nothing else; asset prices (sizing)
     /// are kept for every asset.
     pub fn only_markets(mut self, markets: &[String]) -> Self {
-        self.pair_mids.retain(|m, _| markets.contains(m));
+        let keep: HashSet<&String> = markets.iter().collect();
+        self.pair_mids.retain(|m, _| keep.contains(m));
         self
     }
 

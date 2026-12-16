@@ -42,7 +42,9 @@ pub struct HealthBody {
     pub ring: FollowView,
     pub pipeline: StatsView,
     pub feeds: FeedsView,
-    /// Each venue's quote time over the last minute, and its misses.
+    /// Each venue's quote time over the last minute, and its misses: its
+    /// frame jobs', and in `background` its background jobs' with their
+    /// share (k) and its oldest leg.
     pub quotes: std::collections::BTreeMap<String, mpamm_quotes::VenueTiming>,
     /// What a monitor pages on, active now (empty when all is well).
     pub alerts: Vec<Alert>,
@@ -113,10 +115,16 @@ pub fn alerts(
         add("no_final_commit", None, format!("no final block committed for {} ms", since_commit));
     }
     for (venue, t) in quotes {
-        if t.published == 0 && t.failed + t.late + t.busy > 0 {
+        // Silent in both phases: a venue whose frame jobs miss while its
+        // background publishes still quotes, and the reverse.
+        let b = &t.background;
+        if t.published + b.published == 0 && t.failed + t.late + t.busy + b.failed + b.late + b.busy > 0 {
             // The minute's mix: timeouts and failures need different fixes,
             // and the error (only while one is in the window) names the last.
-            let counts = format!("{} failed, {} late, {} busy", t.failed, t.late, t.busy);
+            let mut counts = format!("{} failed, {} late, {} busy", t.failed, t.late, t.busy);
+            if b.failed + b.late + b.busy > 0 {
+                counts += &format!("; background {} failed, {} late, {} busy", b.failed, b.late, b.busy);
+            }
             let why = match &t.last_error {
                 Some(e) => format!("{counts}; last error: {e}"),
                 None => counts,
@@ -251,7 +259,7 @@ pub fn body(h: &Health, aggregations: Option<crate::source::AggregationAges>) ->
 mod tests {
     use std::collections::BTreeMap;
 
-    use mpamm_quotes::VenueTiming;
+    use mpamm_quotes::{BackgroundTiming, VenueTiming};
 
     use super::*;
 
@@ -305,12 +313,28 @@ mod tests {
         // not an error (ThogAMM on 2026-12-12 was reported as `maker: stale`,
         // a revert from long before).
         q.insert("thogamm".to_string(), VenueTiming { late: 191, busy: 9, ..VenueTiming::default() });
+        // Silent in both phases, then frame jobs failing while the
+        // background publishes: only the first is an outage.
+        let background = |published, late| BackgroundTiming { published, late, k: 1, ..BackgroundTiming::default() };
+        q.insert(
+            "woofi".to_string(),
+            VenueTiming { late: 150, background: background(0, 140), ..VenueTiming::default() },
+        );
+        q.insert(
+            "btr".to_string(),
+            VenueTiming { failed: 150, background: background(150, 0), ..VenueTiming::default() },
+        );
         let a = alerts(&ring(true, Some(5)), &pipe(now - 400, None), &q, 60_000, now);
-        assert_eq!(a.len(), 2);
+        assert_eq!(a.len(), 3);
         assert_eq!((a[0].code, a[0].venue.as_deref()), ("venue_outage", Some("hanji")));
         assert_eq!(a[0].msg, "no quote published in the last minute: 150 failed, 0 late, 0 busy; last error: boom");
         assert_eq!((a[1].code, a[1].venue.as_deref()), ("venue_outage", Some("thogamm")));
         assert_eq!(a[1].msg, "no quote published in the last minute: 0 failed, 191 late, 9 busy");
+        assert_eq!((a[2].code, a[2].venue.as_deref()), ("venue_outage", Some("woofi")));
+        assert_eq!(
+            a[2].msg,
+            "no quote published in the last minute: 0 failed, 150 late, 0 busy; background 0 failed, 140 late, 0 busy"
+        );
     }
 
     #[test]

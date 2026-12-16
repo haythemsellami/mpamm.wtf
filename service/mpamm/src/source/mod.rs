@@ -1,9 +1,12 @@
 //! The service behind today's REST routes and v2 stream (`mpamm-api`):
 //! what the dashboard reads, built from the service's own parts.
 //!
-//! - Quote frames: the engine's per-venue answers assembled per block
-//!   (`frames`), kept for the Execution tab's chart, statistics and each
-//!   venue's LAG behind its reference (`history`, `lag`).
+//! - Quote frames: the engine's per-venue answers for the watched
+//!   selections assembled per block (`frames`), kept for the Execution
+//!   tab's chart, statistics and each venue's LAG behind its reference
+//!   (`history`, `lag`). The venues' background answers join the history's
+//!   frames and never the stream; the full matrix REST serves is every
+//!   venue's latest row (the engine's board).
 //! - The tape: trades as the pipeline commits them, and again when their
 //!   markouts arrive (the client upserts by id).
 //! - Volume and gas by day: read from the store once, then each committed
@@ -48,7 +51,7 @@ use mpamm_api::{ApiSource, EncodedSnapshot, SourceError};
 use mpamm_core::Venue;
 use mpamm_pipeline::Committed;
 use mpamm_pricing::Prices;
-use mpamm_quotes::{depth::Depth, Engine};
+use mpamm_quotes::{depth::Depth, Engine, Outcome, Phase, VenueQuote};
 use mpamm_registry::Registry;
 use mpamm_ring::live::now_ms;
 use mpamm_store::Store;
@@ -235,8 +238,6 @@ struct Live {
     state: MarketState,
     /// The newest frame, possibly one a venue missed.
     quotes: QuoteSnapshot,
-    /// The newest frame every venue answered.
-    full: Option<QuoteSnapshot>,
     history: ExecutionHistory,
     /// Newest last.
     tape: VecDeque<Fill>,
@@ -342,7 +343,6 @@ impl ServiceSource {
                     tail: None,
                 },
                 quotes: empty,
-                full: None,
                 history: ExecutionHistory::new(registry),
                 tape: VecDeque::new(),
                 tape_cursor: 0,
@@ -409,9 +409,11 @@ impl ServiceSource {
     }
 
     /// Starts the tasks that keep the source current: frames from the
-    /// engine, the tape, volume and gas from commits (and repairs, in turn
-    /// with them), the state every second, the aggregation windows, and the
-    /// depth passes for watched markets.
+    /// engine (and its background answers into their history), the tape,
+    /// volume and gas from commits (and repairs, in turn with them), the
+    /// state every second, the aggregation windows, the depth passes for
+    /// watched markets, and a note for each change of a venue's background
+    /// share.
     pub fn start(self: &Arc<Self>, engine: &Arc<Engine>, mut committed: broadcast::Receiver<Committed>) {
         tokio::spawn(self.depth.clone().run());
         // Beside the tape's load, not after it: history is ready without
@@ -427,6 +429,10 @@ impl ServiceSource {
             loop {
                 let frames = tokio::select! {
                     q = published.recv() => match q {
+                        Ok(q) if q.phase == Phase::Background => {
+                            me.on_background(&q);
+                            continue;
+                        }
                         Ok(q) => asm.on_quote(&q, now_ms() as f64, me.prices.reference().asset_usd("MON")),
                         Err(broadcast::error::RecvError::Lagged(n)) => {
                             tracing::warn!("quote frames missed {n} venue answer(s)");
@@ -438,6 +444,25 @@ impl ServiceSource {
                 };
                 for f in frames {
                     me.on_frame(f);
+                }
+            }
+        });
+
+        // Maintainer telemetry: a code of its own, so a venue whose share
+        // keeps changing crowds out only its own notes.
+        let mut rotations = engine.rotation_changes.subscribe();
+        let notes = self.notes.clone();
+        tokio::spawn(async move {
+            loop {
+                match rotations.recv().await {
+                    Ok(c) => {
+                        let level =
+                            if c.to > c.from { mpamm_types::NoteLevel::Warn } else { mpamm_types::NoteLevel::Info };
+                        let msg = format!("each background job quotes 1/{} of its markets (was 1/{})", c.to, c.from);
+                        notes.note(now_ms() as f64, level, "quote_rotation", Some(&c.venue), &msg);
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
                 }
             }
         });
@@ -495,12 +520,18 @@ impl ServiceSource {
         {
             let mut live = self.live.lock();
             live.history.record(&f, now);
-            if f.frame.as_ref().is_some_and(|t| t.missing_venues.is_empty()) {
-                live.full = Some(f.clone());
-            }
             live.quotes = f.clone();
         }
         let _ = self.tx.send(StreamMessage::Quotes(Box::new(f)));
+    }
+
+    /// A venue's background answer: its rows join its block's frame in the
+    /// history (the engine's board, the full matrix, has them already).
+    fn on_background(&self, q: &VenueQuote) {
+        if q.outcome == Outcome::Published && !q.rows.is_empty() {
+            let hash = format!("0x{}", mpamm_ring::hex(&q.block_ref.hash));
+            self.live.lock().history.merge(q.block, &hash, &q.rows);
+        }
     }
 
     /// A committed block: its trades go on the tape and out as fills, and
@@ -872,8 +903,26 @@ impl ApiSource for ServiceSource {
         self.live.lock().quotes.clone()
     }
 
+    /// Every venue's latest row for every market and size (the engine's
+    /// board: a rotated leg's can be a few blocks old), under the newest
+    /// frame's head and telemetry.
     async fn full_quotes(&self) -> Result<QuoteSnapshot, SourceError> {
-        self.live.lock().full.clone().ok_or_else(|| "no complete quote frame yet".into())
+        let rows = self.health.quotes.latest_rows();
+        let live = self.live.lock();
+        let head = &live.quotes;
+        if head.frame.is_none() {
+            return Err("no quote frame yet".into());
+        }
+        Ok(QuoteSnapshot {
+            block_hash: head.block_hash.clone(),
+            revision: head.revision,
+            proposal_ts: head.proposal_ts,
+            block: head.block,
+            mon_usd: head.mon_usd,
+            ts: head.ts,
+            rows,
+            frame: head.frame.clone(),
+        })
     }
 
     fn quote_history(&self, market: &str, size_usd: f64) -> Vec<QuoteSnapshot> {
@@ -950,6 +999,10 @@ impl ApiSource for ServiceSource {
 
     fn watch_depth(&self, market: &str) -> watch::Receiver<Option<Arc<str>>> {
         self.depth.watch(market)
+    }
+
+    fn watch_quotes(&self, market: &str, size_usd: f64) -> watch::Receiver<()> {
+        self.health.quotes.watch_quotes(market, size_usd)
     }
 
     fn messages(&self) -> broadcast::Receiver<StreamMessage> {

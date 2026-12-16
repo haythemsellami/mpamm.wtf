@@ -8,8 +8,10 @@
 //! A frame at a height already recorded, or with a higher revision, replaces
 //! everything from its height on (a new proposal at that height, or a
 //! rollback to an ancestor): the chart never shows two answers for a block.
+//! The venues' background answers for a block join its recorded frame
+//! (`merge`), so the selections nobody watches have history too.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use mpamm_registry::Registry;
 use mpamm_types::{QuoteRow, QuoteSnapshot, QuoteStatsResponse, QuoteStatsRow};
@@ -20,6 +22,9 @@ pub const QUOTE_CHART_WINDOW_MS: f64 = 60_000.0;
 pub const QUOTE_STATS_WINDOW_MS: f64 = 300_000.0;
 const SPREAD_RETENTION_MS: f64 = 360_000.0;
 const STATS_CACHE_MS: f64 = 1_000.0;
+
+/// (column, value) pairs: a frame's spreads or mids.
+type Columns = Vec<(u32, f64)>;
 
 struct SpreadFrame {
     block: u64,
@@ -103,8 +108,57 @@ impl ExecutionHistory {
             }
         }
         self.revision = revision;
+        let (values, mut mids) = self.columns_of(&quote.rows);
+        mids.sort_unstable_by_key(|&(c, _)| c);
+        self.quotes.push_back(quote.clone());
+        self.spreads.push_back(SpreadFrame { block: quote.block, ts, values });
+        let lag_ts = quote.proposal_ts.unwrap_or(ts);
+        self.mids.push_back(MidFrame { block: quote.block, ts, lag_ts, mids });
+        self.prune(now);
+    }
+
+    /// A venue's background rows for a block: they join the frame recorded
+    /// at that height while it stands (the same hash), with their spreads
+    /// and LAG mids; a row the frame already has for the venue, market and
+    /// size is kept. Rows for any other block (an abandoned fork, or one
+    /// not recorded) are dropped. Never through `record`, which would read
+    /// a second frame at a height as a new proposal.
+    pub fn merge(&mut self, block: u64, hash: &str, rows: &[QuoteRow]) {
+        let Some(i) = self.quotes.iter().rposition(|q| q.block == block && q.block_hash.as_deref() == Some(hash))
+        else {
+            return;
+        };
+        let venues: HashSet<&str> = rows.iter().map(|r| r.venue_id.as_str()).collect();
+        let have: HashSet<(&str, &str, u64)> = self.quotes[i]
+            .rows
+            .iter()
+            .filter(|r| venues.contains(r.venue_id.as_str()))
+            .map(|r| (r.venue_id.as_str(), r.market.as_str(), r.size_usd.to_bits()))
+            .collect();
+        let new: Vec<QuoteRow> = rows
+            .iter()
+            .filter(|r| !have.contains(&(r.venue_id.as_str(), r.market.as_str(), r.size_usd.to_bits())))
+            .cloned()
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let (values, mids) = self.columns_of(&new);
+        if let Some(f) = self.spreads.iter_mut().rev().find(|f| f.block == block) {
+            f.values.extend(values);
+        }
+        if let Some(f) = self.mids.iter_mut().rev().find(|f| f.block == block) {
+            f.mids.extend(mids);
+            f.mids.sort_unstable_by_key(|&(c, _)| c);
+        }
+        self.quotes[i].rows.extend(new);
+    }
+
+    /// The spread and LAG mid of each row that has one, by its column (one
+    /// per market, size and venue).
+    fn columns_of(&mut self, rows: &[QuoteRow]) -> (Columns, Columns) {
         let (mut values, mut mids) = (Vec::new(), Vec::new());
-        for row in &quote.rows {
+        for row in rows {
             let Some(pair) = self.registry.pair_of(&row.market) else { continue };
             if !self.registry.sizes_usd.contains(&row.size_usd) {
                 continue;
@@ -143,12 +197,7 @@ impl ExecutionHistory {
                 mids.push((col, m));
             }
         }
-        mids.sort_unstable_by_key(|&(c, _)| c);
-        self.quotes.push_back(quote.clone());
-        self.spreads.push_back(SpreadFrame { block: quote.block, ts, values });
-        let lag_ts = quote.proposal_ts.unwrap_or(ts);
-        self.mids.push_back(MidFrame { block: quote.block, ts, lag_ts, mids });
-        self.prune(now);
+        (values, mids)
     }
 
     /// The last minute's frames, each holding only this selection's rows.
@@ -457,6 +506,41 @@ mod tests {
         h.record(&frame(90, t0 + 2_200.0, 1, vec![]), t0 + 2200.0);
         assert_eq!(h.history("MON/USDC", 1000.0, t0 + 2200.0).len(), 3);
         assert_eq!(h.stats("MON/USDC", 1000.0, t0 + 2200.0).rows[0].p50, 1.0);
+    }
+
+    /// Background rows join their block's frame, spreads included, while
+    /// its proposal stands: another fork's, or one for a block no frame
+    /// holds, join nothing, and a new proposal at the height drops what had
+    /// joined the old one.
+    #[test]
+    fn background_rows_join_their_blocks_frame_while_it_stands() {
+        let mut h = ExecutionHistory::new(Registry::get());
+        let t0 = 7_000_000.0;
+        let hashed = |block: u64, hash: &str, revision: u64, rows: Vec<QuoteRow>| QuoteSnapshot {
+            block_hash: Some(hash.into()),
+            ..frame(block, t0 + block as f64, revision, rows)
+        };
+        h.record(&hashed(100, "0xa", 0, vec![row("poe", "MON/USDC", 1000.0, 2.0)]), t0 + 100.0);
+        // An unwatched selection, and the frame's own leg again.
+        h.merge(100, "0xa", &[row("poe", "BTC/USDC", 100.0, 6.0), row("poe", "MON/USDC", 1000.0, 9.0)]);
+        let now = t0 + 200.0;
+        let btc: Vec<(u64, usize)> =
+            h.history("BTC/USDC", 100.0, now).iter().map(|q| (q.block, q.rows.len())).collect();
+        assert_eq!(btc, [(100, 1)]);
+        assert_eq!(h.stats("BTC/USDC", 100.0, now).rows[0].p50, 6.0, "its spread counts");
+        let mon = &h.stats("MON/USDC", 1000.0, now).rows[0];
+        assert_eq!((mon.n, mon.p50), (1, 2.0), "the frame's row is kept");
+        h.merge(100, "0xb", &[row("poe", "ETH/USDC", 100.0, 1.0)]);
+        h.merge(101, "0xa", &[row("poe", "ETH/USDC", 100.0, 1.0)]);
+        assert!(h.history("ETH/USDC", 100.0, now).iter().all(|q| q.rows.is_empty()));
+        // A new proposal at 100; the old one's late answer joins nothing.
+        h.record(&hashed(100, "0xb", 1, vec![row("poe", "MON/USDC", 1000.0, 3.0)]), t0 + 300.0);
+        h.merge(100, "0xa", &[row("poe", "BTC/USDC", 100.0, 6.0)]);
+        let now = t0 + 400.0;
+        assert!(h.history("BTC/USDC", 100.0, now).iter().all(|q| q.rows.is_empty()));
+        assert!(h.stats("BTC/USDC", 100.0, now).rows.is_empty());
+        h.merge(100, "0xb", &[row("poe", "BTC/USDC", 100.0, 8.0)]);
+        assert_eq!(h.stats("BTC/USDC", 100.0, now + 1_000.0).rows[0].p50, 8.0);
     }
 
     #[test]

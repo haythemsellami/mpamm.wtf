@@ -193,6 +193,7 @@ mod tests {
             venue: venue.into(),
             block: n,
             block_ref: BlockRef { number: n, id: [hash; 32], hash: [hash; 32] },
+            phase: mpamm_quotes::Phase::Watched,
             proposal_ms: 990.0,
             started_ms: 1000.0,
             done_ms: done,
