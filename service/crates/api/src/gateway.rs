@@ -3,10 +3,13 @@
 //!
 //! - Every topic's message is serialized once, compressed at most once, and
 //!   the same bytes go to every subscriber of that topic.
-//! - Snapshot-shaped messages (quotes, state, volume, depth) coalesce: while a
-//!   topic's message is compressing, a newer one replaces the pending one,
-//!   except a pending resync, which already makes the client reload what the
-//!   newer frame carries.
+//! - Snapshot-shaped messages (quotes, state, volume, gas, depth) coalesce:
+//!   while a topic's message is compressing, a newer one replaces the pending
+//!   one, except a pending resync, which already makes the client reload what
+//!   the newer frame carries.
+//! - Today's gas changes with nearly every block, and the burn chart needs
+//!   no more than a second's resolution: a day goes out at once, then at
+//!   most once a second, the latest held back meanwhile.
 //! - Fills are never compressed, so they cannot reorder behind a compression
 //!   job: a viewer gets them in order, or a resync.
 //! - A subscriber's unsent bytes are bounded. One that falls 256 KB behind is
@@ -47,6 +50,8 @@ pub(crate) const BACKLOG: usize = 256_000;
 pub(crate) const COMPRESS_MIN: usize = 512;
 /// State frames go out at most once a second per topic.
 pub(crate) const STATE_INTERVAL_MS: f64 = 1_000.0;
+/// So do gas days, the last one of each second kept.
+pub(crate) const GAS_INTERVAL_MS: f64 = 1_000.0;
 /// Subscription changes a connection may make per second.
 pub(crate) const MAX_CHANGES_PER_SECOND: u32 = 20;
 const GZIP_LEVEL: u32 = 3;
@@ -351,6 +356,10 @@ struct Group {
     last_json: Option<String>,
     last_catalog: Option<String>,
     last_at: f64,
+    /// Gas: the newest day the once-a-second limit holds back, with its
+    /// JSON, and whether its flush is scheduled.
+    held: Option<(TopicMessage, String)>,
+    flush_due: bool,
     initial: Option<(String, Encoded)>,
     /// Dropping it ends the depth watch, which releases the source's demand.
     _stop: Option<oneshot::Sender<()>>,
@@ -474,6 +483,13 @@ impl Gateway {
         if core.groups.get(key).is_some_and(|g| g.id == group_id) {
             core.publish(key, TopicMessage::Depth(raw));
         }
+        core.reap();
+    }
+
+    /// A gas topic's second is up: the day it held back goes out.
+    fn on_gas_due(&self, key: &Arc<str>, group_id: u64) {
+        let mut core = self.inner.core.lock();
+        core.gas_due(key, group_id);
         core.reap();
     }
 
@@ -658,6 +674,8 @@ impl Core {
             last_json: None,
             last_catalog: None,
             last_at: 0.0,
+            held: None,
+            flush_due: false,
             initial: None,
             _stop: stop,
         }
@@ -674,6 +692,9 @@ impl Core {
             }
             StreamTopic::Volume => {
                 self.source.volume().pop().map(|today| TopicMessage::Stream(StreamMessage::Volume(Box::new(today))))
+            }
+            StreamTopic::Gas => {
+                self.source.gas().days.pop().map(|today| TopicMessage::Stream(StreamMessage::Gas(Box::new(today))))
             }
             StreamTopic::Depth { market } => {
                 let json = self.source.depth(market)?;
@@ -708,15 +729,69 @@ impl Core {
             let Some(selected) = select(&group.topic, &message, baselines.as_ref().unwrap_or(&empty)) else {
                 continue;
             };
-            if let TopicMessage::Stream(StreamMessage::Volume(day)) = &selected {
-                let json = serde_json::to_string(day).unwrap_or_default();
-                let group = self.groups.get_mut(&key).expect("exists");
-                if group.last_json.as_deref() == Some(json.as_str()) {
+            match &selected {
+                TopicMessage::Stream(StreamMessage::Volume(day)) => {
+                    let json = serde_json::to_string(day).unwrap_or_default();
+                    let group = self.groups.get_mut(&key).expect("exists");
+                    if group.last_json.as_deref() == Some(json.as_str()) {
+                        continue;
+                    }
+                    group.last_json = Some(json);
+                }
+                TopicMessage::Stream(StreamMessage::Gas(day)) => {
+                    let json = serde_json::to_string(day).unwrap_or_default();
+                    self.gas_day(&key, selected, json, now);
                     continue;
                 }
-                group.last_json = Some(json);
+                // The client reloads the whole series: a held day is in it,
+                // and the next day goes out even if it is the last one sent.
+                TopicMessage::Stream(StreamMessage::GasResync) => {
+                    let group = self.groups.get_mut(&key).expect("exists");
+                    (group.held, group.last_json) = (None, None);
+                }
+                _ => {}
             }
             self.publish(&key, selected);
+        }
+    }
+
+    /// A gas day goes out at once if nothing went out in the last second and
+    /// none is held; otherwise it is held (the latest wins) until the second
+    /// is up. A day the subscribers already hold never goes out again.
+    fn gas_day(&mut self, key: &Arc<str>, message: TopicMessage, json: String, now: f64) {
+        let Some(group) = self.groups.get_mut(key) else { return };
+        if !group.flush_due && now - group.last_at >= GAS_INTERVAL_MS {
+            if group.last_json.as_deref() != Some(json.as_str()) {
+                group.last_json = Some(json);
+                self.publish(key, message);
+            }
+            return;
+        }
+        group.held = Some((message, json));
+        if group.flush_due {
+            return;
+        }
+        group.flush_due = true;
+        // Clamped: a wall clock stepping back must not hold the day longer.
+        // Due from now, not from when the task first runs.
+        let wait = (group.last_at + GAS_INTERVAL_MS - now).clamp(0.0, GAS_INTERVAL_MS);
+        let due = tokio::time::Instant::now() + Duration::from_secs_f64(wait / 1000.0);
+        let (weak, key, group_id) = (self.weak.clone(), key.clone(), group.id);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(due).await;
+            if let Some(inner) = weak.upgrade() {
+                Gateway { inner }.on_gas_due(&key, group_id);
+            }
+        });
+    }
+
+    fn gas_due(&mut self, key: &Arc<str>, group_id: u64) {
+        let Some(group) = self.groups.get_mut(key).filter(|g| g.id == group_id) else { return };
+        group.flush_due = false;
+        let Some((message, json)) = group.held.take() else { return };
+        if group.last_json.as_deref() != Some(json.as_str()) {
+            group.last_json = Some(json);
+            self.publish(key, message);
         }
     }
 
@@ -892,8 +967,8 @@ impl Core {
 
 /// Feed the source's messages to the gateway for as long as the source
 /// sends them. A receiver that falls behind has lost messages: quotes,
-/// state and volume are snapshots the next message replaces, but fills are
-/// events, so the tape is told to reload.
+/// state, volume and gas are snapshots the next message replaces, but fills
+/// are events, so the tape is told to reload.
 pub(crate) async fn pump(gateway: Gateway, mut rx: tokio::sync::broadcast::Receiver<StreamMessage>) {
     use tokio::sync::broadcast::error::RecvError;
     loop {
@@ -914,7 +989,9 @@ mod tests {
     //! collecting what it would send.
     use std::collections::BTreeMap;
 
-    use mpamm_types::{DailyVolume, Fill, FillCategory, QuoteRow, Side, VenueDaily};
+    use mpamm_types::{
+        DailyVolume, Fill, FillCategory, GasDay, GasResponse, QuoteRow, Side, VenueDaily, VenueGasDaily,
+    };
     use serde_json::{json, Value};
 
     use super::*;
@@ -1124,6 +1201,108 @@ mod tests {
         wait_for(|| volume.frames().len() == 2).await;
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(volume.frames().len(), 2);
+    }
+
+    fn gas(mon: f64) -> StreamMessage {
+        StreamMessage::Gas(Box::new(GasDay {
+            utc_day: "2026-10-15".into(),
+            by_venue: [("poe".to_string(), VenueGasDaily { mon, txs: 1 })].into(),
+            partial: true,
+            approx: vec![],
+        }))
+    }
+
+    /// The gas topic's frames, as the burn each carries (`None` for a resync).
+    fn burns(peer: &LocalPeer) -> Vec<Option<f64>> {
+        peer.frames().iter().map(|f| f["message"]["data"]["byVenue"]["poe"]["mon"].as_f64()).collect()
+    }
+
+    /// A gateway on tokio's clock, which a paused test moves.
+    fn paused(source: &Arc<FakeSource>) -> Gateway {
+        let start = tokio::time::Instant::now();
+        Gateway::new(source.clone(), Arc::new(move || 1_800_000_000_000.0 + start.elapsed().as_secs_f64() * 1000.0))
+    }
+
+    /// Lets the flush timer, the gateway and the peers' writers run, without
+    /// letting paused time move.
+    async fn settle() {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gas_goes_out_at_once_then_the_latest_once_a_second() {
+        let source = source();
+        source.with(|d| {
+            let StreamMessage::Gas(day) = gas(0.5) else { unreachable!() };
+            d.gas = GasResponse::from_days(vec![*day]);
+        });
+        let gw = paused(&source);
+        let peer = LocalPeer::new(&gw, false);
+        peer.subscribe(json!([{ "channel": "gas" }]));
+        gw.on_message(gas(1.0));
+        settle().await;
+        assert_eq!(burns(&peer), [Some(0.5), Some(1.0)], "the snapshot, then the first day at once");
+        tokio::time::advance(Duration::from_millis(300)).await;
+        gw.on_message(gas(2.0));
+        gw.on_message(gas(3.0));
+        tokio::time::advance(Duration::from_millis(699)).await;
+        settle().await;
+        assert_eq!(peer.frames().len(), 2, "held until a second after the last one");
+        tokio::time::advance(Duration::from_millis(1)).await;
+        settle().await;
+        assert_eq!(burns(&peer), [Some(0.5), Some(1.0), Some(3.0)], "only the latest of the second");
+        let seqs: Vec<u64> = peer.frames().iter().map(|f| f["seq"].as_u64().unwrap()).collect();
+        assert_eq!(seqs, [0, 1, 2]);
+        // A quiet second later the next day goes out at once again.
+        tokio::time::advance(Duration::from_millis(1_000)).await;
+        gw.on_message(gas(4.0));
+        settle().await;
+        assert_eq!(burns(&peer).last(), Some(&Some(4.0)));
+        assert_eq!(gw.metrics().slow_clients, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_gas_day_already_sent_is_never_sent_again() {
+        let source = source();
+        let gw = paused(&source);
+        let peer = LocalPeer::new(&gw, false);
+        peer.subscribe(json!([{ "channel": "gas" }]));
+        gw.on_message(gas(1.0));
+        // Held, then replaced by the day the subscriber already holds.
+        gw.on_message(gas(2.0));
+        gw.on_message(gas(1.0));
+        tokio::time::advance(Duration::from_millis(2_500)).await;
+        settle().await;
+        gw.on_message(gas(1.0));
+        settle().await;
+        assert_eq!(burns(&peer), [Some(1.0)]);
+    }
+
+    /// A gas revision re-costed closed days: subscribers reload the series,
+    /// which already holds the day held back, and the next day goes out even
+    /// when it is the one they were sent last.
+    #[tokio::test(start_paused = true)]
+    async fn a_gas_resync_drops_the_held_day_and_reaches_gas_subscribers_only() {
+        let source = source();
+        let gw = paused(&source);
+        let (burn, volume) = (LocalPeer::new(&gw, false), LocalPeer::new(&gw, false));
+        burn.subscribe(json!([{ "channel": "gas" }]));
+        volume.subscribe(json!([{ "channel": "volume" }]));
+        gw.on_message(gas(1.0));
+        gw.on_message(gas(2.0));
+        gw.on_message(StreamMessage::GasResync);
+        settle().await;
+        assert_eq!(burn.frames()[1]["message"], json!({ "ch": "gas", "resync": true }), "at once");
+        tokio::time::advance(Duration::from_millis(1_000)).await;
+        settle().await;
+        assert_eq!(burns(&burn), [Some(1.0), None], "the held day is dropped");
+        tokio::time::advance(Duration::from_millis(1_000)).await;
+        gw.on_message(gas(1.0));
+        settle().await;
+        assert_eq!(burns(&burn), [Some(1.0), None, Some(1.0)]);
+        assert!(volume.frames().is_empty());
     }
 
     #[tokio::test]

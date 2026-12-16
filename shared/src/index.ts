@@ -1016,7 +1016,13 @@ export type StreamMessage =
    *  them), so a client holding the Volume snapshot reloads it. Frames carry
    *  only today; this is the one way a closed day reaches an open tab. Sent
    *  once per revision, never per tick, never replayed as a topic snapshot. */
-  | { ch: 'volume'; resync: true; data?: undefined };
+  | { ch: 'volume'; resync: true; data?: undefined }
+  /** The day blocks are adding quote-update gas to (today's bucket), at most
+   *  once a second: the client folds it into the `GET /api/gas` series. */
+  | { ch: 'gas'; data: GasDay }
+  /** CLOSED days' gas changed server-side (a gas revision re-costed them):
+   *  a client holding the series reloads `GET /api/gas`. Once per revision. */
+  | { ch: 'gas'; resync: true; data?: undefined };
 
 export const STREAM_PATH = '/stream';
 

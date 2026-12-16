@@ -38,13 +38,18 @@ pub enum Input {
     Missing { number: u64, reason: MissingReason },
 }
 
-/// A committed block, for the stream and the markout clock.
+/// A committed block, for the stream and the markout clock. The service
+/// keeps its volume and gas by adding each block's own as the store did.
 #[derive(Debug, Clone)]
 pub struct Committed {
     pub number: u64,
     pub time_ms: f64,
+    /// Block timestamp (seconds): the day its volume and gas went to.
+    pub timestamp: u64,
     /// Trades this commit inserted.
     pub trades: Arc<Vec<Fill>>,
+    /// The gas this commit added, in the order it was added.
+    pub gas: Arc<Vec<GasAccrual>>,
 }
 
 /// Live numbers for the health endpoint.
@@ -255,7 +260,13 @@ impl Pipeline {
         self.stats.trades.fetch_add(trades.len() as u64, Ordering::Relaxed);
         self.stats.cursor.store(number, Ordering::Relaxed);
         self.stats.last_commit_unix_ms.store(now_ms(), Ordering::Relaxed);
-        let _ = self.committed.send(Committed { number, time_ms: block.time_ms(), trades: Arc::new(trades) });
+        let _ = self.committed.send(Committed {
+            number,
+            time_ms: block.time_ms(),
+            timestamp: commit.timestamp,
+            trades: Arc::new(trades),
+            gas: Arc::new(commit.gas),
+        });
     }
 
     /// Every venue's trades in the block (attributed), the state they set,

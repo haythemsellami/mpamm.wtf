@@ -40,7 +40,7 @@ pub struct FakeData {
     /// Leaderboards by window; a window without one answers an empty board.
     pub leaderboards: HashMap<u32, LeaderboardResponse>,
     pub curves: HashMap<u32, MarkoutCurvesResponse>,
-    /// The aggregations, fills and gas fail while set.
+    /// The aggregations and fills fail while set.
     pub fail: bool,
     /// `/api/health` answers 503 while set.
     pub unhealthy: bool,
@@ -313,12 +313,8 @@ impl ApiSource for FakeSource {
         self.data.lock().volume.clone()
     }
 
-    async fn gas(&self) -> Result<GasResponse, SourceError> {
-        let d = self.data.lock();
-        if d.fail {
-            return Err(fail());
-        }
-        Ok(d.gas.clone())
+    fn gas(&self) -> GasResponse {
+        self.data.lock().gas.clone()
     }
 
     async fn leaderboard(&self, days: u32) -> Result<LeaderboardResponse, SourceError> {

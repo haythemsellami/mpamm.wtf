@@ -16,6 +16,7 @@ pub enum StreamTopic {
     State,
     Fill,
     Volume,
+    Gas,
     Quotes { market: String, size_usd: f64, baseline: bool },
     Depth { market: String },
 }
@@ -27,6 +28,7 @@ impl StreamTopic {
             StreamTopic::State => "state",
             StreamTopic::Fill => "fill",
             StreamTopic::Volume => "volume",
+            StreamTopic::Gas => "gas",
             StreamTopic::Quotes { .. } => "quotes",
             StreamTopic::Depth { .. } => "depth",
         }
@@ -69,6 +71,7 @@ pub fn parse_topics(input: &Value, registry: &Registry) -> Option<Vec<StreamTopi
             "state" => StreamTopic::State,
             "fill" => StreamTopic::Fill,
             "volume" => StreamTopic::Volume,
+            "gas" => StreamTopic::Gas,
             "depth" | "quotes" => {
                 let market = item.get("market").and_then(Value::as_str)?;
                 registry.pair_of(market)?;
@@ -113,11 +116,11 @@ mod tests {
     #[test]
     fn validates_against_the_registry() {
         let ok = json!([
-            { "channel": "state" }, { "channel": "volume" }, { "channel": "state" },
+            { "channel": "state" }, { "channel": "volume" }, { "channel": "state" }, { "channel": "gas" },
             { "channel": "quotes", "market": "MON/USDC", "sizeUsd": 1000, "baseline": false },
             { "channel": "depth", "market": "MON/USDC" }
         ]);
-        assert_eq!(parse(ok).unwrap(), ["depth:MON/USDC", "quotes:MON/USDC:1000:0", "state", "volume"]);
+        assert_eq!(parse(ok).unwrap(), ["depth:MON/USDC", "gas", "quotes:MON/USDC:1000:0", "state", "volume"]);
         assert_eq!(parse(json!([])).unwrap(), Vec::<String>::new());
         // a size outside the registry would open unbounded quote work
         for bad in [

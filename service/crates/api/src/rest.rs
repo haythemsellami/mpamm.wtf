@@ -375,11 +375,13 @@ async fn markout_curves(State(app): State<App>, RawQuery(raw): RawQuery) -> Resp
     }
 }
 
+/// From memory, once the source has read it: before that an empty series
+/// would stand in for the history, held by the client until it reloads.
 async fn gas(State(app): State<App>) -> Response {
-    match app.source.gas().await {
-        Ok(series) => ok(&series),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "gas unavailable"),
+    if !app.source.ready() {
+        return warming();
     }
+    ok(&app.source.gas())
 }
 
 /// `?from=&to=` (YYYY-MM-DD, compared as strings). `?scope` is accepted and

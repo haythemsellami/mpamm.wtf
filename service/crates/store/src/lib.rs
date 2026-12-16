@@ -14,7 +14,10 @@
 pub mod history;
 pub mod writer;
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use mpamm_types::{
     fill_log_index, utc_day, DailyVolume, Fill, FillCategory, FillCursor, GasDay, Side, TimeSource, VenueDaily,
@@ -136,6 +139,28 @@ pub struct Committed {
 pub struct Cursor {
     pub block: u64,
     pub hash: Option<String>,
+}
+
+/// Daily volume as of one commit: the days hold exactly the blocks through
+/// `cursor`, so a block above it is one they don't hold yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VolumeSnapshot {
+    /// The commit cursor; 0 before any block is committed.
+    pub cursor: u64,
+    /// As `volume_days` reads them.
+    pub days: Vec<DailyVolume>,
+    /// The days a migrated history flagged partial (`day_meta`): a day a
+    /// block opens is partial if it is one of them or today.
+    pub meta_partial: BTreeSet<String>,
+}
+
+/// Daily gas as of one commit, as `VolumeSnapshot` is volume.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GasSnapshot {
+    /// The commit cursor; 0 before any block is committed.
+    pub cursor: u64,
+    /// As `gas_days` reads them.
+    pub days: Vec<GasDay>,
 }
 
 pub struct Store {
@@ -471,9 +496,8 @@ impl Store {
                 .by_venue
                 .insert(venue, VenueDaily { usd, swaps: swaps as u64 });
         }
-        let mut partial = self.conn.prepare("SELECT utc_day FROM day_meta WHERE partial != 0")?;
-        for day in partial.query_map([], |r| r.get::<_, String>(0))? {
-            if let Some(d) = days.get_mut(&day?) {
+        for day in self.meta_partial_days()? {
+            if let Some(d) = days.get_mut(&day) {
                 d.partial = true;
             }
         }
@@ -481,6 +505,36 @@ impl Store {
             d.partial = true;
         }
         Ok(days.into_values().collect())
+    }
+
+    /// The days a migrated history flagged partial (`day_meta`).
+    fn meta_partial_days(&self) -> Result<BTreeSet<String>> {
+        let mut stmt = self.conn.prepare("SELECT utc_day FROM day_meta WHERE partial != 0")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// `f`'s reads with the commit cursor (0 before any) they hold through:
+    /// one read transaction, so one WAL snapshot, and a block the writer
+    /// commits meanwhile is in neither. Read apart, the two disagree whenever
+    /// a commit lands between them.
+    pub fn with_cursor<T>(&self, f: impl FnOnce(&Store) -> Result<T>) -> Result<(u64, T)> {
+        let _snapshot = self.conn.unchecked_transaction()?;
+        let cursor = self.cursor(FINAL_CURSOR)?.map_or(0, |c| c.block);
+        Ok((cursor, f(self)?))
+    }
+
+    /// `volume_days` with the cursor it holds.
+    pub fn volume_snapshot(&self, today: &str) -> Result<VolumeSnapshot> {
+        let (cursor, (days, meta_partial)) =
+            self.with_cursor(|s| Ok((s.volume_days(today)?, s.meta_partial_days()?)))?;
+        Ok(VolumeSnapshot { cursor, days, meta_partial })
+    }
+
+    /// `gas_days` with the cursor it holds.
+    pub fn gas_snapshot(&self, today: &str) -> Result<GasSnapshot> {
+        let (cursor, (days, _)) = self.with_cursor(|s| s.gas_days(today))?;
+        Ok(GasSnapshot { cursor, days })
     }
 
     /// Daily gas, oldest first, each day naming its venues that are not exact

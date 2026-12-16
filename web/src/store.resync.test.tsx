@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Fill, GasResponse, MarketsResponse, QuoteSnapshot } from '@shared';
+import type { Fill, GasDay, GasResponse, MarketsResponse, QuoteSnapshot } from '@shared';
 import * as api from './lib/api';
 import { DashboardProvider, useDashboard } from './store';
 
@@ -87,6 +87,41 @@ describe('state and quote history demand', () => {
     vi.mocked(api.fetchGas).mockResolvedValue(structuredClone(gas));
     await mount();
     expect(dashboard.gas).toEqual(gas);
+  });
+
+  const gasDay = (utcDay: string, mon: number, partial = true): GasDay => ({ utcDay, byVenue: { venue: { mon, txs: 1 } }, partial });
+  const burns = () => dashboard.gas?.days.map((d) => [d.utcDay, d.byVenue.venue?.mon, d.partial]);
+
+  it('keeps the burn series live from the stream on Volume instead of polling it', async () => {
+    vi.useFakeTimers(); window.history.replaceState(null, '', '/volume');
+    vi.mocked(api.fetchGas).mockResolvedValue({ days: [gasDay('2026-11-27', 9, false), gasDay('2026-11-28', 2)], approx: [] });
+    await mount();
+    expect(vi.mocked(api.connectDashboardStream).mock.calls.at(-1)![0]).toEqual(
+      [{ channel: 'state' }, { channel: 'volume' }, { channel: 'gas' }]);
+    await act(async () => message({ ch: 'gas', data: gasDay('2026-11-28', 3) }));
+    await act(async () => message({ ch: 'gas', data: gasDay('2026-11-29', 0.5) }));
+    expect(burns()).toEqual([['2026-11-27', 9, false], ['2026-11-28', 3, false], ['2026-11-29', 0.5, true]]);
+    await act(async () => vi.advanceTimersByTimeAsync(180_000));
+    expect(api.fetchGas).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads the burn series alone on a gas resync and a reconnect, retrying a load that fails', async () => {
+    vi.useFakeTimers(); window.history.replaceState(null, '', '/volume');
+    vi.mocked(api.fetchGas).mockRejectedValueOnce(new Error('/api/gas 503'))
+      .mockResolvedValueOnce({ days: [gasDay('2026-11-28', 2)], approx: [] })
+      .mockResolvedValueOnce({ days: [gasDay('2026-11-27', 8, false), gasDay('2026-11-28', 2)], approx: [] })
+      .mockResolvedValue({ days: [gasDay('2026-11-28', 5)], approx: [] });
+    await mount();
+    await act(async () => message({ ch: 'gas', data: gasDay('2026-11-28', 1) }));
+    expect(dashboard.gas).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(burns()).toEqual([['2026-11-28', 2, true]]);
+    await act(async () => message({ ch: 'gas', resync: true }));
+    expect(burns()).toEqual([['2026-11-27', 8, false], ['2026-11-28', 2, true]]);
+    expect(api.fetchMarkets).toHaveBeenCalledTimes(1);
+    await reconnect();
+    expect(burns()).toEqual([['2026-11-28', 5, true]]);
+    expect(api.fetchGas).toHaveBeenCalledTimes(4);
   });
 
   it('retains the last catalog on unchanged ticks, accepts changes and accepts an empty catalog', async () => {

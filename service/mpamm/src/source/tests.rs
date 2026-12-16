@@ -13,7 +13,7 @@ use mpamm_pricing::{Fees, Prices};
 use mpamm_quotes::{depth::Depth, Engine, Outcome, VenueQuote};
 use mpamm_ring::live::FollowStats;
 use mpamm_store::{BlockCommit, GasAccrual, GasMethod};
-use mpamm_types::{FillCategory, QuoteRow, Side, TimeSource, VenueGasDaily};
+use mpamm_types::{FillCategory, QuoteRow, Side, TimeSource, VenueDaily, VenueGasDaily};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -178,7 +178,15 @@ async fn the_dashboard_reads_the_service_through_every_route() {
             state: vec![],
         })
         .unwrap();
-    committed.send(Committed { number: 11, time_ms: t2.ts, trades: Arc::new(vec![t2.clone()]) }).unwrap();
+    committed
+        .send(Committed {
+            number: 11,
+            time_ms: t2.ts,
+            timestamp: secs,
+            trades: Arc::new(vec![t2.clone()]),
+            gas: Arc::new(vec![]),
+        })
+        .unwrap();
     match next(&mut rx, "fill").await {
         StreamMessage::Fill(f) => assert_eq!(f.id, t2.id),
         m => panic!("{m:?}"),
@@ -272,6 +280,147 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     .await
     .expect("a volume resync");
     assert!(resync.is_resync());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Stores a block, then announces what it inserted, as the pipeline does.
+fn commit(store: &mut Store, committed: &broadcast::Sender<Committed>, b: BlockCommit) {
+    let inserted = store.commit_block(&b).unwrap().inserted;
+    let trades = b.trades.into_iter().filter(|f| inserted.contains(&f.id)).collect();
+    let time_ms = b.timestamp as f64 * 1000.0;
+    let c =
+        Committed { number: b.number, time_ms, timestamp: b.timestamp, trades: Arc::new(trades), gas: Arc::new(b.gas) };
+    committed.send(c).unwrap();
+}
+
+/// The source's messages through the first one `last` matches.
+async fn through(
+    rx: &mut broadcast::Receiver<StreamMessage>,
+    last: impl Fn(&StreamMessage) -> bool,
+) -> Vec<StreamMessage> {
+    let mut seen = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let m = rx.recv().await.unwrap();
+            let done = last(&m);
+            seen.push(m);
+            if done {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("not there yet: {seen:?}"));
+    seen
+}
+
+/// `/api/volume` and `/api/gas` serve what reading the store gives, to the
+/// bit, as one task adds blocks in memory, reads again on a new day, takes
+/// repairs in turn and recovers a commit stream it fell behind; the stream
+/// says what moved. On one thread, so the test decides when the task runs.
+#[tokio::test]
+async fn volume_and_gas_stay_what_the_store_reads_through_days_repairs_and_lag() {
+    let dir = std::env::temp_dir().join(format!("mpamm-source-daily-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("mpamm.db");
+    let mut store = Store::open(&db).unwrap();
+    // Days ahead of the wall clock: each block's day is today whenever this runs.
+    const D1: u64 = 4_070_908_800; // 2099-01-01 00:00:00 UTC
+    const D2: u64 = D1 + 86_400;
+    let day = |ts: u64| utc_day(ts as f64 * 1000.0);
+    let block = |n: u64, ts: u64, usd: &[f64]| BlockCommit {
+        number: n,
+        hash: format!("0x{n:064x}"),
+        timestamp: ts,
+        trades: usd
+            .iter()
+            .enumerate()
+            .map(|(i, &u)| fill(&format!("poe-0x{n:x}-{i}"), ts as f64 * 1000.0, u, n))
+            .collect(),
+        gas: vec![GasAccrual { venue_id: "poe".into(), mon: 0.1, txs: 1 }],
+        state: vec![],
+    };
+    // Estimates migrated before the cutover, and a block from before the start.
+    store.set_gas(&day(D1 - 86_400), "poe", VenueGasDaily { mon: 9.0, txs: 30 }, GasMethod::Estimate).unwrap();
+    store.commit_block(&block(1, D1, &[0.1])).unwrap();
+
+    let registry = Registry::get();
+    let prices = Prices::new(registry, Fees::default());
+    let venues: Vec<Arc<dyn Venue>> = vec![Arc::new(mpamm_venues::poe::Poe::default())];
+    let engine = Engine::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150));
+    let depth =
+        Depth::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150), Duration::ZERO);
+    let health = health(&prices, &engine, &depth);
+    let reads = Arc::new(crate::reads::Reads::new(db.clone(), super::READS));
+    let source = ServiceSource::new(registry, venues, prices, depth, health, reads, crate::notes::NoteBuffer::new());
+    let router = mpamm_api::router(source.clone());
+    assert_eq!(get(&router, "/api/gas").await.0, 503, "not read yet");
+    // Four announcements kept: the test can make the task fall behind.
+    let (committed, _) = broadcast::channel(4);
+    source.start(&engine, committed.subscribe());
+    for _ in 0..100 {
+        if source.ready() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut rx = source.messages();
+    let read = |store: &Store, today: &str| {
+        (store.volume_days(today).unwrap(), GasResponse::from_days(store.gas_days(today).unwrap().0))
+    };
+    let served = || (source.volume(), source.gas());
+    assert_eq!(served(), read(&store, &utc_day(now_ms() as f64)), "read at the start");
+    let (_, gas) = get(&router, "/api/gas").await;
+    assert_eq!(gas, serde_json::to_value(source.gas()).unwrap());
+
+    // The first block of a new day reads both series again; the next adds.
+    for (n, usd) in [(2, &[0.5][..]), (3, &[0.2, 0.3][..])] {
+        commit(&mut store, &committed, block(n, D1, usd));
+        let sent = through(&mut rx, |m| matches!(m, StreamMessage::Gas(_))).await;
+        assert!(sent.iter().any(|m| matches!(m, StreamMessage::Volume(d) if d.utc_day == day(D1) && d.partial)));
+        assert_eq!(served(), read(&store, &day(D1)), "block {n}");
+    }
+    // Midnight: yesterday's buckets close and today's open.
+    commit(&mut store, &committed, block(4, D2, &[1.0]));
+    through(&mut rx, |m| matches!(m, StreamMessage::Gas(_))).await;
+    assert_eq!(served(), read(&store, &day(D2)));
+    assert_eq!(source.volume().iter().map(|d| d.partial).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(source.gas().exact_from_utc, Some(day(D1)), "the day after the last estimate");
+
+    // A gas revision re-costs the estimated day: read again per day, and
+    // the series' resync once at the end.
+    store.set_gas(&day(D1 - 86_400), "poe", VenueGasDaily { mon: 8.5, txs: 30 }, GasMethod::Exact).unwrap();
+    source.gas_changed(false);
+    source.gas_changed(true);
+    let sent = through(&mut rx, StreamMessage::is_resync).await;
+    assert!(matches!(sent.last(), Some(StreamMessage::GasResync)));
+    assert_eq!(served(), read(&store, &day(D2)));
+    assert_eq!(source.gas().exact_from_utc, None, "no estimate left");
+    // A history repair rewrites a closed day's volume.
+    store.set_volume(&day(D1), "poe", VenueDaily { usd: 7.0, swaps: 7 }).unwrap();
+    source.volume_changed();
+    source.history_changed(true, false);
+    let sent = through(&mut rx, StreamMessage::is_resync).await;
+    assert!(matches!(sent.last(), Some(StreamMessage::VolumeResync)));
+    assert_eq!(served(), read(&store, &day(D2)));
+
+    // Eight blocks while the task is away: it reads everything again, tells
+    // clients to reload all three, and skips the blocks its reads hold.
+    for n in 5..=12 {
+        commit(&mut store, &committed, block(n, D2, &[0.1]));
+    }
+    let sent = through(&mut rx, |m| matches!(m, StreamMessage::GasResync)).await;
+    let resyncs: Vec<&str> = sent.iter().filter(|m| m.is_resync()).map(StreamMessage::channel).collect();
+    assert_eq!(resyncs, ["fill", "volume", "gas"]);
+    commit(&mut store, &committed, block(13, D2, &[0.1]));
+    through(&mut rx, |m| matches!(m, StreamMessage::Gas(_))).await;
+    assert_eq!(served(), read(&store, &day(D2)));
+    let tape: Vec<String> = source.recent_fills().into_iter().map(|f| f.id).collect();
+    let stored: Vec<String> =
+        store.trades_between(0.0, f64::MAX, TAPE, None).unwrap().into_iter().map(|f| f.id).collect();
+    assert_eq!(tape, stored, "each trade once, newest first");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

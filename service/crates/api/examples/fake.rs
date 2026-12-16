@@ -11,9 +11,9 @@
 //! Quotes every 300 ms for a handful of markets (their rolling statistics
 //! with a fixed LAG per venue), state each second, depth
 //! curves, a fill every second or so (with markouts and curves), 30 days of
-//! volume and gas (estimated up to a cutover 12 days back, exact after it),
-//! and leaderboards and markout curves recomputed from the fills with the
-//! service's own aggregations.
+//! volume and gas (estimated up to a cutover 12 days back, exact after it,
+//! today's burning a little every tick), and leaderboards and markout curves
+//! recomputed from the fills with the service's own aggregations.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -293,6 +293,24 @@ fn book(volume: &mut Vec<DailyVolume>, f: &Fill) {
     v.swaps += 1;
 }
 
+/// A venue's quote update, on today's gas; returns the day to stream.
+fn burn(gas: &mut GasResponse, venue: &str, mon: f64, now: f64) -> GasDay {
+    let day = utc_day(now);
+    if gas.days.last().is_none_or(|d| d.utc_day != day) {
+        if let Some(last) = gas.days.last_mut() {
+            last.partial = false;
+        }
+        gas.days.push(GasDay { utc_day: day, by_venue: BTreeMap::new(), partial: true, approx: vec![] });
+    }
+    let today = gas.days.last_mut().unwrap();
+    let g = today.by_venue.entry(venue.to_string()).or_default();
+    g.mon += mon;
+    g.txs += 1;
+    let today = today.clone();
+    gas.recompute_meta();
+    today
+}
+
 fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0
 }
@@ -421,6 +439,9 @@ async fn main() -> std::io::Result<()> {
                 d.state.mon_usd = mids["MON"];
             });
             source.push(StreamMessage::Quotes(Box::new(quotes)));
+            let (venue, mon) = (rng.pick(&MODELS[..3]).id, rng.range(0.002, 0.02));
+            let today = source.with(|d| burn(&mut d.gas, venue, mon, now));
+            source.push(StreamMessage::Gas(Box::new(today)));
             if n.is_multiple_of(3) {
                 let state = StreamState::hello(&source.state());
                 source.push(StreamMessage::State(Box::new(state)));

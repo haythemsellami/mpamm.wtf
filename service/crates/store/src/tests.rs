@@ -292,6 +292,36 @@ fn file_store_reopens_and_readers_see_commits() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The service seeds its volume and gas from these and adds only blocks above
+/// their cursor, read on a reader beside the writer.
+#[test]
+fn snapshots_carry_the_cursor_their_days_hold() {
+    let dir = std::env::temp_dir().join(format!("mpamm-store-snap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("mpamm.db");
+    let mut s = Store::open(&path).unwrap();
+    let r = Store::open_readonly(&path).unwrap();
+    let empty = r.volume_snapshot("2026-11-27").unwrap();
+    assert_eq!((empty.cursor, empty.days.len(), r.gas_snapshot("2026-11-27").unwrap().cursor), (0, 0, 0));
+    s.set_partial_day("2026-11-20", true).unwrap();
+    s.set_partial_day("2026-11-21", false).unwrap();
+    let mut b = block(10, DAY1, vec![fill("a", "metric", 1.5, 10)]);
+    b.gas = vec![GasAccrual { venue_id: "metric".into(), mon: 0.25, txs: 1 }];
+    s.commit_block(&b).unwrap();
+    let v = r.volume_snapshot("2026-11-27").unwrap();
+    assert_eq!((v.cursor, &v.days), (10, &s.volume_days("2026-11-27").unwrap()));
+    assert_eq!(v.meta_partial, BTreeSet::from(["2026-11-20".to_string()]));
+    let g = r.gas_snapshot("2026-11-27").unwrap();
+    assert_eq!((g.cursor, g.days), (10, s.gas_days("2026-11-27").unwrap().0));
+    // Each read ends with its snapshot: the next commit is seen.
+    s.commit_block(&block(11, DAY1, vec![])).unwrap();
+    assert_eq!(
+        (r.volume_snapshot("2026-11-27").unwrap().cursor, r.gas_snapshot("2026-11-27").unwrap().cursor),
+        (11, 11)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn the_writer_thread_commits_in_order() {
     let w = writer::Writer::spawn(Store::memory().unwrap());

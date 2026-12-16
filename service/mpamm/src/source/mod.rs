@@ -6,12 +6,15 @@
 //!   venue's LAG behind its reference (`history`, `lag`).
 //! - The tape: trades as the pipeline commits them, and again when their
 //!   markouts arrive (the client upserts by id).
-//! - Volume: re-read from the store after a block with trades; the stream
-//!   carries today's bucket.
-//! - Fills, gas and the analytics windows: the store, read on blocking
-//!   threads through a pool of read-only connections (WAL: commits never
-//!   wait on a reader; `crate::reads`). Concurrent asks for the same
-//!   leaderboard, curves or fills page share one read.
+//! - Volume and gas by day: read from the store once, then each committed
+//!   block's own added in memory exactly as the store added it (`daily`),
+//!   and read again only at a new UTC day, after missed blocks or a repair.
+//!   The stream carries the day a block changed. One task keeps the tape
+//!   and both series, so a read and the blocks after it never interleave.
+//! - Fills and the analytics windows: the store, read on blocking threads
+//!   through a pool of read-only connections (WAL: commits never wait on a
+//!   reader; `crate::reads`). Concurrent asks for the same leaderboard,
+//!   curves or fills page share one read.
 //! - Market state: rebuilt every second.
 //! - Depth curves: the depth engine's latest snapshot per market, computed
 //!   while someone watches it (`mpamm_quotes::depth`); REST reads it, the
@@ -20,6 +23,7 @@
 //! The API calls the in-memory methods under its stream lock, so they only
 //! copy what is here; anything that touches SQLite is one of the async ones.
 
+mod daily;
 mod frames;
 mod history;
 mod lag;
@@ -49,8 +53,9 @@ use mpamm_types::{
     VenueMeta,
 };
 use parking_lot::Mutex;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
+use daily::Daily;
 pub use frames::Assembler;
 pub use history::ExecutionHistory;
 
@@ -88,7 +93,10 @@ struct Live {
     history: ExecutionHistory,
     /// Newest last.
     tape: VecDeque<Fill>,
-    volume: Vec<DailyVolume>,
+    /// The last block the tape holds: a commit at or below it is on it.
+    tape_cursor: u64,
+    /// Volume and gas by day.
+    daily: Daily,
     /// The newest block seen and when it last moved (the RPC chip's "down").
     block_seen: (u64, u64),
 }
@@ -97,6 +105,19 @@ type Cached<T> = Mutex<HashMap<u32, (Instant, Arc<T>)>>;
 /// A `/api/fills` ask: the window's first second, the count, the cursor
 /// (its `ts` as bits).
 type FillsAsk = (u64, usize, Option<(u64, u64, String)>);
+
+/// A store change outside the pipeline (a history or gas repair), taken up
+/// by the commit task in its turn: what it touched is read again there,
+/// never beside the blocks being added to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReloadCmd {
+    /// A history repair finished: closed days' volume and/or stored trades.
+    History { closed_days: bool, trades: bool },
+    /// A repair wrote a day's volume.
+    Volume,
+    /// A gas revision re-costed a day; `resync` at the job's end.
+    Gas { resync: bool },
+}
 
 pub struct ServiceSource {
     venues: Vec<Arc<dyn Venue>>,
@@ -107,6 +128,9 @@ pub struct ServiceSource {
     notes: Arc<crate::notes::NoteBuffer>,
     live: Mutex<Live>,
     tx: broadcast::Sender<StreamMessage>,
+    reload: mpsc::UnboundedSender<ReloadCmd>,
+    /// The commit task's end, taken when it starts.
+    reloads: Mutex<Option<mpsc::UnboundedReceiver<ReloadCmd>>>,
     depth: Arc<Depth>,
     ready: AtomicBool,
     leaderboards: Cached<LeaderboardResponse>,
@@ -127,6 +151,7 @@ impl ServiceSource {
         notes: Arc<crate::notes::NoteBuffer>,
     ) -> Arc<Self> {
         let (tx, _) = broadcast::channel(4096);
+        let (reload, reloads) = mpsc::unbounded_channel();
         let empty = QuoteSnapshot {
             block_hash: None,
             revision: None,
@@ -167,10 +192,13 @@ impl ServiceSource {
                 full: None,
                 history: ExecutionHistory::new(registry),
                 tape: VecDeque::new(),
-                volume: vec![],
+                tape_cursor: 0,
+                daily: Daily::default(),
                 block_seen: (0, now_ms()),
             }),
             tx,
+            reload,
+            reloads: Mutex::new(Some(reloads)),
             depth,
             ready: AtomicBool::new(false),
             leaderboards: Mutex::new(HashMap::new()),
@@ -225,8 +253,9 @@ impl ServiceSource {
     }
 
     /// Starts the tasks that keep the source current: frames from the
-    /// engine, the tape and volume from commits, the state every second,
-    /// and the depth passes for watched markets.
+    /// engine, the tape, volume and gas from commits (and repairs, in turn
+    /// with them), the state every second, and the depth passes for watched
+    /// markets.
     pub fn start(self: &Arc<Self>, engine: &Arc<Engine>, mut committed: broadcast::Receiver<Committed>) {
         tokio::spawn(self.depth.clone().run());
 
@@ -254,31 +283,36 @@ impl ServiceSource {
             }
         });
 
+        // The tape starts with the newest stored trades, as today's does.
+        // Each series is read with the block it holds through, then kept
+        // from the blocks above it and the repairs' reloads, in turn.
         let me = self.clone();
+        let mut reloads = self.reloads.lock().take().expect("a source starts once");
         tokio::spawn(async move {
-            // The tape starts with the newest stored trades, as today's does.
-            match me.read(|s| s.trades_between(0.0, f64::MAX, TAPE, None)).await {
-                Ok(newest_first) => me.live.lock().tape = newest_first.into_iter().rev().collect(),
-                Err(e) => tracing::warn!("read the tape: {e}"),
-            }
-            if let Err(e) = me.reload_volume().await {
-                tracing::warn!("read volume: {e}");
-            }
+            me.read_tape().await;
+            let today = me.today();
+            me.read_volume(&today).await;
+            me.read_gas(&today).await;
             me.ready.store(true, Ordering::Relaxed);
             loop {
-                match committed.recv().await {
-                    Ok(c) if !c.trades.is_empty() => {
-                        me.on_trades(&c.trades);
-                        if let Err(e) = me.reload_volume().await {
-                            tracing::warn!("read volume: {e}");
+                tokio::select! {
+                    c = committed.recv() => match c {
+                        Ok(c) => me.on_committed(&c).await,
+                        Err(broadcast::error::RecvError::Lagged(n)) => {
+                            tracing::warn!(
+                                "the source missed {n} committed block(s); clients reload the tape, volume and gas"
+                            );
+                            me.read_tape().await;
+                            let today = me.today();
+                            me.read_volume(&today).await;
+                            me.read_gas(&today).await;
+                            for m in [StreamMessage::FillResync, StreamMessage::VolumeResync, StreamMessage::GasResync] {
+                                let _ = me.tx.send(m);
+                            }
                         }
-                    }
-                    Ok(_) => {}
-                    Err(broadcast::error::RecvError::Lagged(n)) => {
-                        tracing::warn!("the tape missed {n} committed block(s); clients reload it");
-                        let _ = me.tx.send(StreamMessage::FillResync);
-                    }
-                    Err(broadcast::error::RecvError::Closed) => return,
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    },
+                    Some(cmd) = reloads.recv() => me.on_reload(cmd).await,
                 }
             }
         });
@@ -308,18 +342,40 @@ impl ServiceSource {
         let _ = self.tx.send(StreamMessage::Quotes(Box::new(f)));
     }
 
-    fn on_trades(&self, trades: &[Fill]) {
-        {
+    /// A committed block: its trades go on the tape and out as fills, and
+    /// each day series adds its own or is read again (`daily::step`).
+    async fn on_committed(&self, c: &Committed) {
+        let today = std::cmp::max(utc_day(now_ms() as f64), utc_day(c.timestamp as f64 * 1000.0));
+        let (fills, added) = {
             let mut live = self.live.lock();
-            for f in trades {
-                live.tape.push_back(f.clone());
+            let fills = c.number > live.tape_cursor;
+            if fills {
+                live.tape_cursor = c.number;
+                for f in c.trades.iter() {
+                    live.tape.push_back(f.clone());
+                }
+                while live.tape.len() > TAPE {
+                    live.tape.pop_front();
+                }
             }
-            while live.tape.len() > TAPE {
-                live.tape.pop_front();
+            (fills, live.daily.add(c, &today))
+        };
+        if fills {
+            for f in c.trades.iter() {
+                let _ = self.tx.send(StreamMessage::Fill(Box::new(f.clone())));
             }
         }
-        for f in trades {
-            let _ = self.tx.send(StreamMessage::Fill(Box::new(f.clone())));
+        if let Some(d) = added.volume {
+            let _ = self.tx.send(StreamMessage::Volume(Box::new(d)));
+        }
+        if let Some(d) = added.gas {
+            let _ = self.tx.send(StreamMessage::Gas(Box::new(d)));
+        }
+        if added.read_volume {
+            self.read_volume(&today).await;
+        }
+        if added.read_gas {
+            self.read_gas(&today).await;
         }
     }
 
@@ -345,45 +401,98 @@ impl ServiceSource {
     /// changed. The tape (if trades changed) and volume are read again, and
     /// clients told to reload what they hold: one resync per repair, never
     /// per tick (the egress budget).
-    pub fn history_changed(self: &Arc<Self>, closed_days: bool, trades: bool) {
-        let me = self.clone();
-        tokio::spawn(async move {
-            if trades {
-                match me.read(|s| s.trades_between(0.0, f64::MAX, TAPE, None)).await {
-                    Ok(newest_first) => me.live.lock().tape = newest_first.into_iter().rev().collect(),
-                    Err(e) => tracing::warn!("read the tape: {e}"),
-                }
-                let _ = me.tx.send(StreamMessage::FillResync);
-            }
-            if let Err(e) = me.reload_volume().await {
-                tracing::warn!("read volume: {e}");
-            }
-            if closed_days {
-                let _ = me.tx.send(StreamMessage::VolumeResync);
-            }
-        });
+    pub fn history_changed(&self, closed_days: bool, trades: bool) {
+        let _ = self.reload.send(ReloadCmd::History { closed_days, trades });
     }
 
     /// Stored volume changed outside a block commit (a history repair).
-    pub fn volume_changed(self: &Arc<Self>) {
-        let me = self.clone();
-        tokio::spawn(async move {
-            if let Err(e) = me.reload_volume().await {
-                tracing::warn!("read volume: {e}");
-            }
-        });
+    pub fn volume_changed(&self) {
+        let _ = self.reload.send(ReloadCmd::Volume);
     }
 
-    async fn reload_volume(&self) -> Result<(), SourceError> {
-        let today = utc_day(now_ms() as f64);
-        let t = today.clone();
-        let days = self.read(move |s| s.volume_days(&t)).await?;
-        let today_row = days.iter().find(|d| d.utc_day == today).cloned();
-        self.live.lock().volume = days;
-        if let Some(d) = today_row {
+    /// Stored gas changed outside a block commit (a gas revision re-costed a
+    /// closed day). With `resync`, at the job's end, clients holding the
+    /// series are told to reload it: once per revision.
+    pub fn gas_changed(&self, resync: bool) {
+        let _ = self.reload.send(ReloadCmd::Gas { resync });
+    }
+
+    /// A repair's change, read again in turn with the blocks.
+    async fn on_reload(&self, cmd: ReloadCmd) {
+        let today = self.today();
+        match cmd {
+            ReloadCmd::History { closed_days, trades } => {
+                if trades {
+                    self.read_tape().await;
+                    let _ = self.tx.send(StreamMessage::FillResync);
+                }
+                self.read_volume(&today).await;
+                if closed_days {
+                    let _ = self.tx.send(StreamMessage::VolumeResync);
+                }
+            }
+            ReloadCmd::Volume => self.read_volume(&today).await,
+            ReloadCmd::Gas { resync } => {
+                self.read_gas(&today).await;
+                if resync {
+                    let _ = self.tx.send(StreamMessage::GasResync);
+                }
+            }
+        }
+    }
+
+    /// Today for a read: the wall clock's day, or the series' own when
+    /// blocks stamped past midnight ran ahead of the clock. It never moves
+    /// back.
+    fn today(&self) -> String {
+        let live = self.live.lock();
+        let held = std::cmp::max(&live.daily.volume_today, &live.daily.gas_today).clone();
+        std::cmp::max(utc_day(now_ms() as f64), held)
+    }
+
+    /// Reads the tape again with the block it holds through.
+    async fn read_tape(&self) {
+        match self.read(|s| s.with_cursor(|s| s.trades_between(0.0, f64::MAX, TAPE, None))).await {
+            Ok((cursor, newest_first)) => {
+                let mut live = self.live.lock();
+                live.tape = newest_first.into_iter().rev().collect();
+                live.tape_cursor = cursor;
+            }
+            Err(e) => tracing::warn!("read the tape: {e}"),
+        }
+    }
+
+    /// Reads volume again with `today` as today and sends the day it ends
+    /// with. A read that fails is tried again at the next block.
+    async fn read_volume(&self, today: &str) {
+        let t = today.to_string();
+        let last = match self.read(move |s| s.volume_snapshot(&t)).await {
+            Ok(s) => self.live.lock().daily.set_volume(s, today),
+            Err(e) => {
+                tracing::warn!("read volume: {e}");
+                self.live.lock().daily.volume_today.clear();
+                None
+            }
+        };
+        if let Some(d) = last {
             let _ = self.tx.send(StreamMessage::Volume(Box::new(d)));
         }
-        Ok(())
+    }
+
+    /// `read_volume`, for gas.
+    async fn read_gas(&self, today: &str) {
+        let t = today.to_string();
+        let last = match self.read(move |s| s.gas_snapshot(&t)).await {
+            Ok(s) => self.live.lock().daily.set_gas(s, today),
+            Err(e) => {
+                tracing::warn!("read gas: {e}");
+                self.live.lock().daily.gas_today.clear();
+                None
+            }
+        };
+        if let Some(d) = last {
+            let _ = self.tx.send(StreamMessage::Gas(Box::new(d)));
+        }
     }
 
     /// One store read on a pooled read-only connection.
@@ -489,13 +598,11 @@ impl ApiSource for ServiceSource {
     }
 
     fn volume(&self) -> Vec<DailyVolume> {
-        self.live.lock().volume.clone()
+        self.live.lock().daily.volume.clone()
     }
 
-    async fn gas(&self) -> Result<GasResponse, SourceError> {
-        let today = utc_day(now_ms() as f64);
-        let (days, _) = self.read(move |s| s.gas_days(&today)).await?;
-        Ok(GasResponse::from_days(days))
+    fn gas(&self) -> GasResponse {
+        self.live.lock().daily.gas.clone()
     }
 
     async fn leaderboard(&self, days: u32) -> Result<LeaderboardResponse, SourceError> {

@@ -5,7 +5,7 @@ export type QuoteScope = { market: string; sizeUsd: number; baseline: boolean };
 export type StreamTopic =
   | ({ channel: 'quotes' } & QuoteScope)
   | { channel: 'depth'; market: string }
-  | { channel: 'state' | 'fill' | 'volume' };
+  | { channel: 'state' | 'fill' | 'volume' | 'gas' };
 export type TopicMessage = StreamMessage | { ch: 'depth'; data: DepthSnapshot };
 export interface StreamEnvelope {
   v: 2;
@@ -31,7 +31,7 @@ export function parseTopics(input: unknown): StreamTopic[] | null {
   for (const item of input) {
     if (!item || typeof item !== 'object') return null;
     let topic: StreamTopic;
-    if (item.channel === 'state' || item.channel === 'fill' || item.channel === 'volume') {
+    if (item.channel === 'state' || item.channel === 'fill' || item.channel === 'volume' || item.channel === 'gas') {
       topic = { channel: item.channel };
     } else if (item.channel === 'depth' || item.channel === 'quotes') {
       if (!(MARKETS as readonly unknown[]).includes(item.market)) return null;

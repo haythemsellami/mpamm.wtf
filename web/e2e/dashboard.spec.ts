@@ -6,7 +6,7 @@ test.beforeEach(async ({ context }) => {
   await context.addInitScript(() => { try { localStorage.setItem('pamm-tour-dismissed', '1'); } catch {} });
 });
 
-for (const [tab, topics] of [['markouts', 2], ['volume', 2], ['leaderboard', 1]] as const) {
+for (const [tab, topics] of [['markouts', 2], ['volume', 3], ['leaderboard', 1]] as const) {
   test(`${tab} defers quote history until Execution is opened`, async ({ page }) => {
     const history: string[] = [];
     page.on('request', (request) => {
@@ -65,7 +65,7 @@ test('two browser tabs share one socket, union selections, and keep every dashbo
   const paths = new Set<string>();
   page.on('request', (request) => paths.add(new URL(request.url()).pathname));
   await page.getByRole('button', { name: /VOLUME$/ }).click();
-  await expect.poll(async () => (await health(page)).topics).toBe(2);
+  await expect.poll(async () => (await health(page)).topics).toBe(3);
   await expect.poll(() => paths.has('/api/gas')).toBe(true);
   await page.getByRole('button', { name: /MARKOUTS$/ }).click();
   await expect(page.getByRole('button', { name: 'Pause the live tape' })).toBeVisible();
@@ -184,7 +184,7 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
     if (/\/api\/quotes\/(history|stats)$/.test(new URL(request.url()).pathname)) quoteRequests.push(request.url());
   });
   await page.goto('/volume');
-  await expect.poll(async () => (await health(page)).topics).toBe(2);
+  await expect.poll(async () => (await health(page)).topics).toBe(3);
   const historyUrl = '/api/quotes/history?market=MON%2FUSDC&size=1000';
   const initial = await (await page.request.get(historyUrl)).json();
   const firstBlock = initial.at(-1).block;

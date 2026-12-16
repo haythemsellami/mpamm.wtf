@@ -59,8 +59,8 @@ pub trait ApiSource: Send + Sync + 'static {
     fn state(&self) -> MarketState;
 
     /// False until persisted history is available: `/api/bootstrap`,
-    /// `/api/fills`, the leaderboard and the curves answer 503 with
-    /// `Retry-After: 1` until then.
+    /// `/api/fills`, `/api/gas`, the leaderboard and the curves answer 503
+    /// with `Retry-After: 1` until then.
     fn ready(&self) -> bool {
         true
     }
@@ -98,8 +98,9 @@ pub trait ApiSource: Send + Sync + 'static {
     /// Daily volume, oldest first; the last day is today's partial bucket.
     fn volume(&self) -> Vec<DailyVolume>;
 
-    /// The quote-update gas series.
-    async fn gas(&self) -> Result<GasResponse, SourceError>;
+    /// The quote-update gas series, oldest first; the last day is today's
+    /// partial bucket.
+    fn gas(&self) -> GasResponse;
 
     /// Leaderboard aggregates over a window of 1, 7 or 30 days.
     async fn leaderboard(&self, days: u32) -> Result<LeaderboardResponse, SourceError>;
@@ -117,7 +118,7 @@ pub trait ApiSource: Send + Sync + 'static {
     /// and dropping the last receiver is the signal to stop it.
     fn watch_depth(&self, market: &str) -> watch::Receiver<Option<Arc<str>>>;
 
-    /// Live updates: state, quote frames, fills and volume (and the two
+    /// Live updates: state, quote frames, fills, volume and gas (and their
     /// resyncs). The gateway reads one receiver for the life of the router.
     fn messages(&self) -> broadcast::Receiver<StreamMessage>;
 

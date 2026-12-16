@@ -518,8 +518,10 @@ async fn gas_series() {
             "exactFromUtc": "2026-11-28"
         })
     );
-    s.source.with(|d| d.fail = true);
-    assert_eq!(get_json(&s.router, "/api/gas").await.0, 500);
+    // Until the source has read the series it answers as history does.
+    s.source.with(|d| d.ready = false);
+    let r = get(&s.router, "/api/gas", &[]).await;
+    assert_eq!((r.status.as_u16(), r.header("retry-after")), (503, Some("1")));
 }
 
 #[tokio::test]

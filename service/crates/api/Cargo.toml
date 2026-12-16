@@ -34,7 +34,7 @@ indexmap = { workspace = true }
 # Tests compare parsed frames with the rows they were built from; without
 # this serde_json may parse a long float an ulp off (a browser doesn't).
 serde_json = { workspace = true, features = ["float_roundtrip"] }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 tokio-tungstenite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }

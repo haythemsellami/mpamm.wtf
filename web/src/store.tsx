@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { MarketState, StreamState, QuoteSnapshot, QuoteStatsResponse, Fill, DailyVolume, VenueMeta, LeaderboardResponse, GasResponse, MarkoutCurvesResponse } from '@shared';
+import type { MarketState, StreamState, QuoteSnapshot, QuoteStatsResponse, Fill, DailyVolume, VenueMeta, LeaderboardResponse, GasDay, GasResponse, MarkoutCurvesResponse } from '@shared';
 import { pairOf, refCexOf, QUOTE_STATS_REFRESH_MS } from '@shared';
 import { fetchMarkets, fetchFills, fetchLeaderboard, fetchMarkoutCurves, fetchGas, fetchQuoteHistory, fetchQuoteStats, connectDashboardStream } from './lib/api';
 import { trackLate, type LateState, type LateVenue } from './lib/late-venues';
@@ -68,7 +68,8 @@ interface Dashboard extends UiState {
   lbDay: LeaderboardResponse | null;
   /** markout curves for the CURRENT leaderboard window (lbWin). */
   curves: MarkoutCurvesResponse | null;
-  /** QUOTE_UPDATE_BURN series — polled while the Volume tab is open. */
+  /** QUOTE_UPDATE_BURN series — loaded on entering the Volume tab, then kept
+   *  live by the stream's `gas` topic. */
   gas: GasResponse | null;
   frame: number;
   // venue registry (from state.venues) + derived views. Everything venue-related
@@ -344,10 +345,33 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
     };
     loadSnapshot();
 
+    // The burn series loads on its own (a gas revision's resync reloads it
+    // alone, not the bootstrap), then today's day streams in at most once a
+    // second. As with volume, a day merged before the series would stand in
+    // for its whole history.
+    const gasLoaded = { current: false };
+    let gasRequest = 0;
+    let gasRetry: ReturnType<typeof setTimeout> | undefined;
+    const loadGas = async () => {
+      if (gasRetry) clearTimeout(gasRetry);
+      gasRetry = undefined;
+      const request = ++gasRequest;
+      try {
+        const series = await fetchGas();
+        if (!mounted.v || request !== gasRequest) return;
+        setGas(series);
+        gasLoaded.current = true;
+      } catch {
+        // 503 while the service has not read it yet
+        if (mounted.v && request === gasRequest) gasRetry = setTimeout(loadGas, 1_000);
+      }
+    };
+    if (ui.tab === 'volume') loadGas();
+
     const topics: import('@shared').StreamTopic[] = [{ channel: 'state' }];
     if (ui.tab === 'exec') topics.push({ channel: 'quotes', market: ui.pair, sizeUsd: ui.size, baseline: baselineOn });
     if (ui.tab === 'markouts') topics.push({ channel: 'fill' });
-    if (ui.tab === 'volume') topics.push({ channel: 'volume' });
+    if (ui.tab === 'volume') topics.push({ channel: 'volume' }, { channel: 'gas' });
     const dispose = connectDashboardStream(topics, (msg) => {
       if (msg.ch === 'state') {
         if (msg.data.block < stateBlockRef.current) return;
@@ -373,6 +397,11 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
         if ('resync' in msg) { loadSnapshot(); return; }
         if (snapshotLoaded.v) setVolume((prev) => mergeDay(prev, msg.data));
       }
+      else if (msg.ch === 'gas') {
+        // closed days re-costed server-side (a gas revision): reload the series
+        if ('resync' in msg) { loadGas(); return; }
+        if (gasLoaded.current) setGas((prev) => prev ? mergeGasDay(prev, msg.data) : prev);
+      }
       else if (msg.ch === 'fill') {
         // stored fills changed server-side (deletions included): reload the tape
         if ('resync' in msg) { loadSnapshot(); return; }
@@ -394,10 +423,19 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
         seedFetchRef.current = null;
         recentQuotesRef.current = [];
       }
-      if (s === 'live' && wasDropped.v) { wasDropped.v = false; loadSnapshot(); }
+      if (s === 'live' && wasDropped.v) {
+        wasDropped.v = false;
+        loadSnapshot();
+        if (ui.tab === 'volume') loadGas();
+      }
     });
 
-    return () => { mounted.v = false; seedFetchRef.current = null; if (snapshotRetry) clearTimeout(snapshotRetry); dispose(); };
+    return () => {
+      mounted.v = false; seedFetchRef.current = null;
+      if (snapshotRetry) clearTimeout(snapshotRetry);
+      if (gasRetry) clearTimeout(gasRetry);
+      dispose();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ui.tab, ui.pair, ui.size, baselineOn]);
 
@@ -459,18 +497,6 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
     const id = setInterval(load, 30_000);
     return () => { on = false; clearInterval(id); document.removeEventListener('visibilitychange', load); };
   }, [ui.tab]);
-  // QUOTE_UPDATE_BURN accrues slowly (keeper cadence) — poll every 60s while
-  // the Volume tab is open.
-  useEffect(() => {
-    if (ui.tab !== 'volume') return;
-    let on = true;
-    const load = () => { if (document.hidden) return; fetchGas().then((d) => { if (on) setGas(d); }).catch(() => { /* retried on the next poll */ }); };
-    load();
-    document.addEventListener('visibilitychange', load);
-    const id = setInterval(load, 60_000);
-    return () => { on = false; clearInterval(id); document.removeEventListener('visibilitychange', load); };
-  }, [ui.tab]);
-
   // Chart buffers and their REST history are needed only on Execution. Entry
   // also re-keys them after pair/registry changes made on another page.
   useEffect(() => {
@@ -534,6 +560,29 @@ function mergeDay(days: DailyVolume[], d: DailyVolume): DailyVolume[] {
   const next = days.map(closeOld);
   next[i] = d;
   return next;
+}
+
+/** Folds a streamed gas day into the series as the service keeps it
+ *  (`GasResponse::recompute_meta`): a newer day closes older partial flags,
+ *  the day is upserted in date order, and the marks are derived from the days
+ *  again. Exact gas begins the day after the last day with any estimate, and
+ *  a venue stays in `approx` only while its latest day lists it there. A
+ *  series without per-day marks (an API before them) keeps its list. */
+export function mergeGasDay(prev: GasResponse, d: GasDay): GasResponse {
+  const days = prev.days.map((x) => (x.partial && x.utcDay < d.utcDay ? { ...x, partial: false } : x));
+  const i = days.findIndex((x) => x.utcDay >= d.utcDay);
+  if (i === -1) days.push(d);
+  else days.splice(i, days[i].utcDay === d.utcDay ? 1 : 0, d);
+  let last = -1;
+  days.forEach((x, k) => { if (x.approx?.length) last = k; });
+  const exactFromUtc = last === -1 ? undefined : days[last + 1]?.utcDay;
+  let approx = prev.approx;
+  if (days.some((x) => x.approx !== undefined)) {
+    const latest = new Map<string, GasDay>();
+    for (const x of days) for (const venue of Object.keys(x.byVenue)) latest.set(venue, x);
+    approx = [...latest].filter(([venue, x]) => x.approx?.includes(venue)).map(([venue]) => venue).sort();
+  }
+  return exactFromUtc === undefined ? { days, approx } : { days, approx, exactFromUtc };
 }
 
 // ids ⊇ the array's ids (stale extras only cost a fallback scan), so a miss proves the fill is new

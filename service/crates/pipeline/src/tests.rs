@@ -30,6 +30,8 @@ struct TestVenue {
     /// persisted oracles in decode).
     gas_waits_for_decode: std::sync::atomic::AtomicBool,
     decoded: std::sync::atomic::AtomicBool,
+    /// Every transaction to the venue is one of its quote updates.
+    quote_gas: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -55,7 +57,10 @@ impl Venue for TestVenue {
         if self.gas_waits_for_decode.load(Ordering::Relaxed) && !self.decoded.load(Ordering::Relaxed) {
             return Err(VenueError::NotReady("gas source loaded by decode".into()));
         }
-        Ok(None)
+        Ok(self
+            .quote_gas
+            .load(Ordering::Relaxed)
+            .then(|| mpamm_core::GasSources { destinations: vec![VENUE], ..Default::default() }))
     }
     fn decode(&self, cx: &DecodeCx<'_>, b: &FinalBlock) -> Result<Vec<Fill>, VenueError> {
         if let Some(n) = self.fail.lock().unwrap().get_mut(&b.number) {
@@ -218,6 +223,7 @@ async fn harness(fail_first: u32) -> Harness {
         grown: std::sync::atomic::AtomicBool::new(false),
         gas_waits_for_decode: std::sync::atomic::AtomicBool::new(false),
         decoded: std::sync::atomic::AtomicBool::new(false),
+        quote_gas: std::sync::atomic::AtomicBool::new(false),
     });
     let venues: Vec<Arc<dyn Venue>> = vec![venue.clone()];
     let watch = watch_of(&venues).unwrap();
@@ -275,6 +281,24 @@ async fn commits_ring_and_repaired_blocks_in_order() {
 
     let got: Vec<(u64, usize)> = (0..3).map(|_| h.rx.try_recv().unwrap()).map(|c| (c.number, c.trades.len())).collect();
     assert_eq!(got, [(100, 2), (101, 1), (102, 0)]);
+}
+
+/// The service adds each announced block to the volume and gas it holds, so
+/// a block announces the day it was written to and exactly the gas written.
+#[tokio::test]
+async fn a_commit_announces_its_day_and_the_gas_it_wrote() {
+    let mut h = harness(0).await;
+    h.venue.quote_gas.store(true, Ordering::Relaxed);
+    h.pipeline.process(Input::Final(ring_block(100, 2))).await;
+    h.pipeline.process(Input::Missing { number: 101, reason: MissingReason::Timeout }).await;
+    let (a, b) = (h.rx.try_recv().unwrap(), h.rx.try_recv().unwrap());
+    assert_eq!((a.timestamp, b.timestamp), (T0, T0));
+    let txs = |c: &Committed| c.gas.iter().map(|g| (g.venue_id.clone(), g.txs)).collect::<Vec<_>>();
+    assert_eq!((txs(&a), txs(&b)), (vec![("test".to_string(), 2)], vec![("test".to_string(), 1)]));
+    let (days, _) = h.pipeline.writer.run(|s| s.gas_days("2026-11-27")).await.unwrap();
+    let stored = days[0].by_venue["test"];
+    assert_eq!((stored.mon, stored.txs), (a.gas[0].mon + b.gas[0].mon, 3), "what the store added, as announced");
+    assert!(stored.mon > 0.0);
 }
 
 #[tokio::test]

@@ -445,6 +445,7 @@ Decided 2026-11-30: keep the v2 protocol. At 3.7 KB/s per Execution tab nothing 
 | fill | A final trade, or a resync when stored trades changed | At Finalized; once per repair |
 | depth | A market's depth curves | At most one pass per `depth_min_interval_ms` |
 | volume | The current day's totals, or a resync when closed days changed | On change; once per repair |
+| gas | The current day's quote-update gas, or a resync when a gas revision re-costed closed days | At most once a second; once per revision |
 | state | Head, connection state; the venue registry on the first one only | At most once a second |
 
 ### Delivery rules
@@ -459,7 +460,7 @@ Decided 2026-11-30: keep the v2 protocol. At 3.7 KB/s per Execution tab nothing 
 
 - REST runs on the host and is compressed by the service.
 - The latest quotes come back per venue, with block and age.
-- History (volume, gas, trades, leaderboards, markout curves) is read from SQLite. Immutable artifacts are cacheable at any CDN.
+- History (trades, leaderboards, markout curves) is read from SQLite. Volume and gas by day are read once, then kept in memory from each final block exactly as it was stored. Immutable artifacts are cacheable at any CDN.
 
 Whether to add edge relays near viewers is still open. If they are added, they pass the same bytes through, because compression already happened once per topic.
 

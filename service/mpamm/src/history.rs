@@ -118,8 +118,9 @@ pub struct ServiceSink {
     pub source: Arc<ServiceSource>,
     /// Trades a repair inserted, for their markouts.
     pub inserted: mpsc::UnboundedSender<Vec<String>>,
-    /// What the job running has changed so far, for one resync at its end.
-    pub changed: parking_lot::Mutex<(bool, bool)>,
+    /// What the job running has changed so far, for one resync at its end:
+    /// closed days' volume, stored trades, gas.
+    pub changed: parking_lot::Mutex<(bool, bool, bool)>,
 }
 
 fn now_ms() -> f64 {
@@ -163,12 +164,17 @@ impl Sink for ServiceSink {
             None => "no row".into(),
         };
         tracing::info!(target: "history", "{venue} {day} gas: {before} → {} txs {:.6} MON (exact)", o.after.txs, o.after.mon);
+        self.source.gas_changed(false);
+        self.changed.lock().2 = true;
     }
 
     fn done(&self, _venue: &str) {
-        let (closed_days, trades) = std::mem::take(&mut *self.changed.lock());
+        let (closed_days, trades, gas) = std::mem::take(&mut *self.changed.lock());
         if closed_days || trades {
             self.source.history_changed(closed_days, trades);
+        }
+        if gas {
+            self.source.gas_changed(true);
         }
     }
 }

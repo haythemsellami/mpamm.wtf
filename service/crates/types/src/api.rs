@@ -250,17 +250,28 @@ pub struct GasResponse {
 impl GasResponse {
     /// The response for `days`, oldest first as the store reads them.
     pub fn from_days(days: Vec<GasDay>) -> GasResponse {
-        let exact_from_utc =
+        let mut g = GasResponse { days, approx: Vec::new(), exact_from_utc: None };
+        g.recompute_meta();
+        g
+    }
+
+    /// `approx` and `exact_from_utc` from the days' own marks, again whenever
+    /// the days change (the service adds each block's gas to its day in
+    /// memory): exact gas begins on the day after the last day with any
+    /// estimate, and a venue is listed only while the latest day it has gas
+    /// on marks it.
+    pub fn recompute_meta(&mut self) {
+        let days = &self.days;
+        self.exact_from_utc =
             days.iter().rposition(|d| !d.approx.is_empty()).and_then(|i| days.get(i + 1)).map(|d| d.utc_day.clone());
         let mut latest = std::collections::BTreeMap::new();
-        for d in &days {
+        for d in days {
             for venue in d.by_venue.keys() {
                 latest.insert(venue.as_str(), d);
             }
         }
-        let approx =
+        self.approx =
             latest.into_iter().filter(|(v, d)| d.approx.iter().any(|a| a == v)).map(|(v, _)| v.to_string()).collect();
-        GasResponse { days, approx, exact_from_utc }
     }
 }
 
@@ -362,9 +373,10 @@ pub struct MarketsResponse {
 }
 
 /// One message of the source's update stream, serialized as today's
-/// `{ch, data}`, or `{ch, resync: true}` for the two one-off resyncs: stored
-/// fills under the tape changed, or closed days' volume changed. A resync
-/// tells a client holding that snapshot to reload it from REST.
+/// `{ch, data}`, or `{ch, resync: true}` for the three one-off resyncs:
+/// stored fills under the tape changed, or closed days' volume or gas
+/// changed. A resync tells a client holding that snapshot to reload it from
+/// REST.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamMessage {
     State(Box<StreamState>),
@@ -373,6 +385,10 @@ pub enum StreamMessage {
     FillResync,
     Volume(Box<DailyVolume>),
     VolumeResync,
+    /// A day's quote-update gas, sent as blocks add to it: the client folds
+    /// it into the `GET /api/gas` series it holds.
+    Gas(Box<GasDay>),
+    GasResync,
 }
 
 impl StreamMessage {
@@ -383,11 +399,12 @@ impl StreamMessage {
             StreamMessage::Quotes(_) => "quotes",
             StreamMessage::Fill(_) | StreamMessage::FillResync => "fill",
             StreamMessage::Volume(_) | StreamMessage::VolumeResync => "volume",
+            StreamMessage::Gas(_) | StreamMessage::GasResync => "gas",
         }
     }
 
     pub fn is_resync(&self) -> bool {
-        matches!(self, StreamMessage::FillResync | StreamMessage::VolumeResync)
+        matches!(self, StreamMessage::FillResync | StreamMessage::VolumeResync | StreamMessage::GasResync)
     }
 }
 
@@ -400,7 +417,10 @@ impl Serialize for StreamMessage {
             StreamMessage::Quotes(d) => m.serialize_field("data", d)?,
             StreamMessage::Fill(d) => m.serialize_field("data", d)?,
             StreamMessage::Volume(d) => m.serialize_field("data", d)?,
-            StreamMessage::FillResync | StreamMessage::VolumeResync => m.serialize_field("resync", &true)?,
+            StreamMessage::Gas(d) => m.serialize_field("data", d)?,
+            StreamMessage::FillResync | StreamMessage::VolumeResync | StreamMessage::GasResync => {
+                m.serialize_field("resync", &true)?
+            }
         }
         m.end()
     }
@@ -426,11 +446,13 @@ impl<'de> Deserialize<'de> for StreamMessage {
         Ok(match (raw.ch.as_str(), raw.resync) {
             ("fill", true) => StreamMessage::FillResync,
             ("volume", true) => StreamMessage::VolumeResync,
+            ("gas", true) => StreamMessage::GasResync,
             ("state", _) => StreamMessage::State(data(raw.data)?),
             ("quotes", _) => StreamMessage::Quotes(data(raw.data)?),
             ("fill", false) => StreamMessage::Fill(data(raw.data)?),
             ("volume", false) => StreamMessage::Volume(data(raw.data)?),
-            (other, _) => return Err(D::Error::unknown_variant(other, &["state", "quotes", "fill", "volume"])),
+            ("gas", false) => StreamMessage::Gas(data(raw.data)?),
+            (other, _) => return Err(D::Error::unknown_variant(other, &["state", "quotes", "fill", "volume", "gas"])),
         })
     }
 }
@@ -660,6 +682,37 @@ mod tests {
         assert_eq!(json, json!({ "days": [day], "approx": [] }));
     }
 
+    /// The service adds each block's gas to the series it holds and asks for
+    /// the marks again: they move as the days do, never from stale lists.
+    #[test]
+    fn gas_marks_follow_the_days_as_blocks_add_to_them() {
+        let mut g = GasResponse::from_days(vec![
+            gas_day("2026-11-26", &["metric", "poe"], &["metric", "poe"]),
+            gas_day("2026-11-27", &["metric", "poe"], &["poe"]),
+        ]);
+        // The last day is the mixed cutover: nothing after it is exact yet.
+        assert_eq!((g.exact_from_utc.as_deref(), g.approx.as_slice()), (None, &["poe".to_string()][..]));
+        // The first exact block of the next day, metric's only.
+        g.days.push(gas_day("2026-11-28", &["metric"], &[]));
+        g.recompute_meta();
+        assert_eq!(g.exact_from_utc.as_deref(), Some("2026-11-28"), "the day after the last estimate");
+        assert_eq!(g.approx, ["poe"], "poe's latest day is still the estimate");
+        // poe's first exact gas lands on the new day: it leaves the list.
+        g.days[2].by_venue.insert("poe".into(), VenueGasDaily { mon: 0.5, txs: 2 });
+        g.recompute_meta();
+        assert_eq!((g.exact_from_utc.as_deref(), g.approx.len()), (Some("2026-11-28"), 0));
+        // Days after it move nothing: exact gas still begins where it began.
+        g.days.push(gas_day("2026-11-29", &["metric", "poe"], &[]));
+        g.recompute_meta();
+        assert_eq!((g.exact_from_utc.as_deref(), g.approx.len()), (Some("2026-11-28"), 0));
+        assert_eq!(g, GasResponse::from_days(g.days.clone()), "the same as reading the series again");
+        // A venue never seen after its estimates keeps its mark.
+        g.days[0].by_venue.insert("clober".into(), VenueGasDaily { mon: 1.0, txs: 1 });
+        g.days[0].approx.insert(0, "clober".into());
+        g.recompute_meta();
+        assert_eq!(g.approx, ["clober"]);
+    }
+
     fn fill() -> Fill {
         Fill {
             id: "poe-0xab-3".into(),
@@ -690,6 +743,8 @@ mod tests {
             serde_json::to_value(StreamMessage::VolumeResync).unwrap(),
             json!({ "ch": "volume", "resync": true })
         );
+        assert_eq!(serde_json::to_value(StreamMessage::GasResync).unwrap(), json!({ "ch": "gas", "resync": true }));
+        assert!(StreamMessage::GasResync.is_resync() && StreamMessage::GasResync.channel() == "gas");
 
         let f = serde_json::to_value(StreamMessage::Fill(Box::new(fill()))).unwrap();
         assert_eq!(f["ch"], "fill");
@@ -707,14 +762,31 @@ mod tests {
             &json!({ "ch": "volume", "data": { "utcDay": "2026-11-27", "byVenue": { "poe": { "usd": 10, "swaps": 2 } }, "partial": true } })
         ));
 
+        let gas = GasDay {
+            utc_day: "2026-11-27".into(),
+            by_venue: [("poe".to_string(), VenueGasDaily { mon: 1.25, txs: 3 })].into(),
+            partial: true,
+            approx: vec!["poe".into()],
+        };
+        let g = serde_json::to_value(StreamMessage::Gas(Box::new(gas.clone()))).unwrap();
+        assert!(same(
+            &g,
+            &json!({ "ch": "gas", "data": { "utcDay": "2026-11-27", "byVenue": { "poe": { "mon": 1.25, "txs": 3 } },
+                "partial": true, "approx": ["poe"] } })
+        ));
+        assert!(g.get("resync").is_none());
+
         // today's JSON reads back into the same message
         for (text, want) in [
             (r#"{"ch":"fill","resync":true}"#, StreamMessage::FillResync),
             (r#"{"ch":"volume","resync":true}"#, StreamMessage::VolumeResync),
+            (r#"{"ch":"gas","resync":true}"#, StreamMessage::GasResync),
         ] {
             assert_eq!(serde_json::from_str::<StreamMessage>(text).unwrap(), want);
         }
         assert_eq!(serde_json::from_value::<StreamMessage>(v).unwrap(), StreamMessage::Volume(Box::new(day)));
+        assert_eq!(serde_json::from_value::<StreamMessage>(g).unwrap(), StreamMessage::Gas(Box::new(gas)));
+        assert!(serde_json::from_str::<StreamMessage>(r#"{"ch":"gas"}"#).is_err(), "a gas day needs its data");
         let state = StreamState::hello(&serde_json::from_value(market_state_json()).unwrap()).tick();
         let s = serde_json::to_value(StreamMessage::State(Box::new(state.clone()))).unwrap();
         assert_eq!(s["ch"], "state");

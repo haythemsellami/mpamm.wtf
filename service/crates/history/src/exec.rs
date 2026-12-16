@@ -50,8 +50,7 @@ use crate::{
 pub trait Sink: Send + Sync {
     fn note(&self, warn: bool, code: &str, venue: &str, msg: &str);
     fn written(&self, venue: &str, day: &str, outcome: &DayOutcome);
-    /// A gas revision wrote a day (gas is read from the store per request:
-    /// nothing to reload).
+    /// A gas revision wrote a day (the service reads its gas again).
     fn gas_written(&self, _venue: &str, _day: &str, _outcome: &GasDayOutcome) {}
     /// A job finished (after its last day and its marker): what clients hold
     /// can be reloaded now, once.
