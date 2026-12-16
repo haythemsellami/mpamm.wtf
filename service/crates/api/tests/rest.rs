@@ -6,12 +6,15 @@ mod common;
 
 use std::io::Read;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use common::*;
-use mpamm_api::testing::{empty_leaderboard, sample_state, FakeSource};
+use mpamm_api::testing::{empty_curves, empty_leaderboard, sample_state, FakeSource};
+use mpamm_api::EncodedSnapshot;
 use mpamm_types::{
-    DailyVolume, Fill, FillFilter, GasDay, GasResponse, QuoteStatsResponse, QuoteStatsRow, Side, TailStatus,
-    VenueDaily, VenueGasDaily,
+    CurveFlow, CurveRoute, DailyVolume, Fill, FillCategory, FillFilter, GasDay, GasResponse, LeaderboardResponse,
+    MarkoutCurveCell, MarkoutCurvesResponse, QuoteStatsResponse, QuoteStatsRow, Side, TailStatus, VenueDaily,
+    VenueGasDaily,
 };
 use serde_json::{json, Value};
 
@@ -622,6 +625,108 @@ async fn markout_curves() {
     s.source.with(|d| d.fail = true);
     let (status, body) = get_json(&s.router, "/api/markout-curves").await;
     assert_eq!((status.as_u16(), body), (500, json!({ "error": "aggregation failed" })));
+}
+
+/// What a source keeps encoded goes out as it was built: the struct path's
+/// bytes and tag, in brotli, gzip or as JSON where the compression layer
+/// would choose them, a 304 for its tag, and never compressed or hashed
+/// again on the way out.
+#[tokio::test]
+async fn serves_encoded_aggregations_as_they_were_built() {
+    let s = server(FakeSource::new(sample_state()));
+    let board = LeaderboardResponse {
+        total_fills: 20,
+        outliers: (0..20).map(|i| fill(&format!("poe-0x{i:x}-0"), 1_794_481_000_000.0 + f64::from(i))).collect(),
+        ..empty_leaderboard(7, 123.5)
+    };
+    let cell = |i: u32| MarkoutCurveCell {
+        venue_id: format!("venue-{i}"),
+        flow: CurveFlow::Quiet,
+        route: CurveRoute::Single,
+        category: FillCategory::Direct,
+        fills: 3,
+        usd: 1.5,
+        usd_bps: vec![-2.2; 14],
+    };
+    let curves = MarkoutCurvesResponse { cells: (0..20).map(cell).collect(), ..empty_curves(7, 123.5) };
+    s.source.with(|d| {
+        d.leaderboards.insert(7, board.clone());
+        d.curves.insert(7, curves.clone());
+    });
+    let lb_path = "/api/leaderboard?days=7";
+    let cv_path = "/api/markout-curves?days=7";
+    let want_lb = get(&s.router, lb_path, &[("accept-encoding", "identity")]).await;
+    let want_cv = get(&s.router, cv_path, &[("accept-encoding", "identity")]).await;
+    let (lb, cv) = (Arc::new(EncodedSnapshot::new(&board, 123.5)), Arc::new(EncodedSnapshot::new(&curves, 123.5)));
+    s.source.with(|d| {
+        d.leaderboards.clear();
+        d.curves.clear();
+        d.leaderboards_encoded.insert(7, lb.clone());
+        d.curves_encoded.insert(7, cv.clone());
+    });
+    for (path, snap, want) in [(lb_path, &lb, &want_lb), (cv_path, &cv, &want_cv)] {
+        assert!(snap.json.len() > 1024, "{path}: past the compression threshold");
+        assert_eq!(&want.body[..], &snap.json[..], "{path}: the struct path's bytes");
+        let tag = snap.etag.to_str().unwrap();
+        assert_eq!(want.header("etag"), Some(tag), "{path}: the ETag layer's tag");
+        for (accept, encoding, body) in [
+            ("gzip, deflate, br, zstd", Some("br"), &snap.br),
+            ("gzip", Some("gzip"), &snap.gzip),
+            ("br;q=0.5, gzip", Some("gzip"), &snap.gzip),
+            ("identity", None, &snap.json),
+            ("*", None, &snap.json),
+        ] {
+            let r = get(&s.router, path, &[("accept-encoding", accept)]).await;
+            assert_eq!((r.status.as_u16(), r.header("content-encoding")), (200, encoding), "{path} {accept}");
+            assert_eq!(&r.body[..], &body[..], "{path} {accept}: as built, not compressed again");
+            assert_eq!(r.header("etag"), Some(tag), "{path} {accept}");
+            assert_eq!(r.header("cache-control"), want.header("cache-control"), "{path} {accept}");
+            // Once, as the compression layer varies any body it could compress.
+            let vary: Vec<_> = r.headers.get_all("vary").iter().collect();
+            assert_eq!(vary, want.headers.get_all("vary").iter().collect::<Vec<_>>(), "{path} {accept}");
+            assert_eq!(vary, ["accept-encoding"], "{path} {accept}");
+        }
+        // No snapshot holds deflate: the compression layer encodes the JSON.
+        let r = get(&s.router, path, &[("accept-encoding", "deflate")]).await;
+        assert_eq!((r.header("content-encoding"), r.header("etag")), (Some("deflate"), Some(tag)));
+        let mut inflated = Vec::new();
+        flate2::read::ZlibDecoder::new(&r.body[..]).read_to_end(&mut inflated).unwrap();
+        assert_eq!(inflated, &snap.json[..]);
+        let again = get(&s.router, path, &[("if-none-match", tag), ("accept-encoding", "br")]).await;
+        assert_eq!((again.status.as_u16(), again.header("content-encoding")), (304, None), "{path}");
+        assert!(again.body.is_empty());
+        assert_eq!((again.header("etag"), again.header("cache-control")), (Some(tag), want.header("cache-control")));
+        let bypass = get(&s.router, path, &[("if-none-match", tag), ("cache-control", "no-cache")]).await;
+        assert_eq!(bypass.status, 200, "{path}: no-cache bypasses");
+    }
+
+    // The publication names the revision the struct path publishes, and the
+    // artifact goes out in the snapshot's own encodings.
+    let (_, manifest) = get_json(&s.router, "/api/leaderboard/publication?days=7").await;
+    assert_eq!(
+        (manifest["url"].clone(), manifest["generatedAt"].clone()),
+        (json!(format!("/api/analytics/{}.json", lb.sha256)), json!(123.5))
+    );
+    let other = server(FakeSource::new(sample_state()));
+    other.source.with(|d| d.leaderboards.insert(7, board.clone()));
+    assert_eq!(get_json(&other.router, "/api/leaderboard/publication?days=7").await.1, manifest);
+    let url = manifest["url"].as_str().unwrap();
+    for (accept, encoding, body) in [
+        ("gzip, deflate, br", Some("br"), &lb.br),
+        ("gzip, deflate", Some("gzip"), &lb.gzip),
+        ("identity", None, &lb.json),
+    ] {
+        let r = get(&s.router, url, &[("accept-encoding", accept)]).await;
+        assert_eq!((r.header("content-encoding"), &r.body[..]), (encoding, &body[..]), "{accept}");
+        assert_eq!(r.header("vary"), Some("Accept-Encoding"));
+    }
+    assert_eq!(s.source.calls.leaderboard.load(Ordering::Relaxed), 1, "only the struct path's request read it");
+
+    // Below 1 KB a body goes as it is, as the compression layer leaves it.
+    let small = Arc::new(EncodedSnapshot::new(&empty_leaderboard(1, 0.0), 0.0));
+    s.source.with(|d| d.leaderboards_encoded.insert(1, small.clone()));
+    let r = get(&s.router, "/api/leaderboard", &[("accept-encoding", "br, gzip")]).await;
+    assert_eq!((r.header("content-encoding"), r.header("vary"), &r.body[..]), (None, None, &small.json[..]));
 }
 
 // ── gas, volume ────────────────────────────────────────────────────────────

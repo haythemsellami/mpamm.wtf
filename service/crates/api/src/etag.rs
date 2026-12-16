@@ -2,18 +2,37 @@
 //! and `304 Not Modified` for a matching `If-None-Match` on a 2xx: a client
 //! re-polling an unchanged body (gas, volume) gets headers only. Computed on
 //! the uncompressed body, so one tag covers every encoding (weak comparison).
-//! Streams (SSE) and responses that set their own tag are left alone.
+//! Streams (SSE) and responses that set their own tag are left alone: a
+//! pre-encoded response (`EncodedSnapshot`) carries this same tag, computed
+//! when it was built, and answers its own `304`s with `request_fresh`.
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 
 pub(crate) fn weak_tag(body: &[u8]) -> String {
-    let digest = Sha256::digest(body);
-    format!("W/\"{:x}-{}\"", body.len(), &hex::encode(digest)[..27])
+    weak_tag_of(body.len(), &hex::encode(Sha256::digest(body)))
+}
+
+/// `weak_tag` of a body of `len` bytes whose SHA-256 is `sha256_hex`.
+pub(crate) fn weak_tag_of(len: usize, sha256_hex: &str) -> String {
+    format!("W/\"{len:x}-{}\"", &sha256_hex[..27])
+}
+
+/// `Cache-Control: no-cache` on the request: never a `304`.
+fn no_cache(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("no-cache"))
+}
+
+/// `fresh` for a request's headers.
+pub(crate) fn request_fresh(headers: &HeaderMap, tag: &str) -> bool {
+    fresh(headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()), no_cache(headers), tag)
 }
 
 /// Express's `fresh`: `If-None-Match` names the tag (or `*`) and the request
@@ -30,11 +49,7 @@ pub(crate) fn fresh(if_none_match: Option<&str>, no_cache: bool, tag: &str) -> b
 pub(crate) async fn layer(req: Request, next: Next) -> Response {
     let cacheable = matches!(*req.method(), Method::GET | Method::HEAD);
     let inm = req.headers().get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
-    let no_cache = req
-        .headers()
-        .get(header::CACHE_CONTROL)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.to_ascii_lowercase().contains("no-cache"));
+    let no_cache = no_cache(req.headers());
     let res = next.run(req).await;
     let streaming = res
         .headers()

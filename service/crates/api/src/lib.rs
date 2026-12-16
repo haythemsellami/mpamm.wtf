@@ -4,7 +4,9 @@
 //! - REST: every route the dashboard reads, with its paths, query
 //!   parameters, status codes, headers and JSON. Responses are compressed
 //!   here (brotli or gzip, 1 KB and up): the hosting edge forwards bytes as
-//!   they are, so an uncompressed body is billed at full size.
+//!   they are, so an uncompressed body is billed at full size. The
+//!   aggregations a source keeps already encoded ([`EncodedSnapshot`]) go
+//!   out as they are: no request serializes, compresses or hashes them.
 //! - `/stream`: the v2 subscription protocol (`mpamm.v2.gzip`,
 //!   `mpamm.v2.json`). Each topic's message is encoded once and the same bytes
 //!   go to every subscriber; a slow viewer is cut rather than buffered.
@@ -26,6 +28,7 @@ use mpamm_types::{
 };
 use tokio::sync::{broadcast, watch};
 
+mod encoded;
 mod etag;
 mod gateway;
 mod health;
@@ -37,6 +40,7 @@ pub mod testing;
 pub mod topics;
 mod ws;
 
+pub use encoded::EncodedSnapshot;
 pub use gateway::StreamMetrics;
 pub use health::health_body;
 pub use topics::{parse_topics, StreamTopic, MAX_STREAM_TOPICS, STREAM_PATH, STREAM_V2_GZIP, STREAM_V2_JSON};
@@ -109,6 +113,20 @@ pub trait ApiSource: Send + Sync + 'static {
 
     /// Markout curves over a window of 1, 7 or 30 days.
     async fn markout_curves(&self, days: u32) -> Result<MarkoutCurvesResponse, SourceError>;
+
+    /// The window's leaderboard as already encoded, when the source keeps
+    /// one: `/api/leaderboard` and the publication serve it as it is. An
+    /// in-memory read (it runs on the request); `None` falls back to
+    /// [`leaderboard`](Self::leaderboard).
+    fn leaderboard_encoded(&self, _days: u32) -> Option<Arc<EncodedSnapshot>> {
+        None
+    }
+
+    /// The window's markout curves as already encoded, as
+    /// [`leaderboard_encoded`](Self::leaderboard_encoded).
+    fn markout_curves_encoded(&self, _days: u32) -> Option<Arc<EncodedSnapshot>> {
+        None
+    }
 
     /// The last completed depth snapshot for a market, already serialized
     /// (a `DepthSnapshot`), so any number of viewers costs no JSON work.

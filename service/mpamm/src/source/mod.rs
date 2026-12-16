@@ -11,10 +11,14 @@
 //!   and read again only at a new UTC day, after missed blocks or a repair.
 //!   The stream carries the day a block changed. One task keeps the tape
 //!   and both series, so a read and the blocks after it never interleave.
-//! - Fills and the analytics windows: the store, read on blocking threads
-//!   through a pool of read-only connections (WAL: commits never wait on a
-//!   reader; `crate::reads`). Concurrent asks for the same leaderboard,
-//!   curves or fills page share one read.
+//! - Fills: the store, read on blocking threads through a pool of read-only
+//!   connections (WAL: commits never wait on a reader; `crate::reads`).
+//!   Concurrent asks for the same fills page share one read.
+//! - The leaderboard and markout curves of each window: kept warm and
+//!   already encoded (`EncodedSnapshot`), rebuilt in the background as the
+//!   trades, marks and curves under them change (`warm`). A request is
+//!   served the last build at once, never a computation; only one that
+//!   comes before a window's first build waits for it.
 //! - Market state: rebuilt every second.
 //! - Depth curves: the depth engine's latest snapshot per market, computed
 //!   while someone watches it (`mpamm_quotes::depth`); REST reads it, the
@@ -29,9 +33,9 @@ mod history;
 mod lag;
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::{Duration, Instant},
@@ -39,7 +43,8 @@ use std::{
 
 use async_trait::async_trait;
 use indexmap::IndexMap;
-use mpamm_api::{ApiSource, SourceError};
+use mpamm_analytics::{CurveRowRef, CurvesBuilder, LbRowRef, LeaderboardBuilder};
+use mpamm_api::{ApiSource, EncodedSnapshot, SourceError};
 use mpamm_core::Venue;
 use mpamm_pipeline::Committed;
 use mpamm_pricing::Prices;
@@ -50,9 +55,10 @@ use mpamm_store::Store;
 use mpamm_types::{
     utc_day, DailyVolume, DataSourceMode, Fill, FillCursor, FillFilter, GasResponse, LeaderboardResponse, MarketState,
     MarkoutCurvesResponse, QuoteSnapshot, QuoteStatsResponse, RpcStatus, Side, StreamMessage, StreamState, TailStatus,
-    VenueMeta,
+    VenueMeta, LEADERBOARD_WINDOW_DAYS,
 };
 use parking_lot::Mutex;
+use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, watch};
 
 use daily::Daily;
@@ -73,16 +79,137 @@ const TAIL_LAG_SHOWN_MS: f64 = 120_000.0;
 const TAIL_HELD_MS: u64 = 120_000;
 /// Monad's block time: one quote frame per block.
 const QUOTE_CADENCE_MS: f64 = 400.0;
-/// How long an aggregation is reused (today's publication cache).
 /// No new block from any source for this long: the RPC chip says DOWN.
 const SOURCE_DOWN_MS: u64 = 5_000;
-const LEADERBOARD_TTL: Duration = Duration::from_secs(5);
-const CURVES_TTL: Duration = Duration::from_secs(30);
 /// Store reads at once, and how many of them may be aggregations (a 30-day
 /// window scans every trade in it): the rest stay free for the tape, volume
-/// and fills.
+/// and fills. The warmer takes one aggregation at a time.
 pub const READS: usize = 4;
 const AGGREGATIONS: usize = 2;
+
+/// When the warmer rebuilds a window's aggregation (stale while it
+/// revalidates: requests get the last build meanwhile): at most every
+/// `fresh` while the trades, marks or curves under it change, and every
+/// `roll` whatever happens, since its start moves on. A history repair
+/// rebuilds every window at once.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cadence {
+    pub(crate) fresh: Duration,
+    pub(crate) roll: Duration,
+}
+
+/// The warmer's cadences, per window (`LEADERBOARD_WINDOW_DAYS` order), and
+/// how often it looks at them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Warming {
+    pub(crate) tick: Duration,
+    pub(crate) leaderboard: [Cadence; 3],
+    pub(crate) curves: [Cadence; 3],
+}
+
+const fn every(fresh_s: u64, roll_s: u64) -> Cadence {
+    Cadence { fresh: Duration::from_secs(fresh_s), roll: Duration::from_secs(roll_s) }
+}
+
+/// The dashboard polls a leaderboard every 30 s and the curves every 60 s.
+/// The 1-day board, which every open dashboard reads, follows trades within
+/// ~5 s; a 30-day window reads a million trades, so once a minute at most.
+const WARMING: Warming = Warming {
+    tick: Duration::from_secs(1),
+    leaderboard: [every(5, 60), every(30, 60), every(60, 60)],
+    curves: [every(30, 60), every(60, 60), every(120, 120)],
+};
+
+/// The two aggregations each window keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Agg {
+    Leaderboard,
+    Curves,
+}
+
+/// The order a warming pass rebuilds in: the 1-day windows first, so they
+/// are warm within moments of a start.
+const WARM_ORDER: [(Agg, usize); 6] = [
+    (Agg::Leaderboard, 0),
+    (Agg::Curves, 0),
+    (Agg::Leaderboard, 1),
+    (Agg::Curves, 1),
+    (Agg::Leaderboard, 2),
+    (Agg::Curves, 2),
+];
+
+/// The change counts a build starts from: changes under its aggregation,
+/// and history repairs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    changes: u64,
+    repairs: u64,
+}
+
+/// One window's aggregation, kept encoded.
+#[derive(Default)]
+struct Slot {
+    snap: Option<Arc<EncodedSnapshot>>,
+    /// When the build that made `snap` started, and what it had seen.
+    built: Option<(Instant, Seen)>,
+    /// When a build last failed: the warmer waits a `fresh` to try again.
+    failed: Option<Instant>,
+}
+
+/// An aggregation and its encoding: the encoding stays in its window's
+/// slot, the value goes to a request that waited for the build.
+type Built<T> = Arc<(T, Arc<EncodedSnapshot>)>;
+
+/// A window's index in `LEADERBOARD_WINDOW_DAYS`.
+fn window(days: u32) -> Option<usize> {
+    LEADERBOARD_WINDOW_DAYS.iter().position(|d| *d == days)
+}
+
+/// A window's leaderboard: its trades streamed from one read of the store,
+/// in today's order (time, then id: it breaks volume ties) and without
+/// approximate prices, then the swaps its feeds show read in full from that
+/// same read.
+fn leaderboard_of(s: &Store, days: u32, now: f64) -> mpamm_store::Result<LeaderboardResponse> {
+    let since = now - f64::from(days) * 86_400_000.0;
+    s.read_snapshot(|s| {
+        let mut b = LeaderboardBuilder::new(days, now);
+        s.scan_leaderboard_rows(since, f64::MAX, |r| {
+            b.push(LbRowRef {
+                id: r.id,
+                ts: r.ts,
+                venue_id: r.venue_id,
+                market: r.market,
+                category: r.category,
+                pool: r.pool,
+                to: r.to,
+                usd: r.usd,
+                markouts_bps: &r.markouts_bps,
+            })
+        })?;
+        b.try_finish(|ids| s.trades_by_ids(ids))
+    })
+}
+
+/// A window's markout curves, its trades streamed in the same order.
+fn curves_of(s: &Store, days: u32, now: f64) -> mpamm_store::Result<MarkoutCurvesResponse> {
+    let since = now - f64::from(days) * 86_400_000.0;
+    let mut b = CurvesBuilder::new(days, now);
+    s.scan_curve_rows(since, f64::MAX, |r| {
+        b.push(CurveRowRef {
+            ts: r.ts,
+            venue_id: r.venue_id,
+            market: r.market,
+            category: r.category,
+            side: r.side,
+            pool: r.pool,
+            usd: r.usd,
+            tx_hash: r.tx_hash,
+            px_approx: r.px_approx,
+            curve: r.curve,
+        })
+    })?;
+    Ok(b.finish())
+}
 
 struct Live {
     state: MarketState,
@@ -101,7 +228,6 @@ struct Live {
     block_seen: (u64, u64),
 }
 
-type Cached<T> = Mutex<HashMap<u32, (Instant, Arc<T>)>>;
 /// A `/api/fills` ask: the window's first second, the count, the cursor
 /// (its `ts` as bits) and the filter (its `min_usd` as bits).
 type FillsAsk = (u64, usize, Option<(u64, u64, String)>, (Option<String>, Option<Side>, Option<u64>));
@@ -133,10 +259,17 @@ pub struct ServiceSource {
     reloads: Mutex<Option<mpsc::UnboundedReceiver<ReloadCmd>>>,
     depth: Arc<Depth>,
     ready: AtomicBool,
-    leaderboards: Cached<LeaderboardResponse>,
-    curves: Cached<MarkoutCurvesResponse>,
-    leaderboard_flights: crate::reads::Flights<u32, Arc<LeaderboardResponse>>,
-    curve_flights: crate::reads::Flights<u32, Arc<MarkoutCurvesResponse>>,
+    /// Per aggregation (`Agg` order) and window.
+    slots: [[Mutex<Slot>; 3]; 2],
+    /// Changes under each aggregation since the start (`Agg` order), and
+    /// history repairs.
+    changes: [AtomicU64; 2],
+    repairs: AtomicU64,
+    /// Wakes the warmer before its next look (a repair).
+    warm_now: tokio::sync::Notify,
+    pub(crate) warming: Warming,
+    leaderboard_flights: crate::reads::Flights<u32, Built<LeaderboardResponse>>,
+    curve_flights: crate::reads::Flights<u32, Built<MarkoutCurvesResponse>>,
     fill_flights: crate::reads::Flights<FillsAsk, Arc<Vec<Fill>>>,
 }
 
@@ -201,8 +334,11 @@ impl ServiceSource {
             reloads: Mutex::new(Some(reloads)),
             depth,
             ready: AtomicBool::new(false),
-            leaderboards: Mutex::new(HashMap::new()),
-            curves: Mutex::new(HashMap::new()),
+            slots: Default::default(),
+            changes: Default::default(),
+            repairs: AtomicU64::new(0),
+            warm_now: tokio::sync::Notify::new(),
+            warming: WARMING,
             leaderboard_flights: Default::default(),
             curve_flights: Default::default(),
             fill_flights: Default::default(),
@@ -254,10 +390,13 @@ impl ServiceSource {
 
     /// Starts the tasks that keep the source current: frames from the
     /// engine, the tape, volume and gas from commits (and repairs, in turn
-    /// with them), the state every second, and the depth passes for watched
-    /// markets.
+    /// with them), the state every second, the aggregation windows, and the
+    /// depth passes for watched markets.
     pub fn start(self: &Arc<Self>, engine: &Arc<Engine>, mut committed: broadcast::Receiver<Committed>) {
         tokio::spawn(self.depth.clone().run());
+        // Beside the tape's load, not after it: history is ready without
+        // waiting for a 30-day window.
+        tokio::spawn(self.clone().warm());
 
         let deadline_ms = engine.deadline.as_secs_f64() * 1000.0 + 30.0;
         let mut published = engine.published.subscribe();
@@ -302,6 +441,8 @@ impl ServiceSource {
                             tracing::warn!(
                                 "the source missed {n} committed block(s); clients reload the tape, volume and gas"
                             );
+                            me.changed(Agg::Leaderboard);
+                            me.changed(Agg::Curves);
                             me.read_tape().await;
                             let today = me.today();
                             me.read_volume(&today).await;
@@ -346,6 +487,11 @@ impl ServiceSource {
     /// each day series adds its own or is read again (`daily::step`).
     async fn on_committed(&self, c: &Committed) {
         let today = std::cmp::max(utc_day(now_ms() as f64), utc_day(c.timestamp as f64 * 1000.0));
+        if !c.trades.is_empty() {
+            // Every window holds the newest trades.
+            self.changed(Agg::Leaderboard);
+            self.changed(Agg::Curves);
+        }
         let (fills, added) = {
             let mut live = self.live.lock();
             let fills = c.number > live.tape_cursor;
@@ -382,6 +528,9 @@ impl ServiceSource {
     /// Markouts aged for trades on the tape: the tape row is updated and sent
     /// again (clients upsert by id).
     pub fn on_markouts(&self, updates: &[(String, Vec<Option<f64>>)]) {
+        if !updates.is_empty() {
+            self.changed(Agg::Leaderboard);
+        }
         let mut changed = Vec::new();
         {
             let mut live = self.live.lock();
@@ -397,11 +546,20 @@ impl ServiceSource {
         }
     }
 
+    /// Markout curves taken for stored trades: the curves are behind.
+    pub fn on_curves(&self) {
+        self.changed(Agg::Curves);
+    }
+
     /// A history repair finished: closed days' volume and/or stored trades
     /// changed. The tape (if trades changed) and volume are read again, and
     /// clients told to reload what they hold: one resync per repair, never
-    /// per tick (the egress budget).
+    /// per tick (the egress budget). Every window is rebuilt at once,
+    /// whatever the repair touched: repairs are rare, and a window rebuilt
+    /// with nothing changed keeps its publication.
     pub fn history_changed(&self, closed_days: bool, trades: bool) {
+        self.repairs.fetch_add(1, Ordering::Release);
+        self.warm_now.notify_one();
         let _ = self.reload.send(ReloadCmd::History { closed_days, trades });
     }
 
@@ -512,8 +670,104 @@ impl ServiceSource {
         self.reads.run(f).await
     }
 
-    fn cached<T>(cache: &Cached<T>, days: u32, ttl: Duration) -> Option<Arc<T>> {
-        cache.lock().get(&days).filter(|(at, _)| at.elapsed() < ttl).map(|(_, v)| v.clone())
+    fn changed(&self, agg: Agg) {
+        self.changes[agg as usize].fetch_add(1, Ordering::Release);
+    }
+
+    fn seen(&self, agg: Agg) -> Seen {
+        Seen {
+            changes: self.changes[agg as usize].load(Ordering::Acquire),
+            repairs: self.repairs.load(Ordering::Acquire),
+        }
+    }
+
+    fn slot(&self, agg: Agg, w: usize) -> &Mutex<Slot> {
+        &self.slots[agg as usize][w]
+    }
+
+    fn encoded(&self, agg: Agg, days: u32) -> Option<Arc<EncodedSnapshot>> {
+        window(days).and_then(|w| self.slot(agg, w).lock().snap.clone())
+    }
+
+    /// Whether the warmer rebuilds a window now.
+    fn due(&self, agg: Agg, w: usize) -> bool {
+        let c = match agg {
+            Agg::Leaderboard => self.warming.leaderboard[w],
+            Agg::Curves => self.warming.curves[w],
+        };
+        let seen = self.seen(agg);
+        let slot = self.slot(agg, w).lock();
+        if slot.failed.is_some_and(|at| at.elapsed() < c.fresh) {
+            return false;
+        }
+        let Some((at, built)) = slot.built else { return true };
+        let age = at.elapsed();
+        built.repairs != seen.repairs || age >= c.roll || (built.changes != seen.changes && age >= c.fresh)
+    }
+
+    /// Builds a window's aggregation and keeps its encoding: one build per
+    /// window at a time, whoever asks (the warmer, or a request before the
+    /// window is warm), so the build that ends is always the newest. It is
+    /// encoded on the blocking thread that read it. The change counts are
+    /// read before the store, so a change the build misses leaves it due
+    /// again.
+    async fn build<T: Serialize + Send + Sync + 'static>(
+        &self,
+        agg: Agg,
+        days: u32,
+        flights: &crate::reads::Flights<u32, Built<T>>,
+        compute: fn(&Store, u32, f64) -> mpamm_store::Result<T>,
+    ) -> Result<Built<T>, SourceError> {
+        flights
+            .run(days, || async move {
+                let (started, seen, now) = (Instant::now(), self.seen(agg), now_ms() as f64);
+                let built = self
+                    .aggregate(move |s| {
+                        let value = compute(s, days, now)?;
+                        let snap = Arc::new(EncodedSnapshot::new(&value, now));
+                        Ok(Arc::new((value, snap)))
+                    })
+                    .await;
+                if let Some(w) = window(days) {
+                    let mut slot = self.slot(agg, w).lock();
+                    match &built {
+                        Ok(b) => {
+                            slot.snap = Some(b.1.clone());
+                            slot.built = Some((started, seen));
+                            slot.failed = None;
+                        }
+                        Err(_) => slot.failed = Some(Instant::now()),
+                    }
+                }
+                built
+            })
+            .await
+    }
+
+    /// Keeps every window's aggregations warm: each built at once at the
+    /// start, 1-day first, then again whenever `due`, one at a time (a
+    /// request before a window's first build can take the other
+    /// aggregation permit, and the warmer then waits on that build).
+    async fn warm(self: Arc<Self>) {
+        loop {
+            for (agg, w) in WARM_ORDER {
+                if !self.due(agg, w) {
+                    continue;
+                }
+                let days = LEADERBOARD_WINDOW_DAYS[w];
+                let failed = match agg {
+                    Agg::Leaderboard => self.build(agg, days, &self.leaderboard_flights, leaderboard_of).await.err(),
+                    Agg::Curves => self.build(agg, days, &self.curve_flights, curves_of).await.err(),
+                };
+                if let Some(e) = failed {
+                    tracing::warn!("aggregation {agg:?} over {days} day(s): {e}");
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(self.warming.tick) => {}
+                _ = self.warm_now.notified() => {}
+            }
+        }
     }
 }
 
@@ -612,61 +866,24 @@ impl ApiSource for ServiceSource {
         self.live.lock().daily.gas.clone()
     }
 
+    /// Asked only while a window has no build yet (the routes serve the
+    /// encoding otherwise): waits on its first build, or builds it.
     async fn leaderboard(&self, days: u32) -> Result<LeaderboardResponse, SourceError> {
-        if let Some(v) = Self::cached(&self.leaderboards, days, LEADERBOARD_TTL) {
-            return Ok((*v).clone());
-        }
-        let out = self
-            .leaderboard_flights
-            .run(days, || async move {
-                let now = now_ms() as f64;
-                let since = now - f64::from(days) * 86_400_000.0;
-                let out = self
-                    .aggregate(move |s| {
-                        // Today's order (time, then id: it breaks volume ties),
-                        // and without approximate prices.
-                        let fills = s.trades_oldest_first(since, f64::MAX)?;
-                        let rows: Vec<mpamm_analytics::LbRow> =
-                            fills.iter().filter(|f| !f.px_approx).map(mpamm_analytics::LbRow::from).collect();
-                        let by_id: HashMap<&str, &Fill> = fills.iter().map(|f| (f.id.as_str(), f)).collect();
-                        Ok(mpamm_analytics::compute_leaderboard(&rows, days, now, |ids| {
-                            ids.iter().filter_map(|id| by_id.get(id.as_str()).map(|f| (*f).clone())).collect()
-                        }))
-                    })
-                    .await?;
-                let out = Arc::new(out);
-                self.leaderboards.lock().insert(days, (Instant::now(), out.clone()));
-                Ok(out)
-            })
-            .await?;
-        Ok((*out).clone())
+        let built = self.build(Agg::Leaderboard, days, &self.leaderboard_flights, leaderboard_of).await?;
+        Ok(built.0.clone())
     }
 
     async fn markout_curves(&self, days: u32) -> Result<MarkoutCurvesResponse, SourceError> {
-        if let Some(v) = Self::cached(&self.curves, days, CURVES_TTL) {
-            return Ok((*v).clone());
-        }
-        let out = self
-            .curve_flights
-            .run(days, || async move {
-                let now = now_ms() as f64;
-                let since = now - f64::from(days) * 86_400_000.0;
-                let out = self
-                    .aggregate(move |s| {
-                        let rows: Vec<mpamm_analytics::CurveRow> = s
-                            .trades_with_curves(since, f64::MAX)?
-                            .into_iter()
-                            .map(|(f, c)| mpamm_analytics::CurveRow::from_fill(&f, c))
-                            .collect();
-                        Ok(mpamm_analytics::compute_markout_curves(&rows, days, now))
-                    })
-                    .await?;
-                let out = Arc::new(out);
-                self.curves.lock().insert(days, (Instant::now(), out.clone()));
-                Ok(out)
-            })
-            .await?;
-        Ok((*out).clone())
+        let built = self.build(Agg::Curves, days, &self.curve_flights, curves_of).await?;
+        Ok(built.0.clone())
+    }
+
+    fn leaderboard_encoded(&self, days: u32) -> Option<Arc<EncodedSnapshot>> {
+        self.encoded(Agg::Leaderboard, days)
+    }
+
+    fn markout_curves_encoded(&self, days: u32) -> Option<Arc<EncodedSnapshot>> {
+        self.encoded(Agg::Curves, days)
     }
 
     fn depth(&self, market: &str) -> Option<Arc<str>> {

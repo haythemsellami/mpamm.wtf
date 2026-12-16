@@ -518,3 +518,232 @@ fn archive_marks_fill_only_the_nulls_and_settle_once() {
     assert!(ids(&s).is_empty());
     assert_eq!(s.trade("none").unwrap().unwrap().markouts_bps, vec![None; 5]);
 }
+
+/// What serde_json reads, as `row_to_fill` and `trades_with_curves` take it.
+fn serde_points(text: &str) -> Option<Vec<Option<f64>>> {
+    serde_json::from_str(text).ok()
+}
+
+fn bits(v: &[Option<f64>]) -> Vec<Option<u64>> {
+    v.iter().map(|v| v.map(f64::to_bits)).collect()
+}
+
+/// The scans' reader gives serde_json's values bit for bit, whichever float
+/// parser serde_json was built with (`cargo test -p mpamm-store` builds it
+/// without `float_roundtrip`, a workspace test run with it): full-precision
+/// markouts as aging stores them, rounded curve points, and every text
+/// serde_json reads differently or refuses.
+#[test]
+fn stored_points_read_as_serde_json_reads_them() {
+    let mut texts: Vec<String> = [
+        "[]",
+        "[null]",
+        "[-0.0]",
+        "[0]",
+        "[-0]",
+        "[0.0,null,-3.59,1.81,null]",
+        "[1e-7,2.5e+300,1E5,-4.5e-3]",
+        "[1e22]",
+        "[1e23]",
+        "[1.0e22,9007199254740992,9007199254740993]",
+        "[123456789012345678901234567890]",
+        "[0.1,0.2,0.30000000000000004]",
+        "[-3.5912345678901234,12.345678901234567,0.000001234]",
+        "[1,2,3,4,5,6,7]",
+        "[1,2]",
+        "[1e400]",
+        "[1e-400]",
+        "[ 1, 2 ]",
+        "[1,]",
+        "[01]",
+        "[1.]",
+        "[-]",
+        "[1e]",
+        "[+1]",
+        "[true]",
+        "[nul]",
+        "[1] ",
+        "null",
+        "",
+        "x",
+        "[1.5,null]x",
+        "[[1]]",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    // As aging writes them: full-precision markouts, any magnitude.
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    for _ in 0..4000 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let unit = (x >> 11) as f64 / (1u64 << 53) as f64;
+        let v = (unit - 0.5) * 10f64.powi((x % 40) as i32 - 20);
+        let rounded = (v * 100.0).round() / 100.0;
+        texts.push(serde_json::to_string(&[Some(v), None, Some(rounded), Some(f64::from_bits(x) % 1e6)]).unwrap());
+    }
+    for text in &texts {
+        let want = serde_points(text);
+        let mut markouts = [None; 5];
+        let len = read_points(text, &mut markouts);
+        let mut five = want.clone().unwrap_or_default();
+        five.resize(5, None);
+        five.truncate(5);
+        assert_eq!(bits(&markouts), bits(&five), "{text}");
+        assert_eq!(len, want.as_ref().map(Vec::len), "{text}");
+        let mut curve = [Some(7.0); CURVE_POINTS];
+        let n = read_points(text, &mut curve);
+        if let (Some(n), Some(want)) = (n, &want) {
+            let n = n.min(CURVE_POINTS);
+            assert_eq!(bits(&curve[..n]), bits(&want[..n]), "{text}");
+        }
+    }
+}
+
+/// A leaderboard scan's row, owned: id, ts, venue, market, category, pool,
+/// taker, USD and markouts.
+type Scanned = (String, f64, String, String, FillCategory, String, String, f64, Vec<Option<f64>>);
+
+fn scanned(s: &Store, from: f64, to: f64) -> Vec<Scanned> {
+    let mut out = Vec::new();
+    s.scan_leaderboard_rows(from, to, |r| {
+        let markouts = r.markouts_bps.to_vec();
+        out.push((
+            r.id.into(),
+            r.ts,
+            r.venue_id.into(),
+            r.market.into(),
+            r.category,
+            r.pool.into(),
+            r.to.into(),
+            r.usd,
+            markouts,
+        ));
+    })
+    .unwrap();
+    out
+}
+
+/// The scans read what the full readers read, row for row and in their
+/// order: the leaderboard's without approximate prices, the curves' with
+/// every trade and its stored curve.
+#[test]
+fn scans_read_the_rows_the_full_readers_do() {
+    let mut s = Store::memory().unwrap();
+    let mut trades: Vec<Fill> = (0..12u64)
+        .map(|i| at(if i % 2 == 0 { "poe" } else { "btr" }, 12 - i, (i % 3) as u32, 1000 + i / 4, 10 + i / 4))
+        .collect();
+    trades[1].px_approx = true;
+    trades[2].category = FillCategory::CexDex;
+    trades[3].side = Side::Buy;
+    trades[4].markouts_bps = vec![Some(-3.5912345678901234), None, Some(0.25), Some(1e-7), Some(2.0), Some(9.0)];
+    trades[5].markouts_bps = vec![Some(1.0)];
+    s.insert_trades(&trades, |t| utc_day(t.ts)).unwrap();
+    s.set_curve(&trades[0].id, &[0.5; 14]).unwrap();
+    s.set_curve(&trades[1].id, &[-1.25; 14]).unwrap();
+    s.conn().execute("UPDATE trades SET curve_bps = '[1,null]' WHERE id = ?1", [&trades[2].id]).unwrap();
+    s.conn().execute("UPDATE trades SET curve_bps = 'not json' WHERE id = ?1", [&trades[3].id]).unwrap();
+    s.conn().execute("UPDATE trades SET markouts_bps = '[1, 2]' WHERE id = ?1", [&trades[6].id]).unwrap();
+
+    for (from, to) in [(0.0, f64::MAX), (11_000.0, 12_000.0), (11_000.0, 11_000.0)] {
+        let full: Vec<Fill> = s.trades_oldest_first(from, to).unwrap().into_iter().filter(|f| !f.px_approx).collect();
+        let want: Vec<_> = full
+            .iter()
+            .map(|f| {
+                let mut m = f.markouts_bps.clone();
+                m.resize(5, None);
+                m.truncate(5);
+                (
+                    f.id.clone(),
+                    f.ts,
+                    f.venue_id.clone(),
+                    f.market.clone(),
+                    f.category,
+                    f.pool.clone(),
+                    f.to.clone(),
+                    f.usd,
+                    m,
+                )
+            })
+            .collect();
+        assert_eq!(scanned(&s, from, to), want, "[{from}, {to})");
+
+        let mut curves = Vec::new();
+        s.scan_curve_rows(from, to, |r| {
+            curves.push((
+                r.ts,
+                r.venue_id.to_string(),
+                r.market.to_string(),
+                r.category,
+                r.side,
+                r.pool.to_string(),
+                r.usd,
+                r.tx_hash.to_string(),
+                r.px_approx,
+                r.curve.map(<[_]>::to_vec),
+            ));
+        })
+        .unwrap();
+        let want: Vec<_> = s
+            .trades_with_curves(from, to)
+            .unwrap()
+            .into_iter()
+            .map(|(f, c)| (f.ts, f.venue_id, f.market, f.category, f.side, f.pool, f.usd, f.tx_hash, f.px_approx, c))
+            .collect();
+        assert_eq!(curves, want, "[{from}, {to})");
+    }
+    assert_eq!(scanned(&s, 0.0, f64::MAX).len(), 11, "the approximate price is left out");
+}
+
+#[test]
+fn trades_by_ids_reads_every_chunk_and_skips_unknown_ids() {
+    let many: Vec<Fill> = (0..1203u64).map(|i| at("poe", i + 1, 0, 10 + i, 10)).collect();
+    let s = stored(&many);
+    let mut ids: Vec<String> = many.iter().rev().map(|f| f.id.clone()).collect();
+    ids.insert(600, "poe-0xnone-0".into());
+    let mut got = s.trades_by_ids(&ids).unwrap();
+    got.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut want = s.trades_oldest_first(0.0, f64::MAX).unwrap();
+    want.sort_by(|a, b| a.id.cmp(&b.id));
+    assert_eq!(got, want);
+    assert!(s.trades_by_ids(&[]).unwrap().is_empty());
+}
+
+/// A leaderboard's scan and its lookups by id see one database, whatever
+/// the writer commits between them.
+#[test]
+fn a_read_snapshot_holds_one_view_across_reads() {
+    let dir = std::env::temp_dir().join(format!("mpamm-store-snapshot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("mpamm.db");
+    let mut w = Store::open(&path).unwrap();
+    w.commit_block(&block(1, DAY1, vec![fill("a", "poe", 1.0, 1)])).unwrap();
+    let r = Store::open_readonly(&path).unwrap();
+    let (before, during, marks) = r
+        .read_snapshot(|s| {
+            let before = scanned(s, 0.0, f64::MAX).len();
+            w.commit_block(&block(2, DAY1, vec![fill("b", "poe", 1.0, 2)])).unwrap();
+            w.set_markouts("a", &[Some(4.0), None, None, None, None]).unwrap();
+            let during = scanned(s, 0.0, f64::MAX).len();
+            Ok((before, during, s.trades_by_ids(&["a".into()])?[0].markouts_bps.clone()))
+        })
+        .unwrap();
+    assert_eq!((before, during), (1, 1));
+    assert_eq!(marks, vec![None; 5], "the lookup saw the scan's markouts");
+    assert_eq!(scanned(&r, 0.0, f64::MAX).len(), 2, "the next read sees the commit");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The analytics windows read `trades_ts_id` in order: no temporary B-tree
+/// sorts a 30-day window.
+#[test]
+fn analytics_scans_need_no_sort() {
+    let s = Store::memory().unwrap();
+    for sql in [LEADERBOARD_SCAN, CURVE_SCAN] {
+        let mut stmt = s.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> =
+            stmt.query_map(params![0.0, 1.0], |r| r.get(3)).unwrap().collect::<std::result::Result<_, _>>().unwrap();
+        assert!(plan.iter().any(|p| p.contains("trades_ts_id")), "{plan:?}");
+        assert!(!plan.iter().any(|p| p.contains("TEMP B-TREE")), "{plan:?}");
+    }
+}

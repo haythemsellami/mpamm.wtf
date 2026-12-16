@@ -16,7 +16,7 @@ use mpamm_types::{
 use parking_lot::Mutex;
 use tokio::sync::{broadcast, watch};
 
-use crate::{health_body, ApiSource, SourceError};
+use crate::{health_body, ApiSource, EncodedSnapshot, SourceError};
 
 /// What the fake answers. Tests change it with [`FakeSource::with`].
 #[derive(Clone)]
@@ -40,6 +40,10 @@ pub struct FakeData {
     /// Leaderboards by window; a window without one answers an empty board.
     pub leaderboards: HashMap<u32, LeaderboardResponse>,
     pub curves: HashMap<u32, MarkoutCurvesResponse>,
+    /// Aggregations already encoded, by window: served in place of the two
+    /// maps above, as the service serves the windows it keeps warm.
+    pub leaderboards_encoded: HashMap<u32, Arc<EncodedSnapshot>>,
+    pub curves_encoded: HashMap<u32, Arc<EncodedSnapshot>>,
     /// The aggregations and fills fail while set.
     pub fail: bool,
     /// `/api/health` answers 503 while set.
@@ -157,6 +161,8 @@ impl FakeSource {
             tail: None,
             leaderboards: HashMap::new(),
             curves: HashMap::new(),
+            leaderboards_encoded: HashMap::new(),
+            curves_encoded: HashMap::new(),
             fail: false,
             unhealthy: false,
             on_quotes: None,
@@ -339,6 +345,17 @@ impl ApiSource for FakeSource {
             return Err(fail());
         }
         Ok(d.curves.get(&days).cloned().unwrap_or_else(|| empty_curves(days, d.quotes.ts)))
+    }
+
+    /// None while failing, so the request reads the failing aggregation.
+    fn leaderboard_encoded(&self, days: u32) -> Option<Arc<EncodedSnapshot>> {
+        let d = self.data.lock();
+        d.leaderboards_encoded.get(&days).filter(|_| !d.fail).cloned()
+    }
+
+    fn markout_curves_encoded(&self, days: u32) -> Option<Arc<EncodedSnapshot>> {
+        let d = self.data.lock();
+        d.curves_encoded.get(&days).filter(|_| !d.fail).cloned()
     }
 
     fn depth(&self, market: &str) -> Option<Arc<str>> {

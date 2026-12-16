@@ -21,7 +21,7 @@ use std::{
 
 use mpamm_types::{
     fill_log_index, utc_day, DailyVolume, Fill, FillCategory, FillCursor, FillFilter, GasDay, Side, TimeSource,
-    VenueDaily, VenueGasDaily,
+    VenueDaily, VenueGasDaily, CURVE_OFFSETS_S,
 };
 use rusqlite::{params, types::Value, Connection, OpenFlags, OptionalExtension, Transaction};
 
@@ -163,6 +163,45 @@ pub struct GasSnapshot {
     pub days: Vec<GasDay>,
 }
 
+/// One trade as the leaderboard reads it (`Store::scan_leaderboard_rows`),
+/// borrowed from the row being stepped: a window's scan allocates nothing
+/// per trade.
+#[derive(Debug, Clone, Copy)]
+pub struct LeaderboardScanRow<'a> {
+    pub id: &'a str,
+    pub ts: f64,
+    pub venue_id: &'a str,
+    pub market: &'a str,
+    pub category: FillCategory,
+    pub pool: &'a str,
+    pub to: &'a str,
+    pub usd: f64,
+    /// `Fill::markouts_bps` as `row_to_fill` reads it, its first five
+    /// (`None` past its end).
+    pub markouts_bps: [Option<f64>; 5],
+}
+
+/// One trade as the markout curves read it (`Store::scan_curve_rows`),
+/// borrowed likewise.
+#[derive(Debug, Clone, Copy)]
+pub struct CurveScanRow<'a> {
+    pub ts: f64,
+    pub venue_id: &'a str,
+    pub market: &'a str,
+    pub category: FillCategory,
+    pub side: Side,
+    pub pool: &'a str,
+    pub usd: f64,
+    pub tx_hash: &'a str,
+    pub px_approx: bool,
+    /// The stored curve as `trades_with_curves` reads it, cut after one point
+    /// more than there are offsets (longer, it is incomplete either way).
+    pub curve: Option<&'a [Option<f64>]>,
+}
+
+/// The most curve points a scan hands over.
+const CURVE_POINTS: usize = CURVE_OFFSETS_S.len() + 1;
+
 pub struct Store {
     conn: Connection,
 }
@@ -170,6 +209,15 @@ pub struct Store {
 /// The columns `row_to_fill` reads, in its order.
 const FILL_COLUMNS: &str = "id, venue_id, market, side, category, usd, base_amount, exec_px, px_approx, tx_hash, \
                             to_label, router, pool, block_number, ts, time_source, markouts_bps";
+/// The leaderboard's window: `trades_oldest_first`'s, in its order (time,
+/// then id: it breaks volume ties), exact prices only. `trades_ts_id`
+/// answers it in order, so no sort runs.
+const LEADERBOARD_SCAN: &str = "SELECT id, ts, venue_id, market, category, pool, to_label, usd, markouts_bps
+     FROM trades WHERE ts >= ?1 AND ts < ?2 AND px_approx = 0 ORDER BY ts, id";
+/// The markout curves' window: `trades_with_curves`'s, in its order (runs of
+/// one timestamp hold whole transactions).
+const CURVE_SCAN: &str = "SELECT ts, venue_id, market, category, side, pool, usd, tx_hash, px_approx, curve_bps
+     FROM trades WHERE ts >= ?1 AND ts < ?2 ORDER BY ts, id";
 /// `fill_log_index` in SQL: the id's trailing digits, 0 when none.
 const TRADE_LOG_INDEX: &str = "CAST(substr(id, length(rtrim(id, '0123456789')) + 1) AS INTEGER)";
 /// `FillCursor::cmp_desc` in SQL (today's `FILL_ORDER_DESC`): `ts` is the
@@ -226,6 +274,8 @@ CREATE INDEX IF NOT EXISTS trades_order
 CREATE INDEX IF NOT EXISTS trades_big_order
   ON trades (ts, block_number, CAST(substr(id, length(rtrim(id, '0123456789')) + 1) AS INTEGER), id)
   WHERE usd >= 10000.0;
+-- Time, then id: the analytics windows' order, read without a sort.
+CREATE INDEX IF NOT EXISTS trades_ts_id ON trades (ts, id);
 CREATE INDEX IF NOT EXISTS trades_venue_ts ON trades (venue_id, ts);
 CREATE INDEX IF NOT EXISTS trades_venue_block ON trades (venue_id, block_number);
 CREATE INDEX IF NOT EXISTS trades_day_venue ON trades (utc_day, venue_id);
@@ -271,6 +321,16 @@ CREATE TABLE IF NOT EXISTS archive_marks (
 ) WITHOUT ROWID;
 "#;
 
+/// A 64 MiB page cache per connection where SQLite's default is 2 MiB (the
+/// short windows a rebuild rescans every few seconds can stay in it), and
+/// temporary B-trees in memory, never in a temp file. Every connection can
+/// grow to that: the writer's and each pooled reader's.
+fn tune(conn: &Connection) -> Result<()> {
+    conn.pragma_update(None, "cache_size", -65_536)?;
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    Ok(())
+}
+
 fn side_str(s: Side) -> &'static str {
     match s {
         Side::Buy => "buy",
@@ -307,6 +367,7 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "journal_size_limit", 64 * 1024 * 1024)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        tune(&conn)?;
         let store = Self { conn };
         store.migrate()?;
         Ok(store)
@@ -317,6 +378,7 @@ impl Store {
         let conn =
             Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        tune(&conn)?;
         Ok(Self { conn })
     }
 
@@ -639,6 +701,88 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Runs `f`'s reads in one read transaction: under WAL they all see the
+    /// database as of the first one, whatever commits land in between (a
+    /// leaderboard's scan and the fills it then looks up by id agree).
+    pub fn read_snapshot<T>(&self, f: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        let tx = self.conn.unchecked_transaction()?;
+        let out = f(self)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    /// `trades_oldest_first` as the leaderboard reads it: exact prices only,
+    /// the columns it aggregates, each row handed to `f` borrowed (no `Fill`
+    /// or string is built per trade).
+    pub fn scan_leaderboard_rows(
+        &self,
+        from_ms: f64,
+        to_ms: f64,
+        mut f: impl FnMut(LeaderboardScanRow<'_>),
+    ) -> Result<()> {
+        let mut stmt = self.conn.prepare_cached(LEADERBOARD_SCAN)?;
+        let mut rows = stmt.query(params![from_ms, to_ms])?;
+        while let Some(r) = rows.next()? {
+            let mut markouts_bps = [None; 5];
+            read_points(text(r, 8)?, &mut markouts_bps);
+            f(LeaderboardScanRow {
+                id: text(r, 0)?,
+                ts: r.get(1)?,
+                venue_id: text(r, 2)?,
+                market: text(r, 3)?,
+                category: FillCategory::parse(text(r, 4)?).unwrap_or(FillCategory::Unknown),
+                pool: text(r, 5)?,
+                to: text(r, 6)?,
+                usd: r.get(7)?,
+                markouts_bps,
+            });
+        }
+        Ok(())
+    }
+
+    /// `trades_with_curves` as the markout curves read it, each row handed to
+    /// `f` borrowed. Every trade of the window comes, approximate prices and
+    /// trades without a curve too: they are legs of their transaction's route
+    /// and count in coverage.
+    pub fn scan_curve_rows(&self, from_ms: f64, to_ms: f64, mut f: impl FnMut(CurveScanRow<'_>)) -> Result<()> {
+        let mut stmt = self.conn.prepare_cached(CURVE_SCAN)?;
+        let mut rows = stmt.query(params![from_ms, to_ms])?;
+        let mut points = [None; CURVE_POINTS];
+        while let Some(r) = rows.next()? {
+            let curve = match r.get_ref(9)?.as_str_or_null().map_err(rusqlite::Error::from)? {
+                Some(json) => read_points(json, &mut points).map(|n| &points[..n.min(CURVE_POINTS)]),
+                None => None,
+            };
+            f(CurveScanRow {
+                ts: r.get(0)?,
+                venue_id: text(r, 1)?,
+                market: text(r, 2)?,
+                category: FillCategory::parse(text(r, 3)?).unwrap_or(FillCategory::Unknown),
+                side: if text(r, 4)? == "sell" { Side::Sell } else { Side::Buy },
+                pool: text(r, 5)?,
+                usd: r.get(6)?,
+                tx_hash: text(r, 7)?,
+                px_approx: r.get::<_, i64>(8)? != 0,
+                curve,
+            });
+        }
+        Ok(())
+    }
+
+    /// The trades with these ids, in no particular order; an id with no
+    /// trade is left out.
+    pub fn trades_by_ids(&self, ids: &[String]) -> Result<Vec<Fill>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            let marks = vec!["?"; chunk.len()].join(",");
+            let mut stmt = self.conn.prepare(&format!("SELECT {FILL_COLUMNS} FROM trades WHERE id IN ({marks})"))?;
+            for f in stmt.query_map(rusqlite::params_from_iter(chunk), row_to_fill)? {
+                out.push(f?);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn trade(&self, id: &str) -> Result<Option<Fill>> {
         Ok(self
             .conn
@@ -909,6 +1053,136 @@ fn row_to_fill(r: &rusqlite::Row<'_>) -> rusqlite::Result<Fill> {
         time_source: Some(parse_time_source(&time_source)),
         markouts_bps: serde_json::from_str(&markouts).unwrap_or_default(),
     })
+}
+
+/// A text column, borrowed from its row.
+fn text<'a>(r: &'a rusqlite::Row<'_>, i: usize) -> rusqlite::Result<&'a str> {
+    Ok(r.get_ref(i)?.as_str()?)
+}
+
+/// A stored list of optional numbers (markouts, a curve) as serde_json reads
+/// it into a `Vec<Option<f64>>`, without the `Vec`: its first `out.len()`
+/// values go to `out` (the rest of `out` is left alone), and its length comes
+/// back, `None` where serde_json fails (then `out` is all `None`, as an
+/// empty list leaves it). serde_json's own rendering (`[1.25,null,-3.0]`) is
+/// read here; any other text by serde_json.
+fn read_points(text: &str, out: &mut [Option<f64>]) -> Option<usize> {
+    if let Some(n) = points(text.as_bytes(), out) {
+        return Some(n);
+    }
+    out.fill(None);
+    let all: Vec<Option<f64>> = serde_json::from_str(text).ok()?;
+    for (o, v) in out.iter_mut().zip(&all) {
+        *o = *v;
+    }
+    Some(all.len())
+}
+
+/// `[` items `]` with items `null` or a number, no whitespace.
+fn points(s: &[u8], out: &mut [Option<f64>]) -> Option<usize> {
+    let mut rest = s.strip_prefix(b"[")?;
+    if rest == b"]" {
+        return Some(0);
+    }
+    let mut n = 0;
+    loop {
+        let v = match rest.strip_prefix(b"null") {
+            Some(after) => {
+                rest = after;
+                None
+            }
+            None => {
+                let (v, after) = number(rest)?;
+                rest = after;
+                Some(v)
+            }
+        };
+        if let Some(o) = out.get_mut(n) {
+            *o = v;
+        }
+        n += 1;
+        match rest {
+            [b',', after @ ..] => rest = after,
+            [b']'] => return Some(n),
+            _ => return None,
+        }
+    }
+}
+
+/// Powers of ten that are exact doubles.
+const EXACT_POW10: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20,
+    1e21, 1e22,
+];
+
+/// The JSON number `s` starts with, as serde_json reads it, and the text
+/// after it. A significand below 2^53 scaled by at most 10^22 is one
+/// correctly rounded operation on exact operands, which both of serde_json's
+/// float parsers give (with `float_roundtrip`, which tests turn on, and
+/// without, as the service builds); the two differ past that, so any other
+/// number is read by serde_json itself.
+fn number(s: &[u8]) -> Option<(f64, &[u8])> {
+    let neg = s.first() == Some(&b'-');
+    let mut i = usize::from(neg);
+    let (mut sig, mut fits, mut exp) = (0u64, true, 0i64);
+    let mut digits = |i: &mut usize, scale: i64| {
+        let start = *i;
+        while let Some(&d @ b'0'..=b'9') = s.get(*i) {
+            match sig.checked_mul(10).and_then(|v| v.checked_add(u64::from(d - b'0'))) {
+                Some(v) => sig = v,
+                None => fits = false,
+            }
+            exp += scale;
+            *i += 1;
+        }
+        *i - start
+    };
+    // JSON's grammar: no leading zero, a digit after the point and the `e`.
+    match s.get(i) {
+        Some(b'0') => i += 1,
+        Some(b'1'..=b'9') => {
+            digits(&mut i, 0);
+        }
+        _ => return None,
+    }
+    if s.get(i) == Some(&b'.') {
+        i += 1;
+        if digits(&mut i, -1) == 0 {
+            return None;
+        }
+    }
+    if let Some(b'e' | b'E') = s.get(i) {
+        i += 1;
+        let sign = match s.get(i) {
+            Some(b'-') => {
+                i += 1;
+                -1
+            }
+            Some(b'+') => {
+                i += 1;
+                1
+            }
+            _ => 1,
+        };
+        let start = i;
+        let mut e = 0i64;
+        while let Some(&d @ b'0'..=b'9') = s.get(i) {
+            e = (e * 10 + i64::from(d - b'0')).min(1 << 32);
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
+        exp += sign * e;
+    }
+    let (token, rest) = s.split_at(i);
+    if fits && sig < 1 << 53 && exp.abs() <= 22 {
+        let (m, p) = (sig as f64, EXACT_POW10[exp.unsigned_abs() as usize]);
+        let v = if exp < 0 { m / p } else { m * p };
+        return Some((if neg { -v } else { v }, rest));
+    }
+    let v = serde_json::from_str::<f64>(std::str::from_utf8(token).ok()?).ok()?;
+    Some((v, rest))
 }
 
 #[cfg(test)]

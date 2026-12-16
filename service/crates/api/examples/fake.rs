@@ -13,15 +13,17 @@
 //! curves, a fill every second or so (with markouts and curves), 30 days of
 //! volume and gas (estimated up to a cutover 12 days back, exact after it,
 //! today's burning a little every tick), and leaderboards and markout curves
-//! recomputed from the fills with the service's own aggregations.
+//! recomputed from the fills with the service's own aggregations, served
+//! encoded as the service serves them.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use mpamm_analytics::curves::{compute_markout_curves, CurveRow};
 use mpamm_analytics::leaderboard::{compute_leaderboard, LbRow};
 use mpamm_api::testing::{sample_state, venue, FakeSource};
-use mpamm_api::ApiSource;
+use mpamm_api::{ApiSource, EncodedSnapshot};
 use mpamm_types::{
     utc_day, DailyVolume, DataSourceMode, DepthCurve, DepthPoint, DepthSnapshot, Fill, FillCategory, GasDay,
     GasResponse, QuoteRow, QuoteSnapshot, RpcStatus, Side, StreamMessage, StreamState, ThemeColor, VenueDaily,
@@ -329,9 +331,13 @@ fn aggregate(source: &FakeSource, curves: &BTreeMap<String, Vec<Option<f64>>>, n
         let curve_rows: Vec<CurveRow> =
             window.iter().map(|f| CurveRow::from_fill(f, curves.get(&f.id).cloned())).collect();
         let markout = compute_markout_curves(&curve_rows, days, now);
+        let (board_encoded, markout_encoded) =
+            (Arc::new(EncodedSnapshot::new(&board, now)), Arc::new(EncodedSnapshot::new(&markout, now)));
         source.with(|d| {
             d.leaderboards.insert(days, board);
             d.curves.insert(days, markout);
+            d.leaderboards_encoded.insert(days, board_encoded);
+            d.curves_encoded.insert(days, markout_encoded);
         });
     }
 }

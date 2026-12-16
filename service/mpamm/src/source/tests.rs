@@ -7,6 +7,7 @@ use std::{sync::Arc, time::Duration};
 use async_trait::async_trait;
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
+use mpamm_analytics::{compute_leaderboard, compute_markout_curves, CurveRow, LbRow};
 use mpamm_chain::{Rpc, RpcExecutor};
 use mpamm_pipeline::{Committed, Stats};
 use mpamm_pricing::{Fees, Prices};
@@ -105,6 +106,39 @@ async fn get(router: &axum::Router, uri: &str) -> (u16, Value) {
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
+/// A request's status, ETag and body as sent (not decompressed).
+async fn raw(router: &axum::Router, uri: &str, accept: &str) -> (u16, String, axum::body::Bytes) {
+    let req = Request::get(uri).header("accept-encoding", accept).body(Body::empty()).unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    let status = res.status().as_u16();
+    let etag = res.headers().get("etag").map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
+    (status, etag, res.into_body().collect().await.unwrap().to_bytes())
+}
+
+/// Waits up to 5 s for `done`.
+async fn until(mut done: impl FnMut() -> bool, what: &str) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// The warmer looking every 10 ms and rebuilding a window as soon as
+/// anything under it changes; the 30-day windows only after an hour or a
+/// repair, so a test watches them serve a build the store has moved past.
+fn eager() -> Warming {
+    let now = Cadence { fresh: Duration::ZERO, roll: Duration::from_secs(3600) };
+    let hourly = Cadence { fresh: Duration::from_secs(3600), roll: Duration::from_secs(3600) };
+    Warming { tick: Duration::from_millis(10), leaderboard: [now, now, hourly], curves: [now, now, hourly] }
+}
+
+fn total_fills(s: &EncodedSnapshot) -> u64 {
+    serde_json::from_slice::<Value>(&s.json).unwrap()["totalFills"].as_u64().unwrap()
+}
+
 async fn next(rx: &mut broadcast::Receiver<StreamMessage>, channel: &str) -> StreamMessage {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -152,7 +186,8 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     let notes = crate::notes::NoteBuffer::new();
     notes.note(1.0, mpamm_types::NoteLevel::Warn, "feeds.warn", None, "kraken: book checksum mismatch");
     let reads = Arc::new(crate::reads::Reads::new(db.clone(), super::READS));
-    let source = ServiceSource::new(registry, venues, prices, depth, health, reads, notes);
+    let mut source = ServiceSource::new(registry, venues, prices, depth, health, reads, notes);
+    Arc::get_mut(&mut source).expect("not shared yet").warming = eager();
     let (committed, _) = broadcast::channel(16);
     let mut rx = source.messages();
     source.start(&engine, committed.subscribe());
@@ -264,6 +299,8 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     assert_eq!(gas["exactFromUtc"], utc_day(now));
     assert_eq!(gas["approx"], json!([]), "poe's latest day is exact");
 
+    // Served from the last build: the one after the commit, once made.
+    until(|| source.leaderboard_encoded(1).is_some_and(|s| total_fills(&s) == 2), "the board to take the commit").await;
     let (s, lb) = get(&router, "/api/leaderboard?days=1").await;
     assert_eq!(s, 200);
     assert_eq!(lb["totalFills"], 2);
@@ -434,6 +471,222 @@ async fn volume_and_gas_stay_what_the_store_reads_through_days_repairs_and_lag()
         store.trades_between(0.0, f64::MAX, TAPE, None).unwrap().into_iter().map(|f| f.id).collect();
     assert_eq!(tape, stored, "each trade once, newest first");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `n` trades over the last 40 days, of every kind the aggregations tell
+/// apart: venues, markets, pools, takers and categories, missing and full
+/// marks, approximate prices, and two-leg transactions sharing a timestamp.
+fn history(now: f64, n: u64) -> Vec<Fill> {
+    let span = 40.0 * 86_400_000.0;
+    let categories = [FillCategory::Direct, FillCategory::Router, FillCategory::Agg, FillCategory::Mev];
+    (0..n)
+        .map(|i| {
+            let (tx, venue) = (i / 2, ["poe", "btr", "metric"][(i % 3) as usize]);
+            let ts = (now - span + tx as f64 * span * 2.0 / n as f64).floor();
+            let mut f = fill(&format!("{venue}-0x{tx:x}-{}", i % 2), ts, 10.0 + (i * 37 % 1000) as f64 * 1.5, tx);
+            f.venue_id = venue.into();
+            f.tx_hash = format!("0x{tx:x}");
+            f.market = ["MON/USDC", "MON/USDT0", "BTC/USDT0"][(i / 3 % 3) as usize].into();
+            f.pool = format!("pool-{}", i % 5);
+            f.to = format!("0x{:02x}…ff", i % 7);
+            f.category = categories[(i % 4) as usize];
+            f.side = if i / 4 % 2 == 0 { Side::Buy } else { Side::Sell };
+            f.px_approx = i % 11 == 0;
+            f.markouts_bps = (0..5)
+                .map(|h| ((i + h) % 4 != 0).then(|| ((i * 7919 + h * 104_729) % 2000) as f64 / 37.0 - 27.0))
+                .collect();
+            f
+        })
+        .collect()
+}
+
+fn curve(i: usize) -> Vec<f64> {
+    (0..14).map(|k| ((i + k) % 9) as f64 * 0.37 - 1.1).collect()
+}
+
+/// A window as the service computed it before it streamed: every trade in
+/// it read in full, then the aggregation over the slice.
+fn read_in_full(store: &Store, agg: Agg, days: u32, now: f64) -> Vec<u8> {
+    let since = now - f64::from(days) * 86_400_000.0;
+    match agg {
+        Agg::Leaderboard => {
+            let fills = store.trades_oldest_first(since, f64::MAX).unwrap();
+            let rows: Vec<LbRow> = fills.iter().filter(|f| !f.px_approx).map(LbRow::from).collect();
+            let lb = compute_leaderboard(&rows, days, now, |ids| {
+                fills.iter().filter(|f| ids.contains(&f.id)).cloned().collect()
+            });
+            serde_json::to_vec(&lb).unwrap()
+        }
+        Agg::Curves => {
+            let rows: Vec<CurveRow> = store
+                .trades_with_curves(since, f64::MAX)
+                .unwrap()
+                .into_iter()
+                .map(|(f, c)| CurveRow::from_fill(&f, c))
+                .collect();
+            serde_json::to_vec(&compute_markout_curves(&rows, days, now)).unwrap()
+        }
+    }
+}
+
+/// The source over a store on disk, poe its only venue, its warmer timed by
+/// `warming`.
+fn source_on(db: &std::path::Path, warming: Warming) -> (Arc<ServiceSource>, Arc<Engine>) {
+    let registry = Registry::get();
+    let prices = Prices::new(registry, Fees::default());
+    let venues: Vec<Arc<dyn Venue>> = vec![Arc::new(mpamm_venues::poe::Poe::default())];
+    let engine = Engine::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150));
+    let depth =
+        Depth::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150), Duration::ZERO);
+    let health = health(&prices, &engine, &depth);
+    let reads = Arc::new(crate::reads::Reads::new(db.to_path_buf(), super::READS));
+    let mut source =
+        ServiceSource::new(registry, venues, prices, depth, health, reads, crate::notes::NoteBuffer::new());
+    Arc::get_mut(&mut source).expect("not shared yet").warming = warming;
+    (source, engine)
+}
+
+/// A store on disk holding `history`, curves taken for two trades in three.
+fn stored_history(name: &str, now: f64) -> (std::path::PathBuf, Store) {
+    let dir = std::env::temp_dir().join(format!("mpamm-source-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut store = Store::open(&dir.join("mpamm.db")).unwrap();
+    let trades = history(now, 600);
+    store.insert_trades(&trades, |t| utc_day(t.ts)).unwrap();
+    for (i, f) in trades.iter().enumerate().filter(|(i, _)| i % 3 != 0) {
+        store.set_curve(&f.id, &curve(i)).unwrap();
+    }
+    (dir, store)
+}
+
+/// Every window's aggregations are served from their last build, never
+/// computed on a request, and are bit for bit what reading every trade in
+/// full computes. A window is rebuilt when what is under it changes
+/// (trades both, marks the boards, curves the curves), not before its
+/// cadence (the 30-day ones serve their build meanwhile), and every window
+/// at once after a history repair.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_aggregations_stay_warm_and_follow_the_store() {
+    let now = now_ms() as f64;
+    let (dir, mut store) = stored_history("warm", now);
+    let (source, engine) = source_on(&dir.join("mpamm.db"), eager());
+    let (committed, _) = broadcast::channel(16);
+    source.start(&engine, committed.subscribe());
+    let router = mpamm_api::router(source.clone());
+    let snap = |agg, w: usize| source.encoded(agg, LEADERBOARD_WINDOW_DAYS[w]).unwrap();
+    let all = || WARM_ORDER.map(|(agg, w)| source.encoded(agg, LEADERBOARD_WINDOW_DAYS[w]));
+    until(|| source.ready() && all().iter().all(Option::is_some), "every window warm").await;
+    let same_as_read_in_full = |store: &Store| {
+        for (agg, w) in WARM_ORDER {
+            let s = snap(agg, w);
+            let days = LEADERBOARD_WINDOW_DAYS[w];
+            assert!(s.json[..] == read_in_full(store, agg, days, s.generated_at)[..], "{agg:?} over {days} day(s)");
+        }
+    };
+    same_as_read_in_full(&store);
+    let totals = [0, 1, 2].map(|w| total_fills(&snap(Agg::Leaderboard, w)));
+    assert!(totals[0] > 0 && totals[0] < totals[1] && totals[1] < totals[2], "{totals:?}");
+
+    // A request gets the build as it is: its encodings and tag, and the
+    // window keeps that build (a request that computed would replace it).
+    let lb30 = snap(Agg::Leaderboard, 2);
+    for (accept, body) in [("identity", &lb30.json), ("br", &lb30.br), ("gzip", &lb30.gzip)] {
+        let (status, etag, got) = raw(&router, "/api/leaderboard?days=30", accept).await;
+        assert_eq!((status, etag.as_str(), &got), (200, lb30.etag.to_str().unwrap(), body), "{accept}");
+    }
+    let (_, manifest) = get(&router, "/api/leaderboard/publication?days=30").await;
+    assert_eq!(manifest["url"], format!("/api/analytics/{}.json", lb30.sha256));
+    let cv30 = snap(Agg::Curves, 2);
+    let (_, etag, got) = raw(&router, "/api/markout-curves?days=30", "br").await;
+    assert_eq!((etag.as_str(), &got), (cv30.etag.to_str().unwrap(), &cv30.br));
+    assert!(Arc::ptr_eq(&snap(Agg::Leaderboard, 2), &lb30) && Arc::ptr_eq(&snap(Agg::Curves, 2), &cv30));
+
+    // A committed trade: the 1- and 7-day windows take it; the 30-day ones
+    // serve the build they have until their cadence.
+    let before = [0, 1].map(|w| (snap(Agg::Leaderboard, w), snap(Agg::Curves, w)));
+    let moved = |was: &[(Arc<EncodedSnapshot>, Arc<EncodedSnapshot>); 2], agg| {
+        was.iter().enumerate().all(|(w, (lb, cv))| {
+            let was = if agg == Agg::Leaderboard { lb } else { cv };
+            !Arc::ptr_eq(&snap(agg, w), was)
+        })
+    };
+    let t = fill("poe-0xfeed-0", now - 1_000.0, 250.0, 7);
+    let block = BlockCommit {
+        number: 7,
+        hash: format!("0x{:064x}", 7),
+        timestamp: (now / 1000.0) as u64,
+        trades: vec![t.clone()],
+        gas: vec![],
+        state: vec![],
+    };
+    commit(&mut store, &committed, block);
+    until(|| moved(&before, Agg::Leaderboard) && moved(&before, Agg::Curves), "the trade in the short windows").await;
+    assert_eq!([0, 1].map(|w| total_fills(&snap(Agg::Leaderboard, w))), [totals[0] + 1, totals[1] + 1]);
+    assert!(Arc::ptr_eq(&snap(Agg::Leaderboard, 2), &lb30) && Arc::ptr_eq(&snap(Agg::Curves, 2), &cv30));
+    let (_, etag, _) = raw(&router, "/api/leaderboard?days=30", "br").await;
+    assert_eq!(etag, lb30.etag.to_str().unwrap(), "stale while it revalidates");
+
+    // Its marks age: the boards move, the curves don't (they are rebuilt
+    // after the 1-day board in a pass, so they would have by now).
+    let before = [0, 1].map(|w| (snap(Agg::Leaderboard, w), snap(Agg::Curves, w)));
+    let marks = vec![Some(-40.25), Some(3.0), Some(-7.5), Some(12.0), None];
+    store.set_markouts(&t.id, &marks).unwrap();
+    source.on_markouts(&[(t.id.clone(), marks)]);
+    until(|| moved(&before, Agg::Leaderboard), "the marks in the boards").await;
+    assert!(before.iter().enumerate().all(|(w, (_, cv))| Arc::ptr_eq(&snap(Agg::Curves, w), cv)));
+
+    // Its curve is taken: the curves move, the boards don't.
+    let before = [0, 1].map(|w| (snap(Agg::Leaderboard, w), snap(Agg::Curves, w)));
+    store.set_curve(&t.id, &curve(5)).unwrap();
+    source.on_curves();
+    until(|| moved(&before, Agg::Curves), "the curve in the curves").await;
+    assert!(before.iter().enumerate().all(|(w, (lb, _))| Arc::ptr_eq(&snap(Agg::Leaderboard, w), lb)));
+    let coverage =
+        |w| serde_json::from_slice::<Value>(&snap(Agg::Curves, w).json).unwrap()["coverage"]["poe"]["fills"].clone();
+    assert_ne!(coverage(1), Value::Null);
+
+    // A repair rebuilds every window at once, the 30-day ones too.
+    let before = WARM_ORDER.map(|(agg, w)| snap(agg, w));
+    source.history_changed(true, true);
+    until(
+        || WARM_ORDER.iter().zip(&before).all(|(&(agg, w), was)| !Arc::ptr_eq(&snap(agg, w), was)),
+        "every window rebuilt",
+    )
+    .await;
+    assert_eq!(total_fills(&snap(Agg::Leaderboard, 2)), totals[2] + 1);
+    same_as_read_in_full(&store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A request before a window's first build waits for one and keeps it:
+/// the next is served from it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_before_a_windows_first_build_makes_it() {
+    let now = now_ms() as f64;
+    let (dir, _store) = stored_history("cold", now);
+    // Not started: no warmer.
+    let (source, _engine) = source_on(&dir.join("mpamm.db"), WARMING);
+    source.ready.store(true, Ordering::Relaxed);
+    let router = mpamm_api::router(source.clone());
+    assert!(WARM_ORDER.iter().all(|&(agg, w)| source.encoded(agg, LEADERBOARD_WINDOW_DAYS[w]).is_none()));
+    for path in ["/api/leaderboard?days=7", "/api/markout-curves?days=7"] {
+        let (status, etag, body) = raw(&router, path, "identity").await;
+        assert_eq!(status, 200);
+        let agg = if path.contains("curves") { Agg::Curves } else { Agg::Leaderboard };
+        let kept = source.encoded(agg, 7).expect("the request's build is kept");
+        assert_eq!((&body, etag.as_str()), (&kept.json, kept.etag.to_str().unwrap()), "{path}");
+        let (_, _, again) = raw(&router, path, "br").await;
+        assert_eq!(again, kept.br, "{path}: served from the build");
+        assert!(Arc::ptr_eq(&source.encoded(agg, 7).unwrap(), &kept));
+    }
+    // The publication of a window no build has made yet names the revision
+    // its build is then kept under.
+    let (_, manifest) = get(&router, "/api/leaderboard/publication?days=1").await;
+    let kept = source.leaderboard_encoded(1).expect("kept");
+    assert_eq!(manifest["url"], format!("/api/analytics/{}.json", kept.sha256));
+    assert_eq!(get(&router, "/api/leaderboard/publication?days=1").await.1, manifest);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -7,8 +7,9 @@
 //! only lowers coverage.
 
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use mpamm_registry::Registry;
 use mpamm_types::{
     curve_flow, Coverage, CurveFlow, CurveRoute, Fill, FillCategory, MarkoutCurveCell, MarkoutCurvesResponse, Side,
@@ -128,79 +129,233 @@ pub fn route_of<'a>(legs: impl IntoIterator<Item = RouteLeg<'a>>) -> CurveRoute 
     }
 }
 
-struct CellAcc<'a> {
-    venue_id: &'a str,
+/// A `CurveRow` borrowed, but for its id (the caller's order already
+/// reflects it): what [`CurvesBuilder`] reads of a row, from a `CurveRow` or
+/// straight from a database row being stepped.
+#[derive(Debug, Clone, Copy)]
+pub struct CurveRowRef<'a> {
+    pub ts: f64,
+    pub venue_id: &'a str,
+    pub market: &'a str,
+    pub category: FillCategory,
+    pub side: Side,
+    pub pool: &'a str,
+    pub usd: f64,
+    pub tx_hash: &'a str,
+    pub px_approx: bool,
+    pub curve: Option<&'a [Option<f64>]>,
+}
+
+impl<'a> From<&'a CurveRow> for CurveRowRef<'a> {
+    fn from(r: &'a CurveRow) -> Self {
+        CurveRowRef {
+            ts: r.ts,
+            venue_id: &r.venue_id,
+            market: &r.market,
+            category: r.category,
+            side: r.side,
+            pool: &r.pool,
+            usd: r.usd,
+            tx_hash: &r.tx_hash,
+            px_approx: r.px_approx,
+            curve: r.curve.as_deref(),
+        }
+    }
+}
+
+const N: usize = CURVE_OFFSETS_S.len();
+
+/// A cell's key: venue (by number), flow, route, category. Its parts can't
+/// contain each other's `|`, so the tuple is today's string key.
+type CellKey = (u32, CurveFlow, CurveRoute, FillCategory);
+
+struct CellAcc {
+    venue: u32,
     flow: CurveFlow,
     route: CurveRoute,
     category: FillCategory,
     fills: u64,
     usd: f64,
-    usd_bps: Vec<f64>,
+    usd_bps: [f64; N],
 }
 
-/// Aggregate one window of rows ascending by (ts, id). A transaction's fills
-/// share its block's timestamp, so each equal-ts run holds whole
-/// transactions; legs group by transaction within it.
-pub fn compute_markout_curves(rows: &[CurveRow], days: u32, now_ms: f64) -> MarkoutCurvesResponse {
-    let n = CURVE_OFFSETS_S.len();
-    // Cells and coverage in first-seen order (the key's parts can't contain
-    // each other's `|`, so the tuple is today's string key).
-    let mut cells: IndexMap<(&str, CurveFlow, CurveRoute, FillCategory), CellAcc> = IndexMap::new();
-    let mut coverage: IndexMap<&str, (u64, f64)> = IndexMap::new();
+/// One row of the current run, its strings in `CurvesBuilder::text`.
+struct Leg {
+    venue: u32,
+    market: Range<usize>,
+    pool: Range<usize>,
+    tx: Range<usize>,
+    side: Side,
+    category: FillCategory,
+    usd: f64,
+    px_approx: bool,
+    /// A complete curve's flow and points (pxApprox rows never need theirs).
+    curve: Option<(CurveFlow, [f64; N])>,
+}
 
-    for run in rows.chunk_by(|a, b| a.ts == b.ts) {
-        let mut by_tx: IndexMap<&str, Vec<&CurveRow>> = IndexMap::new();
-        for r in run {
-            by_tx.entry(r.tx_hash.as_str()).or_default().push(r);
+/// The markout curves of one window, built from its rows as they stream by
+/// ascending by (ts, id). Only the current run of one timestamp is held: a
+/// transaction's fills share its block's timestamp, so each run holds whole
+/// transactions, and legs group by transaction within it.
+pub struct CurvesBuilder {
+    days: u32,
+    now_ms: f64,
+    venues: IndexSet<String>,
+    run_ts: f64,
+    run: Vec<Leg>,
+    /// The run's markets, pools and transaction hashes, back to back.
+    text: String,
+    /// Cells and coverage in first-seen order.
+    cells: IndexMap<CellKey, CellAcc>,
+    coverage: IndexMap<u32, (u64, f64)>,
+}
+
+impl CurvesBuilder {
+    pub fn new(days: u32, now_ms: f64) -> Self {
+        CurvesBuilder {
+            days,
+            now_ms,
+            venues: IndexSet::new(),
+            run_ts: 0.0,
+            run: Vec::new(),
+            text: String::new(),
+            cells: IndexMap::new(),
+            coverage: IndexMap::new(),
         }
-        for legs in by_tx.values() {
-            let route = route_of(legs.iter().map(|r| r.leg()));
-            for r in legs.iter().filter(|r| !r.px_approx) {
-                let cov = coverage.entry(r.venue_id.as_str()).or_insert((0, 0.0));
-                cov.0 += 1;
-                cov.1 += r.usd;
-                let Some(curve) = complete(r.curve.as_deref()) else { continue };
-                let flow = curve_flow(curve).expect("a complete curve has a flow");
-                let c = cells.entry((r.venue_id.as_str(), flow, route, r.category)).or_insert_with(|| CellAcc {
-                    venue_id: &r.venue_id,
-                    flow,
-                    route,
-                    category: r.category,
-                    fills: 0,
-                    usd: 0.0,
-                    usd_bps: vec![0.0; n],
-                });
-                c.fills += 1;
-                c.usd += r.usd;
-                for (acc, v) in c.usd_bps.iter_mut().zip(curve) {
-                    *acc += r.usd * v.expect("complete");
+    }
+
+    /// The window's next row, after every row before it in (ts, id) order.
+    pub fn push(&mut self, r: CurveRowRef<'_>) {
+        if !self.run.is_empty() && r.ts != self.run_ts {
+            self.flush();
+        }
+        self.run_ts = r.ts;
+        let venue = match self.venues.get_index_of(r.venue_id) {
+            Some(i) => i,
+            None => self.venues.insert_full(r.venue_id.to_string()).0,
+        };
+        let mut put = |s: &str| {
+            let start = self.text.len();
+            self.text.push_str(s);
+            start..self.text.len()
+        };
+        let (market, pool, tx) = (put(r.market), put(r.pool), put(r.tx_hash));
+        let curve = complete(r.curve).filter(|_| !r.px_approx).map(|c| {
+            let flow = curve_flow(c).expect("a complete curve has a flow");
+            (flow, std::array::from_fn(|i| c[i].expect("complete")))
+        });
+        self.run.push(Leg {
+            venue: u32::try_from(venue).expect("fewer than 2^32 venues"),
+            market,
+            pool,
+            tx,
+            side: r.side,
+            category: r.category,
+            usd: r.usd,
+            px_approx: r.px_approx,
+            curve,
+        });
+    }
+
+    /// Adds the run's legs, transaction by transaction in first-seen order.
+    fn flush(&mut self) {
+        let CurvesBuilder { venues, run, text, cells, coverage, .. } = self;
+        let at = |r: &Range<usize>| &text[r.clone()];
+        if let [leg] = run.as_slice() {
+            // One leg is `Single`, as `route_of` would say.
+            add(cells, coverage, leg, CurveRoute::Single);
+        } else {
+            let mut by_tx: IndexMap<&str, Vec<&Leg>> = IndexMap::new();
+            for l in run.iter() {
+                by_tx.entry(at(&l.tx)).or_default().push(l);
+            }
+            for legs in by_tx.values() {
+                let route = match legs.as_slice() {
+                    [_] => CurveRoute::Single,
+                    _ => route_of(legs.iter().map(|l| RouteLeg {
+                        venue_id: &venues[l.venue as usize],
+                        pool: at(&l.pool),
+                        market: at(&l.market),
+                        side: l.side,
+                    })),
+                };
+                for l in legs {
+                    add(cells, coverage, l, route);
                 }
             }
         }
+        run.clear();
+        text.clear();
     }
 
-    MarkoutCurvesResponse {
-        days,
-        generated_at: now_ms,
-        offsets_s: CURVE_OFFSETS_S.to_vec(),
-        quiet_move_bps: CURVE_QUIET_MOVE_BPS,
-        cells: cells
-            .into_values()
-            .map(|c| MarkoutCurveCell {
-                venue_id: c.venue_id.to_string(),
-                flow: c.flow,
-                route: c.route,
-                category: c.category,
-                fills: c.fills,
-                usd: js::round_to(c.usd, 100.0),
-                usd_bps: c.usd_bps.into_iter().map(|v| js::round_to(v, 10.0)).collect(),
-            })
-            .collect(),
-        coverage: coverage
-            .into_iter()
-            .map(|(k, (fills, usd))| (k.to_string(), Coverage { fills, usd: js::round_to(usd, 100.0) }))
-            .collect::<BTreeMap<_, _>>(),
+    pub fn finish(mut self) -> MarkoutCurvesResponse {
+        if !self.run.is_empty() {
+            self.flush();
+        }
+        let venues = &self.venues;
+        MarkoutCurvesResponse {
+            days: self.days,
+            generated_at: self.now_ms,
+            offsets_s: CURVE_OFFSETS_S.to_vec(),
+            quiet_move_bps: CURVE_QUIET_MOVE_BPS,
+            cells: self
+                .cells
+                .into_values()
+                .map(|c| MarkoutCurveCell {
+                    venue_id: venues[c.venue as usize].clone(),
+                    flow: c.flow,
+                    route: c.route,
+                    category: c.category,
+                    fills: c.fills,
+                    usd: js::round_to(c.usd, 100.0),
+                    usd_bps: c.usd_bps.iter().map(|&v| js::round_to(v, 10.0)).collect(),
+                })
+                .collect(),
+            coverage: self
+                .coverage
+                .into_iter()
+                .map(|(k, (fills, usd))| {
+                    (venues[k as usize].clone(), Coverage { fills, usd: js::round_to(usd, 100.0) })
+                })
+                .collect::<BTreeMap<_, _>>(),
+        }
     }
+}
+
+/// One leg into the stats: pxApprox legs shape their transaction's route
+/// but never count, and a leg without a complete curve only counts in its
+/// venue's coverage.
+fn add(cells: &mut IndexMap<CellKey, CellAcc>, coverage: &mut IndexMap<u32, (u64, f64)>, l: &Leg, route: CurveRoute) {
+    if l.px_approx {
+        return;
+    }
+    let cov = coverage.entry(l.venue).or_insert((0, 0.0));
+    cov.0 += 1;
+    cov.1 += l.usd;
+    let Some((flow, points)) = &l.curve else { return };
+    let c = cells.entry((l.venue, *flow, route, l.category)).or_insert_with(|| CellAcc {
+        venue: l.venue,
+        flow: *flow,
+        route,
+        category: l.category,
+        fills: 0,
+        usd: 0.0,
+        usd_bps: [0.0; N],
+    });
+    c.fills += 1;
+    c.usd += l.usd;
+    for (acc, v) in c.usd_bps.iter_mut().zip(points) {
+        *acc += l.usd * v;
+    }
+}
+
+/// Aggregate one window of rows ascending by (ts, id).
+pub fn compute_markout_curves(rows: &[CurveRow], days: u32, now_ms: f64) -> MarkoutCurvesResponse {
+    let mut b = CurvesBuilder::new(days, now_ms);
+    for r in rows {
+        b.push(r.into());
+    }
+    b.finish()
 }
 
 #[cfg(test)]

@@ -1,6 +1,10 @@
 //! The REST routes of today's server, with their query parameters, status
 //! codes, cache headers and JSON. Bodies are `application/json;
 //! charset=utf-8` as Express writes them.
+//!
+//! The aggregations a source keeps encoded go out as they were built
+//! (`encoded`): the response the ETag and compression layers would have made
+//! of their JSON, with nothing serialized, hashed or compressed per request.
 
 use std::sync::Arc;
 
@@ -18,6 +22,7 @@ use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove
 use tower_http::compression::{CompressionLayer, CompressionLevel};
 use tower_http::cors::{AllowHeaders, Any, CorsLayer, Vary};
 
+use crate::encoded::EncodedSnapshot;
 use crate::gateway::{pump, Gateway};
 use crate::publications::Publications;
 use crate::query::{js_number, Query};
@@ -28,7 +33,7 @@ use crate::{etag, sse, ws, ApiConfig, ApiSource};
 const COMPRESS_THRESHOLD: u16 = 1024;
 /// Brotli quality 4, not 11: 11 spends far more CPU per request than the
 /// bytes it saves. (tower-http applies the level to gzip too.)
-const COMPRESS_LEVEL: i32 = 4;
+pub(crate) const COMPRESS_LEVEL: i32 = 4;
 /// `/api/fills` answers at most this many fills.
 const MAX_FILLS: f64 = 50_000.0;
 
@@ -97,8 +102,8 @@ async fn hsts_layer(enabled: bool, req: Request, next: Next) -> Response {
     res
 }
 
-fn json_bytes(status: StatusCode, body: Vec<u8>) -> Response {
-    let mut res = Response::new(Body::from(body));
+fn json_bytes(status: StatusCode, body: impl Into<Body>) -> Response {
+    let mut res = Response::new(body.into());
     *res.status_mut() = status;
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
     res
@@ -124,6 +129,105 @@ fn error(status: StatusCode, msg: &str) -> Response {
 
 fn with_header(mut res: Response, name: header::HeaderName, value: &'static str) -> Response {
     res.headers_mut().insert(name, HeaderValue::from_static(value));
+    res
+}
+
+/// The codings the compression layer sends, in its order of preference at
+/// equal q.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Coding {
+    Identity,
+    Deflate,
+    Gzip,
+    Br,
+}
+
+impl Coding {
+    /// What the compression layer would encode a body in for this request
+    /// (tower-http's negotiation): the highest q above 0, then br over gzip
+    /// over deflate over identity. A coding it doesn't send (`*` included)
+    /// or a q it can't read names nothing; nothing named is identity.
+    fn of(headers: &HeaderMap) -> Coding {
+        headers
+            .get_all(header::ACCEPT_ENCODING)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .filter_map(|part| {
+                let mut fields = part.splitn(2, ';');
+                let name = fields.next().unwrap_or("").trim();
+                let coding = [("gzip", Coding::Gzip), ("x-gzip", Coding::Gzip), ("deflate", Coding::Deflate)]
+                    .into_iter()
+                    .chain([("br", Coding::Br), ("identity", Coding::Identity)])
+                    .find_map(|(n, c)| name.eq_ignore_ascii_case(n).then_some(c))?;
+                let q = match fields.next() {
+                    Some(q) => q_value(q.trim())?,
+                    None => 1000,
+                };
+                Some((q, coding))
+            })
+            .filter(|(q, _)| *q > 0)
+            .max()
+            .map_or(Coding::Identity, |(_, c)| c)
+    }
+}
+
+/// tower-http's q-value, in thousandths: `q=` (or `Q=`), then 0 or 1,
+/// optionally a point and at most three digits, at most 1.
+fn q_value(s: &str) -> Option<u16> {
+    let mut chars = s.strip_prefix("q=").or_else(|| s.strip_prefix("Q="))?.chars();
+    let mut value = match chars.next()? {
+        '0' => 0,
+        '1' => 1000,
+        _ => return None,
+    };
+    match chars.next() {
+        None => return Some(value),
+        Some('.') => {}
+        Some(_) => return None,
+    }
+    let mut factor = 100;
+    for c in chars {
+        let digit = c.to_digit(10)? as u16;
+        if factor == 0 {
+            return None;
+        }
+        value += factor * digit;
+        factor /= 10;
+    }
+    (value <= 1000).then_some(value)
+}
+
+/// A response the source keeps encoded, as the ETag and compression layers
+/// would make it of its JSON: `304` for its tag, then brotli or gzip where
+/// the compression layer would choose them (from 1 KB, with its `Vary`),
+/// sent as built. Anything else is the JSON, for the compression layer to
+/// treat as any body (identity, or deflate, which no snapshot holds). The
+/// tag set here keeps the ETag layer from hashing the body again, and the
+/// `Content-Encoding` keeps the compression layer from compressing it again.
+fn encoded(snap: &EncodedSnapshot, headers: &HeaderMap) -> Response {
+    let fresh = snap.etag.to_str().is_ok_and(|tag| etag::request_fresh(headers, tag));
+    let mut res = if fresh {
+        let mut res = Response::new(Body::empty());
+        *res.status_mut() = StatusCode::NOT_MODIFIED;
+        res
+    } else {
+        let coding =
+            if snap.json.len() >= usize::from(COMPRESS_THRESHOLD) { Coding::of(headers) } else { Coding::Identity };
+        let (body, encoding) = match coding {
+            Coding::Br => (snap.br.clone(), Some("br")),
+            Coding::Gzip => (snap.gzip.clone(), Some("gzip")),
+            Coding::Deflate | Coding::Identity => (snap.json.clone(), None),
+        };
+        let mut res = json_bytes(StatusCode::OK, body);
+        if let Some(encoding) = encoding {
+            let h = res.headers_mut();
+            h.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+            h.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+        }
+        res
+    };
+    res.headers_mut().insert(header::ETAG, snap.etag.clone());
     res
 }
 
@@ -330,9 +434,12 @@ async fn publication(State(app): State<App>, RawQuery(raw): RawQuery) -> Respons
     if !app.source.ready() {
         return warming();
     }
-    let artifact = match app.source.leaderboard(days).await {
-        Ok(result) => app.publications.publish(result).await,
-        Err(e) => Err(e),
+    let artifact = match app.source.leaderboard_encoded(days) {
+        Some(snap) => Ok(app.publications.publish_encoded(days, snap)),
+        None => match app.source.leaderboard(days).await {
+            Ok(result) => app.publications.publish(result).await,
+            Err(e) => Err(e),
+        },
     };
     match artifact {
         Ok(a) => with_header(
@@ -383,12 +490,21 @@ async fn analytics(State(app): State<App>, Path(file): Path<String>, headers: He
         let mut res = Response::new(Body::empty());
         *res.status_mut() = StatusCode::NOT_MODIFIED;
         res
-    } else if accepts_gzip(&headers) {
-        let mut res = json_bytes(StatusCode::OK, artifact.gzip.to_vec());
-        res.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-        res
     } else {
-        json_bytes(StatusCode::OK, artifact.json.to_vec())
+        // brotli where the compression layer would choose it, else as
+        // Express negotiated gzip.
+        let (body, encoding) = if Coding::of(&headers) == Coding::Br {
+            (artifact.br.clone(), Some("br"))
+        } else if accepts_gzip(&headers) {
+            (artifact.gzip.clone(), Some("gzip"))
+        } else {
+            (artifact.json.clone(), None)
+        };
+        let mut res = json_bytes(StatusCode::OK, body);
+        if let Some(encoding) = encoding {
+            res.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+        }
+        res
     };
     let h = res.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
@@ -397,12 +513,15 @@ async fn analytics(State(app): State<App>, Path(file): Path<String>, headers: He
     res
 }
 
-async fn leaderboard(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
+async fn leaderboard(State(app): State<App>, RawQuery(raw): RawQuery, headers: HeaderMap) -> Response {
     let Some(days) = window(&Query::parse(raw.as_deref())) else {
         return error(StatusCode::BAD_REQUEST, &days_error());
     };
     if !app.source.ready() {
         return warming();
+    }
+    if let Some(snap) = app.source.leaderboard_encoded(days) {
+        return encoded(&snap, &headers);
     }
     match app.source.leaderboard(days).await {
         Ok(result) => ok(&result),
@@ -416,19 +535,21 @@ fn days_error() -> String {
 }
 
 /// Markout curves (−5 s → +15 s) per venue/flow/route/category cell.
-async fn markout_curves(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
+async fn markout_curves(State(app): State<App>, RawQuery(raw): RawQuery, headers: HeaderMap) -> Response {
     let Some(days) = window(&Query::parse(raw.as_deref())) else {
         return error(StatusCode::BAD_REQUEST, &days_error());
     };
     if !app.source.ready() {
         return warming();
     }
-    match app.source.markout_curves(days).await {
-        Ok(result) => {
-            with_header(ok(&result), header::CACHE_CONTROL, "public, max-age=0, s-maxage=30, must-revalidate")
-        }
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "aggregation failed"),
-    }
+    let res = match app.source.markout_curves_encoded(days) {
+        Some(snap) => encoded(&snap, &headers),
+        None => match app.source.markout_curves(days).await {
+            Ok(result) => ok(&result),
+            Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "aggregation failed"),
+        },
+    };
+    with_header(res, header::CACHE_CONTROL, "public, max-age=0, s-maxage=30, must-revalidate")
 }
 
 /// From memory, once the source has read it: before that an empty series

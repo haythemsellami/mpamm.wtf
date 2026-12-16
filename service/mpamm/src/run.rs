@@ -432,6 +432,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                         }
                         let marked: Vec<(String, Vec<Option<f64>>)> =
                             updates.iter().filter_map(|u| u.markouts.clone().map(|m| (u.id.clone(), m))).collect();
+                        let curved = updates.iter().any(|u| u.curve.is_some());
                         let r = writer
                             .run(move |st| {
                                 for u in &updates {
@@ -446,7 +447,12 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                             })
                             .await;
                         match r {
-                            Ok(()) => aging_source.on_markouts(&marked),
+                            Ok(()) => {
+                                aging_source.on_markouts(&marked);
+                                if curved {
+                                    aging_source.on_curves();
+                                }
+                            }
                             Err(e) => tracing::warn!("write markouts: {e}"),
                         }
                     }
