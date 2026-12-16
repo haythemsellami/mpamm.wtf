@@ -71,6 +71,8 @@ pub struct FakeSource {
     data: Mutex<FakeData>,
     tx: broadcast::Sender<StreamMessage>,
     depth: Mutex<HashMap<String, watch::Sender<Option<Arc<str>>>>>,
+    /// Per market and size (bits): its receivers are the quote demand.
+    quote_demand: Mutex<HashMap<(String, u64), watch::Sender<()>>>,
     pub calls: Calls,
 }
 
@@ -168,7 +170,13 @@ impl FakeSource {
             on_quotes: None,
         };
         let (tx, _) = broadcast::channel(4096);
-        Arc::new(FakeSource { data: Mutex::new(data), tx, depth: Mutex::new(HashMap::new()), calls: Calls::default() })
+        Arc::new(FakeSource {
+            data: Mutex::new(data),
+            tx,
+            depth: Mutex::new(HashMap::new()),
+            quote_demand: Mutex::new(HashMap::new()),
+            calls: Calls::default(),
+        })
     }
 
     /// Change what the fake answers.
@@ -193,6 +201,17 @@ impl FakeSource {
     /// Open depth watches of a market: the demand the source would compute for.
     pub fn depth_watchers(&self, market: &str) -> usize {
         self.depth_sender(market).receiver_count()
+    }
+
+    fn quote_sender(&self, market: &str, size_usd: f64) -> watch::Sender<()> {
+        let key = (market.to_string(), size_usd.to_bits());
+        self.quote_demand.lock().entry(key).or_insert_with(|| watch::channel(()).0).clone()
+    }
+
+    /// Open quote watches of a selection: the demand the source would quote
+    /// first on every block.
+    pub fn quote_watchers(&self, market: &str, size_usd: f64) -> usize {
+        self.quote_sender(market, size_usd).receiver_count()
     }
 }
 
@@ -364,6 +383,10 @@ impl ApiSource for FakeSource {
 
     fn watch_depth(&self, market: &str) -> watch::Receiver<Option<Arc<str>>> {
         self.depth_sender(market).subscribe()
+    }
+
+    fn watch_quotes(&self, market: &str, size_usd: f64) -> watch::Receiver<()> {
+        self.quote_sender(market, size_usd).subscribe()
     }
 
     fn messages(&self) -> broadcast::Receiver<StreamMessage> {

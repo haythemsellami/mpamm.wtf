@@ -363,6 +363,9 @@ struct Group {
     initial: Option<(String, Encoded)>,
     /// Dropping it ends the depth watch, which releases the source's demand.
     _stop: Option<oneshot::Sender<()>>,
+    /// A quote topic's demand: while held, every block quotes its
+    /// selection first.
+    _quotes: Option<watch::Receiver<()>>,
 }
 
 struct Core {
@@ -664,6 +667,10 @@ impl Core {
             stop = Some(tx);
             tokio::spawn(forward_depth(self.weak.clone(), key.clone(), id, rx, stop_rx));
         }
+        let quotes = match &topic {
+            StreamTopic::Quotes { market, size_usd, .. } => Some(self.source.watch_quotes(market, *size_usd)),
+            _ => None,
+        };
         Group {
             id,
             topic,
@@ -678,6 +685,7 @@ impl Core {
             flush_due: false,
             initial: None,
             _stop: stop,
+            _quotes: quotes,
         }
     }
 
@@ -1638,5 +1646,28 @@ mod tests {
         peer.subscribe(json!([]));
         other.subscribe(json!([]));
         wait_for(|| source.depth_watchers("MON/USDC") == 0).await;
+    }
+
+    /// A quote topic's group holds the selection's demand, as depth's does:
+    /// one watch per group, however many viewers share it, released with
+    /// the group's last viewer. Other topics take none.
+    #[tokio::test]
+    async fn a_quote_topic_holds_the_source_demand_while_subscribed() {
+        let source = source();
+        let gw = gateway(&source);
+        let quotes =
+            |baseline| json!({ "channel": "quotes", "market": "BTC/USDC", "sizeUsd": 100, "baseline": baseline });
+        let (peer, other) = (LocalPeer::new(&gw, false), LocalPeer::new(&gw, false));
+        peer.subscribe(json!([quotes(false), { "channel": "fill" }]));
+        assert_eq!(source.quote_watchers("BTC/USDC", 100.0), 1);
+        other.subscribe(json!([quotes(false)]));
+        assert_eq!(source.quote_watchers("BTC/USDC", 100.0), 1, "one group");
+        other.subscribe(json!([quotes(true)]));
+        assert_eq!(source.quote_watchers("BTC/USDC", 100.0), 2, "the baseline topic is a group of its own");
+        assert_eq!(source.quote_watchers("BTC/USDC", 1000.0), 0);
+        peer.subscribe(json!([{ "channel": "fill" }]));
+        assert_eq!(source.quote_watchers("BTC/USDC", 100.0), 1);
+        other.subscribe(json!([]));
+        assert_eq!(source.quote_watchers("BTC/USDC", 100.0), 0);
     }
 }

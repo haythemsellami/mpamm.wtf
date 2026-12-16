@@ -153,6 +153,14 @@ pub trait ApiSource: Send + Sync + 'static {
     /// and dropping the last receiver is the signal to stop it.
     fn watch_depth(&self, market: &str) -> watch::Receiver<Option<Arc<str>>>;
 
+    /// Quote demand: while the receiver is held, every block quotes the
+    /// selection first, and its frame waits for it. The stream holds one
+    /// for each quote topic with subscribers; REST never takes one.
+    /// Dropping the receiver releases the demand.
+    fn watch_quotes(&self, _market: &str, _size_usd: f64) -> watch::Receiver<()> {
+        watch::channel(()).1
+    }
+
     /// Live updates: state, quote frames, fills, volume and gas (and their
     /// resyncs). The gateway reads one receiver for the life of the router.
     fn messages(&self) -> broadcast::Receiver<StreamMessage>;
