@@ -195,6 +195,10 @@ enum Cmd {
         prices: PathBuf,
         #[arg(long, env = "RPC_URL", default_value = "http://127.0.0.1:8080")]
         rpc: String,
+        /// The EVM's threads (default: `evm_threads` as
+        /// service/deploy/mpamm.toml ships it).
+        #[arg(long)]
+        evm_threads: Option<usize>,
     },
     /// Depth curves for one market at one block (reads pinned to its hash)
     /// with a frozen reference, as the service computes them, printed as
@@ -695,8 +699,8 @@ async fn main() {
         }
         Cmd::CapturePrices { secs, rpc, out } => capture_prices(secs, &rpc, &out).await,
         Cmd::QuoteAt { venue, block, prices, rpc } => quote_at(&venue, block, &prices, &rpc).await,
-        Cmd::EvmParity { venues, block, prices, rpc } => {
-            evm_parity::run(evm_parity::Args { venues: &venues, block, prices: &prices, rpc: &rpc }).await
+        Cmd::EvmParity { venues, block, prices, rpc, evm_threads } => {
+            evm_parity::run(evm_parity::Args { venues: &venues, block, prices: &prices, rpc: &rpc, evm_threads }).await
         }
         Cmd::VerifyVenue { venue, rpc, span, warm_secs } => match verify::verify(&venue, &rpc, span, warm_secs).await {
             Ok(r) => {

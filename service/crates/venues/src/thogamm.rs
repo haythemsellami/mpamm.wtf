@@ -250,14 +250,34 @@ enum CoolKind {
     SideOff,
 }
 
+impl CoolKind {
+    /// The revert reason it is.
+    fn reason(self) -> &'static str {
+        match self {
+            CoolKind::Balance => "maker: balance",
+            CoolKind::SideOff => "maker: side off",
+        }
+    }
+}
+
 /// A refused leg.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CoolEntry {
     /// The block it is probed again at.
     until: u64,
     kind: CoolKind,
-    /// Refusals in a row (an answer clears the entry).
+    /// Refusals in a row (an answer ends them).
     streak: u32,
+    /// The block it was refused at.
+    at: u64,
+}
+
+/// What the maker last said of a leg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Said {
+    /// It answered, at this block.
+    Answered(u64),
+    Refused(CoolEntry),
 }
 
 /// The legs the maker refused, by market, side (`[buy, sell]`) and size
@@ -268,48 +288,77 @@ struct CoolEntry {
 /// inventory arrives or the side is on again. A leg refused at its re-probe
 /// too comes back 25–49 blocks later, spread by a hash of the leg: hundreds
 /// refused at one block would otherwise all come back at one block, every
-/// 25th, for as long as they are refused (1,224 calls in one batch).
+/// 25th, for as long as they are refused (1,224 calls in one batch). Each
+/// leg's newest answer is kept too: quote and depth jobs overlap, and a
+/// refusal one of them found at an older block can land after another
+/// found an answer.
 #[derive(Debug, Clone, Default)]
-struct Cooling(HashMap<String, [HashMap<u64, CoolEntry>; 2]>);
+struct Cooling(HashMap<String, [HashMap<u64, Said>; 2]>);
 
 impl Cooling {
-    /// Whether a leg sits out `block`: it is cooling, or a smaller size of
-    /// its side is, refused "maker: balance".
-    fn sits_out(&self, market: &str, size: f64, sell: bool, block: u64) -> bool {
-        let Some(sides) = self.0.get(market) else { return false };
-        sides[usize::from(sell)].iter().any(|(bits, e)| {
-            e.until > block
-                && (*bits == size.to_bits() || (e.kind == CoolKind::Balance && f64::from_bits(*bits) < size))
+    /// The refusal a leg sits out `block` for: its own, or a smaller size's
+    /// of its side refused "maker: balance".
+    fn held_by(&self, market: &str, size: f64, sell: bool, block: u64) -> Option<CoolKind> {
+        let sides = self.0.get(market)?;
+        sides[usize::from(sell)].iter().find_map(|(bits, said)| match said {
+            Said::Refused(e)
+                if e.until > block
+                    && (*bits == size.to_bits() || (e.kind == CoolKind::Balance && f64::from_bits(*bits) < size)) =>
+            {
+                Some(e.kind)
+            }
+            _ => None,
         })
     }
 
+    /// Whether a leg sits out `block` (`held_by`).
+    #[cfg(test)]
+    fn sits_out(&self, market: &str, size: f64, sell: bool, block: u64) -> bool {
+        self.held_by(market, size, sell, block).is_some()
+    }
+
     /// A leg's answer at `block` (`refused`: the refusal it was, `None`: an
-    /// answer, which clears it). A refusal of a leg still cooling (another
-    /// job reached it first) changes nothing.
+    /// answer, which ends its cooling). Only the newest block counts: a
+    /// refusal at or before the leg's last answer changes nothing, nor does
+    /// an answer from before its refusal. A refusal of a leg still cooling
+    /// (another job reached it first) changes nothing either.
     fn answered(&mut self, market: &str, size: f64, sell: bool, refused: Option<CoolKind>, block: u64) {
-        let bits = size.to_bits();
-        let Some(kind) = refused else {
-            if let Some(sides) = self.0.get_mut(market) {
-                sides[usize::from(sell)].remove(&bits);
-            }
-            return;
-        };
-        let side = &mut self.0.entry(market.to_string()).or_default()[usize::from(sell)];
-        let prior = side.get(&bits).copied();
-        if prior.is_some_and(|e| e.until > block) {
-            return;
+        if !self.0.contains_key(market) {
+            self.0.insert(market.to_string(), Default::default());
         }
-        let streak = prior.map_or(0, |e| e.streak);
-        let spread = if streak == 0 { 0 } else { stagger(market, bits, sell, streak) };
-        side.insert(bits, CoolEntry { until: block + COOL_BLOCKS + spread, kind, streak: streak.saturating_add(1) });
+        let side = &mut self.0.get_mut(market).expect("just inserted")[usize::from(sell)];
+        let bits = size.to_bits();
+        let prior = side.get(&bits).copied();
+        let said = match (refused, prior) {
+            (None, Some(Said::Answered(at))) => Said::Answered(at.max(block)),
+            (None, Some(Said::Refused(e))) if e.at > block => return,
+            (None, _) => Said::Answered(block),
+            (Some(_), Some(Said::Answered(at))) if at >= block => return,
+            (Some(_), Some(Said::Refused(e))) if e.until > block => return,
+            (Some(kind), prior) => {
+                let streak = match prior {
+                    Some(Said::Refused(e)) => e.streak,
+                    _ => 0,
+                };
+                let spread = if streak == 0 { 0 } else { stagger(market, bits, sell, streak) };
+                let until = block + COOL_BLOCKS + spread;
+                Said::Refused(CoolEntry { until, kind, streak: streak.saturating_add(1), at: block })
+            }
+        };
+        side.insert(bits, said);
     }
 
     /// Drops the legs past their re-probe by `COOL_BLOCKS` or more (a market
     /// delisted, a size no longer asked, a leg failing another way): until
-    /// then a leg refused at its re-probe still counts its streak.
+    /// then a leg refused at its re-probe still counts its streak. An answer
+    /// is kept as long, past any job that could still land.
     fn prune(&mut self, block: u64) {
+        let kept = |said: &Said| match said {
+            Said::Answered(at) => at + COOL_BLOCKS > block,
+            Said::Refused(e) => e.until + COOL_BLOCKS > block,
+        };
         for sides in self.0.values_mut() {
-            sides.iter_mut().for_each(|side| side.retain(|_, e| e.until + COOL_BLOCKS > block));
+            sides.iter_mut().for_each(|side| side.retain(|_, said| kept(said)));
         }
         self.0.retain(|_, sides| sides.iter().any(|side| !side.is_empty()));
     }
@@ -332,12 +381,10 @@ pub struct Thogamm {
 /// balance\b/` matched it: "maker: balanced" is not one.
 fn refusal(e: &VenueError) -> Option<CoolKind> {
     let text = quote_health::revert_text(e)?;
-    [("maker: balance", CoolKind::Balance), ("maker: side off", CoolKind::SideOff)].into_iter().find_map(
-        |(reason, kind)| {
-            let rest = text.strip_prefix(reason)?;
-            (!rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(kind)
-        },
-    )
+    [CoolKind::Balance, CoolKind::SideOff].into_iter().find(|k| {
+        text.strip_prefix(k.reason())
+            .is_some_and(|rest| !rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'))
+    })
 }
 
 /// Wall-clock milliseconds, today's `Date.now()`.
@@ -582,6 +629,8 @@ impl Venue for Thogamm {
         }
         let mut legs = Vec::new();
         let mut calls = Vec::new();
+        // The refusals legs sit out for.
+        let mut held: Vec<CoolKind> = Vec::new();
         {
             let mut cooling = self.cooling.lock();
             cooling.prune(block);
@@ -595,7 +644,10 @@ impl Venue for Thogamm {
                 }
                 for &size in sizes_usd {
                     for sell in [true, false] {
-                        if cooling.sits_out(&m.market, size, sell, block) {
+                        if let Some(kind) = cooling.held_by(&m.market, size, sell, block) {
+                            if !held.contains(&kind) {
+                                held.push(kind);
+                            }
                             continue;
                         }
                         let (input, in_dec, in_usd, output) = if sell {
@@ -621,7 +673,18 @@ impl Venue for Thogamm {
             }
         }
         if calls.is_empty() {
-            return Ok(Vec::new());
+            // Every leg it would ask sits out, refused: an outage of what was
+            // asked (a depth pass on those markets alone), as if each had
+            // reverted again.
+            if held.is_empty() {
+                return Ok(Vec::new());
+            }
+            let why: Vec<String> = held.iter().map(|k| format!("\"{}\"", k.reason())).collect();
+            return Err(VenueError::Chain(format!(
+                "{} quotes unavailable — every leg sits out, refused with {} (asked again once its cooling ends)",
+                meta().name,
+                why.join(" or ")
+            )));
         }
         let res = quote_many(cx.exec, &calls, cx.block).await?;
         // The maker switched off reverts every leg "maker: paused" (block
@@ -795,8 +858,16 @@ mod tests {
         assert_eq!(POOL_LABEL, format!("thogamm {}", &addr_hex(&to_addr(PROXY))[..10]));
     }
 
+    /// A leg's refusal, if what the maker last said of it was one.
+    fn refused(c: &Cooling, market: &str, size: f64, sell: bool) -> Option<CoolEntry> {
+        match c.0.get(market)?[usize::from(sell)].get(&size.to_bits())? {
+            Said::Refused(e) => Some(*e),
+            Said::Answered(_) => None,
+        }
+    }
+
     fn until(c: &Cooling, market: &str, size: f64, sell: bool) -> Option<u64> {
-        c.0.get(market)?[usize::from(sell)].get(&size.to_bits()).map(|e| e.until)
+        refused(c, market, size, sell).map(|e| e.until)
     }
 
     /// The first block a cooling leg is probed at again.
@@ -832,8 +903,7 @@ mod tests {
         assert!(back.iter().all(|at| (again + COOL_BLOCKS..again + 2 * COOL_BLOCKS).contains(at)), "{back:?}");
         let distinct: HashSet<u64> = back.iter().copied().collect();
         assert!(distinct.len() >= legs.len() / 3, "{back:?}");
-        let streaks: Vec<u32> =
-            legs.iter().map(|(m, s, sell)| c.0[m][usize::from(*sell)][&s.to_bits()].streak).collect();
+        let streaks: Vec<u32> = legs.iter().map(|(m, s, sell)| refused(&c, m, *s, *sell).unwrap().streak).collect();
         assert!(streaks.iter().all(|n| *n == 2), "{streaks:?}");
         // The spread is the leg's own: the same leg and streak, the same block.
         let (m, s, sell) = &legs[0];
@@ -861,7 +931,7 @@ mod tests {
         assert!(!out(&c, 1_000.0, false, b + COOL_BLOCKS) && !out(&c, 10_000.0, false, b + COOL_BLOCKS));
         c.answered(m, 1_000.0, false, None, b + COOL_BLOCKS);
         assert!(!out(&c, 10_000.0, false, b + COOL_BLOCKS + 1));
-        assert_eq!(until(&c, m, 1_000.0, false), None, "an answer clears the leg");
+        assert_eq!(until(&c, m, 1_000.0, false), None, "an answer ends its cooling");
     }
 
     #[test]
@@ -899,8 +969,8 @@ mod tests {
         // A depth pass at the same block, or one block behind, finds it too.
         c.answered(m, 100.0, true, Some(CoolKind::Balance), b);
         c.answered(m, 100.0, true, Some(CoolKind::SideOff), b - 1);
-        let e = c.0[m][1][&100f64.to_bits()];
-        assert_eq!(e, CoolEntry { until: b + COOL_BLOCKS, kind: CoolKind::Balance, streak: 1 });
+        let e = refused(&c, m, 100.0, true);
+        assert_eq!(e, Some(CoolEntry { until: b + COOL_BLOCKS, kind: CoolKind::Balance, streak: 1, at: b }));
     }
 
     #[test]
@@ -914,13 +984,27 @@ mod tests {
         // Kept for a while past its re-probe (its streak counts if it is
         // refused then), dropped after.
         c.prune(due + COOL_BLOCKS - 1);
-        assert_eq!(c.0[m][1][&100f64.to_bits()].streak, 2);
+        assert_eq!(refused(&c, m, 100.0, true).unwrap().streak, 2);
         c.prune(due + COOL_BLOCKS);
         assert!(c.0.is_empty(), "both legs dropped, and their markets: {:?}", c.0);
         // Refused again after that: a first refusal.
         let at = due + COOL_BLOCKS;
         c.answered(m, 100.0, true, Some(CoolKind::SideOff), at);
         assert_eq!(until(&c, m, 100.0, true), Some(at + COOL_BLOCKS));
+    }
+
+    #[test]
+    fn a_refusal_from_an_older_block_never_undoes_a_newer_answer() {
+        let (m, b) = ("XAUt/USDC", 5_000);
+        let mut c = Cooling::default();
+        c.answered(m, 1_000.0, false, None, b);
+        c.answered(m, 1_000.0, false, Some(CoolKind::Balance), b - 1);
+        assert!(!c.sits_out(m, 1_000.0, false, b + 1));
+        assert!(!c.sits_out(m, 10_000.0, false, b + 1));
+        // Nor an answer from before a newer refusal.
+        c.answered(m, 1_000.0, false, Some(CoolKind::Balance), b + 1);
+        c.answered(m, 1_000.0, false, None, b);
+        assert!(c.sits_out(m, 10_000.0, false, b + 2));
     }
 
     #[test]

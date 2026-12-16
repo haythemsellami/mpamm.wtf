@@ -302,7 +302,8 @@ impl Net {
         let evm = Evm::new(
             mirror.clone(),
             Some(node.clone() as Arc<dyn CallExecutor>),
-            EvmConfig { threads: 2, shadow_sample: sample },
+            // One thread a pool.
+            EvmConfig { threads: 3, shadow_sample: sample },
             move |m| seen.lock().push(m.clone()),
         );
         let net =
@@ -1431,6 +1432,14 @@ async fn a_quote_batch_with_more_than_64_calls_to_run_runs_them_on_the_bulk_thre
     let p4 = net.propose(4, 3, 1003, &[]);
     assert_eq!(exec.call_batch(&again, p4).await.unwrap(), vec![returns(word(0)); 65]);
     assert_eq!(ran(), (fast + 65, bulk + 65, depth));
+
+    // Below 3 threads, one pool runs every batch: a long one, and a depth
+    // pass.
+    let one = Evm::new(net.mirror.clone(), None, EvmConfig { threads: 2, shadow_sample: 0.0 }, |_| {});
+    assert_eq!(one.executor("v").call_batch(&slots(400, 65), p4).await.unwrap(), vec![returns(word(0)); 65]);
+    assert_eq!(one.depth_executor("v").call_batch(&slots(500, 3), p4).await.unwrap(), vec![returns(word(0)); 3]);
+    let p = one.view().pools;
+    assert_eq!([p.fast.calls, p.bulk.calls, p.depth.calls], [68, 0, 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1513,14 +1522,21 @@ async fn depth_passes_share_their_venues_answers_on_threads_of_their_own() {
 }
 
 #[test]
-fn quote_threads_split_between_the_fast_and_bulk_pools_and_depth_passes_get_their_own() {
+fn the_threads_given_split_between_the_three_pools_and_below_3_make_one() {
     let net = Net::new(World::default(), &[], 0.0, default_answer());
-    for (threads, pools) in
-        [(1, [1, 1, 1]), (2, [1, 1, 1]), (3, [2, 1, 1]), (4, [2, 2, 2]), (6, [3, 3, 2]), (8, [4, 4, 2])]
-    {
+    for (threads, pools) in [
+        (1, [1, 0, 0]),
+        (2, [2, 0, 0]),
+        (3, [1, 1, 1]),
+        (4, [1, 2, 1]),
+        (5, [2, 2, 1]),
+        (6, [2, 3, 1]),
+        (8, [3, 4, 1]),
+        (12, [4, 6, 2]),
+    ] {
         let evm = Evm::new(net.mirror.clone(), None, EvmConfig { threads, shadow_sample: 0.0 }, |_| {});
         let v = evm.view();
         assert_eq!([v.pools.fast.threads, v.pools.bulk.threads, v.pools.depth.threads], pools, "{threads}");
-        assert_eq!(v.threads, pools.iter().sum::<usize>());
+        assert_eq!(v.threads, threads);
     }
 }

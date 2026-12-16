@@ -508,6 +508,53 @@ async fn a_switched_off_side_sits_out_but_every_side_off_is_still_an_outage() {
     assert_eq!(exec.sizes(), [all; 3]);
 }
 
+/// Prices every token, and has a mid for one market only: a depth pass's
+/// frame.
+struct Only(&'static str);
+
+impl Pricer for Only {
+    fn usd_per_token(&self, _: &str) -> f64 {
+        0.0207
+    }
+    fn usd_for_token(&self, _: &str, _: f64) -> f64 {
+        0.0
+    }
+    fn pair_mid(&self, m: &str) -> f64 {
+        if m == self.0 {
+            0.0207
+        } else {
+            0.0
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_depth_pass_on_a_market_whose_every_side_is_off_still_names_why() {
+    let (wmon, usdt0) = (token("WMON"), token("USDT0"));
+    let exec = InProcess::new(move |c| {
+        let pair = [c.tokenIn, c.tokenOut];
+        if pair.contains(&wmon) && pair.contains(&usdt0) {
+            Err("maker: side off")
+        } else {
+            Ok(U256::from(1u8))
+        }
+    });
+    let v = venue(&LIVE);
+    // Other markets answer: MON/USDT0 cools.
+    exec.quote(&v, &[100.0, 1_000.0], BLOCK).await.unwrap();
+    let cx = QuoteCx {
+        exec: &exec,
+        registry: reg(),
+        pricer: &Only("MON/USDT0"),
+        block: BlockRef { number: BLOCK + 1, id: [0; 32], hash: hash_of(BLOCK + 1) },
+    };
+    match v.quote(&cx, &[100.0, 1_000.0]).await {
+        Ok(rows) => panic!("{} rows and no reason", rows.len()),
+        Err(VenueError::Chain(msg)) => assert!(msg.contains("maker: side off"), "{msg}"),
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
 /// A leg's USD size, as `Flat` prices every token ($0.0207).
 fn usd_size(c: &makerQuoteExactInputCall) -> u64 {
     let (_, t) = reg().token_by_address(&c.tokenIn.into_array()).unwrap();

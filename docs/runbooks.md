@@ -33,7 +33,7 @@ the ring).
 | `ring_lag` | The reader trails the ring by 500k events (the ring holds ~2^21) | The reader's core is starved: check the CPU pin (`reader_cpu`) and what else runs there |
 | `unrepaired_gap` | A block the ring lost can't be read over RPC | Read `pipeline.held`. A block older than the node's history (it starts at its last state sync) needs the archive URL (`archive_url_env`). The pipeline holds; it never skips |
 | `no_final_commit` | Nothing committed for 3 s | With `node_behind`: the node. Alone: read `pipeline.held` and the notes (a venue `NotReady` asks for a rediscovery at once, then holds) |
-| `venue_outage` | A venue published no quote in a minute | The message counts the minute's jobs. `failed`: `quotes.<venue>.lastError` names the cause (a revert names its reason; a `state mirror warming …` or `state mirror has no view …` reason means the mirror can't answer it yet, see *In-process quoting*). Only `late` (past the deadline) or `busy` (its previous job still running): no error, its calls are too slow for the deadline. Time it alone in process with `mpamm-tools evm-parity --venues <id>` (`evmRunMs`), and check CPU contention on the EVM's threads (`evm_threads`). Its trades still decode |
+| `venue_outage` | A venue published no quote in a minute | The message counts the minute's jobs. `failed`: `quotes.<venue>.lastError` names the cause (a revert names its reason; a `state mirror warming …` or `state mirror has no view …` reason means the mirror can't answer it yet, see *In-process quoting*). Only `late` (past the deadline) or `busy` (its previous job still running): no error, its calls are too slow for the deadline. Time it alone in process with `mpamm-tools evm-parity --venues <id>`: `evmRunMs` is its batch on the threads the service runs it on (the shipped `evm_threads`; more than 64 calls on the bulk threads). Slower live than that is contention: `top -H` shows the EVM's threads by pool (`evm-fast-*`, `evm-bulk-*`, `evm-depth-*`), and they share the node's cores. Its trades still decode |
 | `evm_mismatch` | The shadow check (`evm_shadow_sample`, off by default) saw a call or storage read answered in process differ from the local node's answer (`quote.evm.mismatch`) | Never a 503, and the venue keeps quoting in process, so its quotes may be wrong. Read `evm.mismatches` on health (block, read, both answers) and see *In-process quoting* |
 | `replication_down` | The database isn't being copied off the host: replication off (no replica URL), the copier down for 30 s, a copier error in the last minute with no recovery since, or its position (or uploads) still for 2 min while the store commits | Read `replication` on health (`lastExit`, `lastError`) and the `replication.warn` notes. Never a 503: quotes and trades carry on. See *Replication and restore* |
 | `aggregation_stale` | A window's leaderboard or markout curves haven't been rebuilt in three of its rolls (3 min; 6 min for the 30-day curves): its rebuilds keep failing, so its route answers from the last build, with a `generatedAt` that stops moving | The message names the window, and `aggregationAgeMs` on health gives every window's age (`null`: never built). The cause is in the `aggregation … over N day(s): …` warning, in the notes and the log. Never a 503: quotes and trades carry on |
@@ -154,14 +154,16 @@ curl -s 127.0.0.1:8787/api/health | jq '.evm | {shadowSample, pools, mirror: (.m
 - `evm.mirror.invalidations` and `lastInvalidation` count and name what the mirror lost (a
   ring gap, a record error, a final block the ring couldn't deliver, fallback mode).
   Nothing to do: quotes resume once the next final block seeds it.
-- `evm_threads` (4 by default, 6 in `service/deploy/mpamm.toml`) sizes the EVM's quote
-  threads: the fast pool starts every batch and runs those with 64 calls or fewer to run,
-  and the bulk pool runs the calls of longer ones, so one venue's long batch never holds up
-  the rest. Depth passes run on a pool of 2 of their own. `evm.pools` gives each pool's
-  `threads` and `calls` run. A pass past its deadline stops at its next read, and one pass
-  per venue at a time reads state the mirror doesn't follow yet (another job's calls that
-  need it count in `unserved` and `cold`), so warming never stacks reads of the node on the
-  threads.
+- `evm_threads` (4 by default, 6 in `service/deploy/mpamm.toml`) is every EVM thread, in
+  three pools: the fast pool starts every batch and runs those with 64 calls or fewer to
+  run, the bulk pool (half the threads) runs the calls of longer ones, so one venue's long
+  batch never holds up the rest, and the depth pool (a sixth, one at least) runs depth
+  passes. 6 runs 2 fast, 3 bulk and 1 depth; below 3, one pool runs everything.
+  `evm.pools` gives each pool's `threads` and `calls` run. The threads share the node's
+  cores, so raising `evm_threads` takes CPU from the node. A pass past its deadline stops at
+  its next read, and one pass per venue at a time reads state the mirror doesn't follow yet
+  (another job's calls that need it count in `unserved` and `cold`), so warming never stacks
+  reads of the node on the threads.
 
 To check venues against the node (a new venue, an engine or node upgrade, a quote that
 looks wrong), quote them at the newest final block both ways. `evm-parity` compares every

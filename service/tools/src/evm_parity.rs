@@ -14,6 +14,10 @@
 //! would be live), until every call is answered in process. Each venue is
 //! discovered fresh for each quote, so a cooldown one quote sets can't
 //! change the other's calls.
+//!
+//! The EVM runs as many threads as the service ships with, so a venue's
+//! `evmRunMs` is its batch on the pool production runs it on (the bulk pool
+//! past 64 calls).
 
 use std::{
     collections::HashMap,
@@ -39,6 +43,22 @@ pub struct Args<'a> {
     pub block: u64,
     pub prices: &'a Path,
     pub rpc: &'a str,
+    /// The EVM's threads; `None`: as the service ships.
+    pub evm_threads: Option<usize>,
+}
+
+/// `evm_threads` in `service/deploy/mpamm.toml`, which deploy.sh installs.
+fn shipped_evm_threads() -> Result<usize, String> {
+    #[derive(serde::Deserialize)]
+    struct File {
+        service: Service,
+    }
+    #[derive(serde::Deserialize)]
+    struct Service {
+        evm_threads: usize,
+    }
+    let f: File = toml::from_str(include_str!("../../deploy/mpamm.toml")).map_err(|e| e.to_string())?;
+    Ok(f.service.evm_threads)
 }
 
 /// The block as the ring would describe it.
@@ -273,8 +293,17 @@ pub async fn run(a: Args<'_>) -> Result<(), String> {
     };
     let mirror = StateMirror::new(watch.clone(), Arc::new(fetch), registry.tokens.values().map(|t| t.address_bytes()));
     let node: Arc<dyn CallExecutor> = Arc::new(Chunked(RpcExecutor::new(rpc.clone())));
-    // As the service quotes: no node behind the executor.
-    let evm = Evm::new(mirror.clone(), None, EvmConfig { threads: 4, shadow_sample: 0.0 }, |_| {});
+    // As the service quotes: no node behind the executor, and its threads.
+    let threads = match a.evm_threads {
+        Some(t) => t,
+        None => shipped_evm_threads()?,
+    };
+    let evm = Evm::new(mirror.clone(), None, EvmConfig { threads, shadow_sample: 0.0 }, |_| {});
+    let pools = evm.view().pools;
+    eprintln!(
+        "in process on {threads} EVM thread(s): {} fast, {} bulk, {} depth",
+        pools.fast.threads, pools.bulk.threads, pools.depth.threads
+    );
     let seed = || mirror.apply(&h.finalized(watch.load().watch_gen));
     seed();
     let ids: Vec<String> = if a.venues.is_empty() {

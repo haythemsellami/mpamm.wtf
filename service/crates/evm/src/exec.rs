@@ -21,9 +21,10 @@
 //!   state waits on the node for each read: a pass whose caller stopped
 //!   waiting (a quote deadline) stops at its next call or read, and one pass
 //!   per venue at a time reads unfollowed state.
-//! - Three pools, by the kind of batch and never by venue: every quote batch
-//!   starts on the fast threads (its look-up of last answers, storage reads)
-//!   and a short one runs there whole; a long one (more than
+//! - Three pools, by the kind of batch and never by venue, splitting the
+//!   threads the service is given (`pool_sizes`): every quote batch starts
+//!   on the fast threads (its look-up of last answers, storage reads) and a
+//!   short one runs there whole; a long one (more than
 //!   `BULK_HANDOFF_THRESHOLD` calls) hands its calls to the bulk threads, so
 //!   one venue's 500-call batch never holds up everyone else's 8 to 40.
 //!   Depth passes run on threads of their own, with their venue's answers
@@ -85,26 +86,25 @@ const MISMATCHES_KEPT: usize = 20;
 const STACK_BYTES: usize = 16 << 20;
 
 pub struct EvmConfig {
-    /// The quote threads, split between the fast and the bulk pool; depth
-    /// passes get threads of their own (`pool_sizes`).
+    /// The EVM's threads, all of them: they share the host's cores with the
+    /// node (`pool_sizes`).
     pub threads: usize,
     /// The fraction of batches answered in process that the shadow check
     /// asks the node too (0 to 1; none without a node).
     pub shadow_sample: f64,
 }
 
-/// The fast, bulk and depth pools' threads for `threads` quote threads:
-/// from 4 the quote pools split them (2 each at least) and depth passes get
-/// 2 more; below 4 the fast pool takes half (rounded up) and the others
-/// one each.
+/// The fast, bulk and depth pools' threads for `threads` EVM threads, which
+/// they add up to: the bulk pool takes half (rounded down), depth passes a
+/// sixth (one at least) and the fast pool the rest, so 6 runs 2, 3 and 1.
+/// Below 3 there are too few to split: the fast pool takes them all and runs
+/// every batch, long or depth, as one pool did before the split.
 fn pool_sizes(threads: usize) -> [usize; 3] {
-    if threads >= 4 {
-        let fast = threads / 2;
-        [fast, threads - fast, 2]
-    } else {
-        let fast = threads.div_ceil(2).max(1);
-        [fast, threads.saturating_sub(fast).max(1), 1]
+    if threads < 3 {
+        return [threads.max(1), 0, 0];
     }
+    let (bulk, depth) = (threads / 2, (threads / 6).max(1));
+    [threads - bulk - depth, bulk, depth]
 }
 
 /// What every venue's executor shares: the mirror, the threads, and the
@@ -114,12 +114,13 @@ pub struct Evm {
     /// What the shadow check asks; it never answers a quote.
     node: Option<Arc<dyn CallExecutor>>,
     /// Where every quote batch starts (its look-up of last answers, storage
-    /// reads), and where a short one runs whole.
+    /// reads), and where a short one runs whole; below 3 threads, every
+    /// batch.
     fast: Pool,
-    /// The calls of a long quote batch.
-    bulk: Pool,
-    /// Depth passes, whole.
-    depth: Pool,
+    /// The calls of a long quote batch (none below 3 threads).
+    bulk: Option<Pool>,
+    /// Depth passes, whole (none below 3 threads).
+    depth: Option<Pool>,
     /// Passes on the threads now, in every pool.
     passes: AtomicUsize,
     /// Set at shutdown: every pass stops, and later batches fail `NotReady`.
@@ -277,7 +278,7 @@ pub struct VenueView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvmView {
-    /// Threads in all three pools.
+    /// Threads in every pool (`EvmConfig::threads`).
     pub threads: usize,
     pub pools: EvmPools,
     /// The shadow check's sample (0 without a node: nothing is checked).
@@ -291,11 +292,13 @@ pub struct EvmView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvmPools {
-    /// Where every quote batch starts, and where a short one runs.
+    /// Where every quote batch starts, and where a short one runs; below 3
+    /// threads, the one pool.
     pub fast: PoolView,
-    /// The calls of quote batches longer than `BULK_HANDOFF_THRESHOLD`.
+    /// The calls of quote batches longer than `BULK_HANDOFF_THRESHOLD` (0
+    /// threads below 3: the fast pool runs them).
     pub bulk: PoolView,
-    /// Depth passes.
+    /// Depth passes (0 threads below 3, as `bulk`).
     pub depth: PoolView,
 }
 
@@ -317,14 +320,14 @@ impl Evm {
         config: EvmConfig,
         on_mismatch: impl Fn(&Mismatch) + Send + Sync + 'static,
     ) -> Arc<Self> {
-        let [fast, bulk, depth] = pool_sizes(config.threads.max(1));
+        let [fast, bulk, depth] = pool_sizes(config.threads);
         let shadow_sample = if node.is_some() { config.shadow_sample.clamp(0.0, 1.0) } else { 0.0 };
         Arc::new(Self {
             mirror,
             node,
             fast: Pool::new("fast", fast),
-            bulk: Pool::new("bulk", bulk),
-            depth: Pool::new("depth", depth),
+            bulk: (bulk > 0).then(|| Pool::new("bulk", bulk)),
+            depth: (depth > 0).then(|| Pool::new("depth", depth)),
             passes: AtomicUsize::new(0),
             stopping: Arc::new(AtomicBool::new(false)),
             shadow_sample,
@@ -373,8 +376,13 @@ impl Evm {
     fn pool(&self, lane: Lane) -> &Pool {
         match lane {
             Lane::Quote => &self.fast,
-            Lane::Depth => &self.depth,
+            Lane::Depth => self.depth.as_ref().unwrap_or(&self.fast),
         }
+    }
+
+    /// Where a long quote batch's calls run.
+    fn bulk(&self) -> &Pool {
+        self.bulk.as_ref().unwrap_or(&self.fast)
     }
 
     /// Stops every pass at its next call or read and waits, up to `wait`,
@@ -418,7 +426,8 @@ impl Evm {
                 mismatched: load(&v.stats.mismatched),
             })
             .collect();
-        let pools = EvmPools { fast: self.fast.view(), bulk: self.bulk.view(), depth: self.depth.view() };
+        let view = |p: &Option<Pool>| p.as_ref().map_or(PoolView { threads: 0, calls: 0 }, Pool::view);
+        let pools = EvmPools { fast: self.fast.view(), bulk: view(&self.bulk), depth: view(&self.depth) };
         EvmView {
             threads: pools.fast.threads + pools.bulk.threads + pools.depth.threads,
             pools,
@@ -456,7 +465,9 @@ impl Evm {
     ) -> Result<Step, String> {
         let plan = self.plan(venue, calls, block)?;
         match lane {
-            Lane::Quote if plan.todo.len() > BULK_HANDOFF_THRESHOLD => Ok(Step::Bulk(Box::new(plan))),
+            Lane::Quote if self.bulk.is_some() && plan.todo.len() > BULK_HANDOFF_THRESHOLD => {
+                Ok(Step::Bulk(Box::new(plan)))
+            }
             _ => self.finish(self.pool(lane), venue, plan, stop).map(Step::Answered),
         }
     }
@@ -887,8 +898,8 @@ impl CallExecutor for EvmExecutor {
             // they ended.
             Step::Bulk(plan) => {
                 let (evm, venue) = (self.evm.clone(), self.venue.clone());
-                let bulk = &self.evm.bulk;
-                self.on_pool(bulk, calls.len(), move |stop| evm.finish(&evm.bulk, &venue, *plan, stop)).await?
+                self.on_pool(self.evm.bulk(), calls.len(), move |stop| evm.finish(evm.bulk(), &venue, *plan, stop))
+                    .await?
             }
         };
         if self.evm.sampled() {

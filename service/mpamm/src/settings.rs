@@ -86,7 +86,11 @@ pub struct Cli {
     /// `eth_call` reaches the node).
     #[arg(long)]
     pub evm_shadow_sample: Option<f64>,
-    /// Threads of the in-process EVM's pool, shared by every venue.
+    /// The in-process EVM's threads, all of them, shared by every venue:
+    /// half run long quote batches (bulk), a sixth (one at least) depth
+    /// passes, the rest every other batch (fast); 6 runs 2 fast, 3 bulk and
+    /// 1 depth. Below 3, one pool runs everything. They share the node's
+    /// cores.
     #[arg(long)]
     pub evm_threads: Option<usize>,
 }
