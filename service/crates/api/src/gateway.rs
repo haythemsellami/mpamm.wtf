@@ -756,15 +756,23 @@ impl Core {
     }
 
     /// A gas day goes out at once if nothing went out in the last second and
-    /// none is held; otherwise it is held (the latest wins) until the second
-    /// is up. A day the subscribers already hold never goes out again.
+    /// none is held; otherwise it is held (the latest of its day wins) until
+    /// the second is up. A held day another day's would replace goes out
+    /// first: at midnight it is the closed day's last figure, which nothing
+    /// sends again. A day the subscribers already hold never goes out again.
     fn gas_day(&mut self, key: &Arc<str>, message: TopicMessage, json: String, now: f64) {
         let Some(group) = self.groups.get_mut(key) else { return };
+        let day = |m: &TopicMessage| match m {
+            TopicMessage::Stream(StreamMessage::Gas(d)) => Some(d.utc_day.clone()),
+            _ => None,
+        };
+        if group.held.as_ref().is_some_and(|(held, _)| day(held) != day(&message)) {
+            let (held, held_json) = group.held.take().expect("checked");
+            self.gas_send(key, held, held_json);
+        }
+        let Some(group) = self.groups.get_mut(key) else { return };
         if !group.flush_due && now - group.last_at >= GAS_INTERVAL_MS {
-            if group.last_json.as_deref() != Some(json.as_str()) {
-                group.last_json = Some(json);
-                self.publish(key, message);
-            }
+            self.gas_send(key, message, json);
             return;
         }
         group.held = Some((message, json));
@@ -789,6 +797,12 @@ impl Core {
         let Some(group) = self.groups.get_mut(key).filter(|g| g.id == group_id) else { return };
         group.flush_due = false;
         let Some((message, json)) = group.held.take() else { return };
+        self.gas_send(key, message, json);
+    }
+
+    /// Publishes a gas day unless it is the one last sent.
+    fn gas_send(&mut self, key: &Arc<str>, message: TopicMessage, json: String) {
+        let Some(group) = self.groups.get_mut(key) else { return };
         if group.last_json.as_deref() != Some(json.as_str()) {
             group.last_json = Some(json);
             self.publish(key, message);
@@ -966,17 +980,23 @@ impl Core {
 }
 
 /// Feed the source's messages to the gateway for as long as the source
-/// sends them. A receiver that falls behind has lost messages: quotes,
-/// state, volume and gas are snapshots the next message replaces, but fills
-/// are events, so the tape is told to reload.
+/// sends them. A receiver that falls behind has lost messages: quotes and
+/// state are snapshots the next message replaces, but fills are events, and
+/// a volume or gas day is replaced only by the same day's next figure, so a
+/// closed day's last one (or a resync) may be gone for good. The tape,
+/// volume and gas are told to reload.
 pub(crate) async fn pump(gateway: Gateway, mut rx: tokio::sync::broadcast::Receiver<StreamMessage>) {
     use tokio::sync::broadcast::error::RecvError;
     loop {
         match rx.recv().await {
             Ok(message) => gateway.on_message(message),
             Err(RecvError::Lagged(n)) => {
-                tracing::warn!("stream gateway fell {n} messages behind the source; resyncing the tape");
-                gateway.on_message(StreamMessage::FillResync);
+                tracing::warn!(
+                    "stream gateway fell {n} messages behind the source; resyncing the tape, volume and gas"
+                );
+                for m in [StreamMessage::FillResync, StreamMessage::VolumeResync, StreamMessage::GasResync] {
+                    gateway.on_message(m);
+                }
             }
             Err(RecvError::Closed) => return,
         }
@@ -1204,8 +1224,12 @@ mod tests {
     }
 
     fn gas(mon: f64) -> StreamMessage {
+        gas_on("2026-10-15", mon)
+    }
+
+    fn gas_on(utc_day: &str, mon: f64) -> StreamMessage {
         StreamMessage::Gas(Box::new(GasDay {
-            utc_day: "2026-10-15".into(),
+            utc_day: utc_day.into(),
             by_venue: [("poe".to_string(), VenueGasDaily { mon, txs: 1 })].into(),
             partial: true,
             approx: vec![],
@@ -1261,6 +1285,34 @@ mod tests {
         settle().await;
         assert_eq!(burns(&peer).last(), Some(&Some(4.0)));
         assert_eq!(gw.metrics().slow_clients, 0);
+    }
+
+    /// At midnight the closed day's last figure can be the one held when the
+    /// next day's first arrives. Nothing sends that day again, so it goes out
+    /// then, or the tab closes the day on a stale figure.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_gas_day_is_not_lost_to_the_next_days_frame() {
+        let source = source();
+        let gw = paused(&source);
+        let peer = LocalPeer::new(&gw, false);
+        peer.subscribe(json!([{ "channel": "gas" }]));
+        let sent = || -> Vec<(String, f64)> {
+            let day = |f: &Value| f["message"]["data"]["utcDay"].as_str().unwrap().to_string();
+            peer.frames()
+                .iter()
+                .map(|f| (day(f), f["message"]["data"]["byVenue"]["poe"]["mon"].as_f64().unwrap()))
+                .collect()
+        };
+        gw.on_message(gas_on("2026-10-15", 1.0));
+        tokio::time::advance(Duration::from_millis(300)).await;
+        gw.on_message(gas_on("2026-10-15", 2.0));
+        gw.on_message(gas_on("2026-10-16", 0.1));
+        settle().await;
+        let closed = [("2026-10-15".to_string(), 1.0), ("2026-10-15".to_string(), 2.0)];
+        assert_eq!(sent(), closed, "the closed day's last figure, at once");
+        tokio::time::advance(Duration::from_millis(700)).await;
+        settle().await;
+        assert_eq!(sent()[2..], [("2026-10-16".to_string(), 0.1)], "the new day at the second's end");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1540,11 +1592,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lagging_pump_tells_the_tape_to_reload() {
+    async fn a_lagging_pump_tells_the_tape_volume_and_gas_to_reload() {
         let source = source();
         let gw = gateway(&source);
-        let peer = LocalPeer::new(&gw, false);
+        let (peer, volume, burn) = (LocalPeer::new(&gw, false), LocalPeer::new(&gw, false), LocalPeer::new(&gw, false));
         peer.subscribe(json!([{ "channel": "fill" }]));
+        volume.subscribe(json!([{ "channel": "volume" }]));
+        burn.subscribe(json!([{ "channel": "gas" }]));
         let (tx, rx) = tokio::sync::broadcast::channel(2);
         for _ in 0..5 {
             tx.send(StreamMessage::Fill(Box::new(fill()))).unwrap();
@@ -1555,6 +1609,10 @@ mod tests {
         let f = peer.frames();
         assert_eq!(f[0]["message"], json!({ "ch": "fill", "resync": true }), "three fills were lost");
         assert_eq!(f.len(), 3, "the resync, then the two fills still held");
+        // What was lost may have been a closed day's last volume or gas.
+        wait_for(|| volume.frames().len() == 1 && burn.frames().len() == 1).await;
+        assert_eq!(volume.frames()[0]["message"], json!({ "ch": "volume", "resync": true }));
+        assert_eq!(burn.frames()[0]["message"], json!({ "ch": "gas", "resync": true }));
     }
 
     #[tokio::test]
