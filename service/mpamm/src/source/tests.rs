@@ -765,7 +765,8 @@ async fn a_window_that_fails_to_rebuild_ages_into_an_alert() {
     let msgs = stale();
     assert!(msgs.len() == 1 && msgs[0].starts_with("aggregation Leaderboard over 1 day(s): last built "), "{msgs:?}");
     let ages = source.health()["aggregationAgeMs"].clone();
-    assert!(ages["leaderboard"]["1"].as_u64().unwrap() > 450, "{ages}");
+    // Past 450 ms when the alert fired; whole milliseconds here, so 450 too.
+    assert!(ages["leaderboard"]["1"].as_u64().unwrap() >= 450, "{ages}");
     assert_eq!((&ages["leaderboard"]["30"], &ages["curves"]["1"]), (&Value::Null, &Value::Null));
     let served = source.leaderboard_encoded(1).unwrap();
     let (status, body) = get(&router, "/api/leaderboard?days=1").await;
