@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { compareFillsDesc, isIndicativeRef, pairOf, type Fill } from '@shared';
 import { useDashboard } from '../store';
-import { fetchFillsBefore } from '../lib/api';
-import { initialOlder, mergeTape, OLDER_MAX, olderReducer, pageSlice } from '../lib/tape';
+import { fetchFills, fetchFillsBefore } from '../lib/api';
+import { fillMatches, filteredTape, initialOlder, mergeTape, OLDER_MAX, olderReducer, pageSlice, tapeFilter } from '../lib/tape';
 import { useViewport } from '../lib/viewport';
 import { C, venueColor } from '../theme';
 import { Pills, SideTag, FieldLegend } from '../components/ui';
@@ -20,7 +20,30 @@ function MarketLabel({ market }: { market: string }) {
 const TAPE_GRID = '78px 78px 84px 84px 64px 92px 80px 88px 46px 80px 80px 52px 52px 52px 52px 52px';
 const OUT_GRID = '78px 82px 92px 84px 84px 46px 88px 88px 84px 96px 1fr 1fr';
 const TAPE_PAGES = [50, 100, 250];
+const TAPE_FETCH = 250; // rows per /api/fills page: a filter's first page and every "load older"
 const OUT_PAGE = 18; // the server keeps 5 pages (analytics.ts OUTLIERS)
+
+/** One tape's "load older" pages (olderReducer), and its page requests: one
+ *  per generation at a time (a double click lands before the LOADING render),
+ *  and a page or failure from an earlier generation is discarded. */
+function useTapePages() {
+  const [pages, dispatch] = useReducer(olderReducer, initialOlder);
+  const busy = useRef(-1);
+  const load = async (fetchPage: () => Promise<Fill[]>): Promise<void> => {
+    const gen = pages.gen;
+    if (busy.current === gen) return;
+    busy.current = gen;
+    dispatch({ type: 'start' });
+    try {
+      dispatch({ type: 'land', page: await fetchPage(), gen, limit: TAPE_FETCH });
+    } catch {
+      dispatch({ type: 'fail', gen });
+    } finally {
+      if (busy.current === gen) busy.current = -1;
+    }
+  };
+  return { pages, dispatch, load };
+}
 
 // CATEGORY colour — a fill's routing class, coloured from stable semantic/theme
 // tokens (never a venue color): UNKNOWN/unbranded ROUTER→amber (attribution
@@ -91,52 +114,60 @@ export function MarkoutsTab() {
   }
   const live = frozenRef.current ?? d.fills;
 
-  // older keyset pages behind the live buffer ("load older").
-  const [{ older, gen, status: olderState }, dispatch] = useReducer(olderReducer, initialOlder);
+  // The pills as an /api/fills filter. Unfiltered, the tape is the live
+  // buffer plus the keyset pages behind it ("load older"). Filtered, it is
+  // the live buffer's matches plus the server's pages of matches over the
+  // last 24h, so a rare venue or a whale floor is never limited to what the
+  // newest fills happen to hold. The whole tape keeps its pages while a
+  // filter is on; each filter starts its own.
+  const filter = useMemo(() => tapeFilter(d.mkProto, d.mkSide, d.mkSize, displayVenues), [d.mkProto, d.mkSide, d.mkSize, displayVenues]);
+  const filterKey = filter ? JSON.stringify(filter) : '';
+  const keep = useMemo(() => filter && fillMatches(filter), [filter]);
+  const whole = useTapePages();
+  const matches = useTapePages();
+  // until the reset below lands, the matches state still holds the last filter's pages
+  const tape = !filter ? whole.pages : matches.pages.key === filterKey ? matches.pages : { ...initialOlder, status: 'loading' as const };
+  const { older, status: olderState } = tape;
   const [tapePage, setTapePage] = useState(TAPE_PAGES[0]);
   const [tapeLimit, setTapeLimit] = useState(TAPE_PAGES[0]);
-  // keep live ∪ older contiguous (see carryOlder); a reset or tail trim bumps the
+  // keep each tape contiguous (see carryOlder); a reset or tail trim bumps the
   // generation so an in-flight page can't land behind a hole.
   const prevLive = useRef(live);
-  const loadingRef = useRef(false); // synchronous re-entrancy guard (double click)
   useEffect(() => {
     const prev = prevLive.current;
     prevLive.current = live;
-    if (prev !== live) dispatch({ type: 'carry', prev, live });
-  }, [live]);
-  useEffect(() => { loadingRef.current = olderState === 'loading'; }, [olderState, gen]);
-  const all = useMemo(() => mergeTape(live, older), [live, older]);
-
-  // filtered tape (DCLogic mkVals flt) in chain order, newest first.
-  const filtered = useMemo(() => {
-    const flt = (f: Fill): boolean => {
-      if (d.mkSide === 'BUYS' && f.side !== 'buy') return false;
-      if (d.mkSide === 'SELLS' && f.side !== 'sell') return false;
-      if (d.mkProto !== 'ALL' && venueNameUpper(f) !== d.mkProto) return false;
-      if (d.mkSize === '≥10K' && f.usd < 10000) return false;
-      if (d.mkSize === '≥100K' && f.usd < 100000) return false;
-      if (d.mkSize === '≥500K' && f.usd < 500000) return false;
-      return true;
-    };
-    return all.filter(flt);
+    if (prev === live) return;
+    whole.dispatch({ type: 'carry', prev, live });
+    if (keep) matches.dispatch({ type: 'carry', prev, live, keep });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [all, d.mkSide, d.mkProto, d.mkSize, venuesById]);
-  const rows = filtered.slice(0, tapeLimit);
+  }, [live]);
+  useEffect(() => {
+    setTapeLimit(tapePage);
+    if (filterKey) matches.dispatch({ type: 'reset', key: filterKey });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterKey]);
+  // a filter's first page: on selection, and again when a reset emptied it
+  const firstPage = !!filter && matches.pages.key === filterKey && matches.pages.status === 'idle' && !matches.pages.older.length;
+  useEffect(() => {
+    if (firstPage && filter) void matches.load(() => fetchFills(1, TAPE_FETCH, filter));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firstPage, matches.pages.gen]);
+  // in chain order, newest first
+  const all = useMemo(() => (keep ? filteredTape(live, older, keep, d.mkPaused) : mergeTape(live, older)), [live, older, keep, d.mkPaused]);
+  const rows = all.slice(0, tapeLimit);
   const exhausted = olderState === 'end' || older.length >= OLDER_MAX;
 
-  // reveal one more page; fetch the next keyset page past the oldest known
-  // fill when the loaded rows run out (filters apply client-side).
+  // reveal one more page; fetch the next keyset page past the oldest loaded
+  // fill (of the filter's matches, when one is on) when the rows run out.
   const loadOlder = async (): Promise<void> => {
     const want = tapeLimit + tapePage;
     setTapeLimit(want);
-    const oldest = all[all.length - 1];
-    if (filtered.length >= want || !oldest || loadingRef.current || olderState === 'end' || older.length >= OLDER_MAX) return;
-    loadingRef.current = true;
-    dispatch({ type: 'start' });
-    try {
-      dispatch({ type: 'land', page: await fetchFillsBefore(oldest), gen });
-    } catch {
-      dispatch({ type: 'fail', gen });
+    if (all.length >= want || exhausted) return;
+    const oldest = all.at(-1) ?? older.at(-1);
+    if (!filter) {
+      if (oldest) await whole.load(() => fetchFillsBefore(oldest, TAPE_FETCH));
+    } else if (tape === matches.pages) {
+      await matches.load(() => (oldest ? fetchFillsBefore(oldest, TAPE_FETCH, 1, filter) : fetchFills(1, TAPE_FETCH, filter)));
     }
   };
 
@@ -299,10 +330,10 @@ export function MarkoutsTab() {
             <Pills options={TAPE_PAGES.map((n) => ({ label: String(n), value: n }))} value={tapePage} onChange={(n: number) => { setTapePage(n); setTapeLimit(Math.max(n, tapeLimit)); }} sm />
             <button
               type="button" onClick={() => { void loadOlder(); }}
-              disabled={olderState === 'loading' || (exhausted && filtered.length <= rows.length)}
+              disabled={olderState === 'loading' || (exhausted && all.length <= rows.length)}
               style={{ padding: '3px 9px', borderRadius: 4, cursor: 'pointer', fontSize: 10, whiteSpace: 'nowrap', background: 'transparent', border: '1px solid var(--pill-border)', color: olderState === 'error' ? C.red : C.dim2 }}
             >
-              {olderState === 'loading' ? 'LOADING…' : exhausted && filtered.length <= rows.length ? (olderState === 'end' ? 'END OF HISTORY' : 'LIMIT REACHED') : olderState === 'error' ? 'RETRY OLDER' : `LOAD ${tapePage} OLDER`}
+              {olderState === 'loading' ? 'LOADING…' : exhausted && all.length <= rows.length ? (olderState === 'end' ? (filter ? 'END OF 24H' : 'END OF HISTORY') : 'LIMIT REACHED') : olderState === 'error' ? 'RETRY OLDER' : `LOAD ${tapePage} OLDER`}
             </button>
           </div>
           <span>last refresh {clockSec()}</span>

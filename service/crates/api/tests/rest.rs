@@ -10,7 +10,8 @@ use std::sync::atomic::Ordering;
 use common::*;
 use mpamm_api::testing::{empty_leaderboard, sample_state, FakeSource};
 use mpamm_types::{
-    DailyVolume, GasDay, GasResponse, QuoteStatsResponse, QuoteStatsRow, TailStatus, VenueDaily, VenueGasDaily,
+    DailyVolume, Fill, FillFilter, GasDay, GasResponse, QuoteStatsResponse, QuoteStatsRow, Side, TailStatus,
+    VenueDaily, VenueGasDaily,
 };
 use serde_json::{json, Value};
 
@@ -144,6 +145,68 @@ async fn markets_serves_the_full_snapshot_notes_and_frame_included() {
             (axum::http::StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "quote snapshot unavailable" }))
         );
     }
+}
+
+/// A caller that wants part of the snapshot says so; bare, or with any
+/// other value, it is the whole snapshot as before.
+#[tokio::test]
+async fn markets_leaves_out_the_parts_a_caller_turns_off() {
+    let s = server(FakeSource::new(busy_state()));
+    s.source.with(|d| {
+        let rows =
+            vec![row("poe", "MON/USDC", 1000.0), row("poe", "MON/USDC", 100.0), row("clober", "BTC/USDC", 1000.0)];
+        d.quotes = QuoteSnapshot { frame: Some(frame_telemetry()), ..quotes(12_345, rows) };
+        d.fills = vec![fill("a", 1.0)];
+        d.volume = vec![day("2026-11-27", true)];
+    });
+    let (_, bare) = get_json(&s.router, "/api/markets").await;
+    assert_eq!(bare["quotes"]["rows"].as_array().unwrap().len(), 3);
+    for q in ["volume=1", "fills=false", "quotes=no", "notes=0&notes=0", "market=", "size=0", "size=junk"] {
+        assert_eq!(get_json(&s.router, &format!("/api/markets?{q}")).await.1, bare, "{q}");
+    }
+    let without = |edit: &dyn Fn(&mut Value)| {
+        let mut v = bare.clone();
+        edit(&mut v);
+        v
+    };
+    let (status, body) = get_json(&s.router, "/api/markets?volume=0").await;
+    assert_eq!((status.as_u16(), body), (200, without(&|v| v["volume"] = json!([]))));
+    let (_, body) = get_json(&s.router, "/api/markets?fills=0").await;
+    assert_eq!(body, without(&|v| v["fills"] = json!([])));
+    let (_, body) = get_json(&s.router, "/api/markets?notes=0").await;
+    assert_eq!(body, without(&|v| _ = v["state"].as_object_mut().unwrap().remove("notes")));
+
+    // The rows of one market and size, the frame telemetry still on.
+    let selected = |b: &Value| -> Vec<(String, f64)> {
+        b["quotes"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["market"].to_string(), r["sizeUsd"].as_f64().unwrap()))
+            .collect()
+    };
+    let (_, body) = get_json(&s.router, "/api/markets?market=MON%2FUSDC&size=1000").await;
+    assert_eq!(selected(&body), [("\"MON/USDC\"".into(), 1000.0)]);
+    assert_eq!(body["quotes"]["frame"], bare["quotes"]["frame"]);
+    assert_eq!((&body["fills"], &body["volume"], &body["state"]), (&bare["fills"], &bare["volume"], &bare["state"]));
+    let (_, body) = get_json(&s.router, "/api/markets?market=MON%2FUSDC").await;
+    assert_eq!(selected(&body), [("\"MON/USDC\"".into(), 1000.0), ("\"MON/USDC\"".into(), 100.0)]);
+    let (_, body) = get_json(&s.router, "/api/markets?size=1000").await;
+    assert_eq!(selected(&body), [("\"MON/USDC\"".into(), 1000.0), ("\"BTC/USDC\"".into(), 1000.0)]);
+    let (_, body) = get_json(&s.router, "/api/markets?market=ETH%2FUSDC").await;
+    assert_eq!(body["quotes"]["rows"], json!([]), "a market nobody quoted has no rows");
+
+    // Without quotes: the head only, so no complete frame is waited for.
+    s.source.with(|d| d.full_quotes_unavailable = true);
+    assert_eq!(get_json(&s.router, "/api/markets").await.0, 503);
+    let (status, body) = get_json(&s.router, "/api/markets?quotes=0&market=MON%2FUSDC").await;
+    assert_eq!(status, 200);
+    assert_eq!(body["quotes"], json!({ "block": 12_345, "monUsd": 0.024, "ts": NOW as f64, "rows": [] }));
+    assert_eq!((&body["fills"], &body["volume"], &body["state"]), (&bare["fills"], &bare["volume"], &bare["state"]));
+    let (_, body) = get_json(&s.router, "/api/markets?quotes=0&fills=0&volume=0&notes=0").await;
+    assert_eq!((&body["fills"], &body["volume"]), (&json!([]), &json!([])));
+    assert!(body["state"].get("notes").is_none());
+    assert_eq!(body["state"]["venues"], bare["state"]["venues"]);
 }
 
 #[tokio::test]
@@ -367,6 +430,79 @@ async fn fills_page_with_a_keyset_cursor() {
         let (status, body) = get_json(&s.router, &format!("/api/fills?{bad}")).await;
         assert_eq!((status.as_u16(), body), (400, json!({ "error": "bad before cursor" })), "{bad}");
     }
+}
+
+/// `?venue=&side=&minUsd=` keep the matching fills, beside the window, the
+/// limit and the cursor; a filter the route can't read is a 400.
+#[tokio::test]
+async fn fills_filter_by_venue_side_and_size() {
+    let s = server(FakeSource::new(sample_state()));
+    let t = NOW as f64 - 1000.0;
+    let at = |id: &str, venue: &str, side: Side, usd: f64, block: u64| Fill {
+        venue_id: venue.into(),
+        side,
+        usd,
+        block_number: block,
+        ..fill(id, t)
+    };
+    s.source.with(|d| {
+        d.fills = vec![
+            at("poe-0xa-0", "poe", Side::Buy, 250_000.0, 9),
+            at("btr-0xb-0", "btr", Side::Sell, 600_000.0, 9),
+            at("poe-0xc-0", "poe", Side::Sell, 10_000.0, 8),
+            at("poe-0xd-0", "poe", Side::Buy, 9_999.0, 7),
+            at("poe-0xe-0", "poe", Side::Buy, 120_000.0, 6),
+        ]
+    });
+    let ids =
+        |b: &Value| b.as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let filter =
+        |venue: Option<&str>, side, min_usd| Some(FillFilter { venue: venue.map(str::to_string), side, min_usd });
+    let cases = [
+        ("", vec!["poe-0xa-0", "btr-0xb-0", "poe-0xc-0", "poe-0xd-0", "poe-0xe-0"], filter(None, None, None)),
+        ("venue=%20btr%20", vec!["btr-0xb-0"], filter(Some("btr"), None, None)),
+        ("side=SELL", vec!["btr-0xb-0", "poe-0xc-0"], filter(None, Some(Side::Sell), None)),
+        ("minUsd=1e4", vec!["poe-0xa-0", "btr-0xb-0", "poe-0xc-0", "poe-0xe-0"], filter(None, None, Some(10_000.0))),
+        (
+            "venue=poe&side=buy&minUsd=100000",
+            vec!["poe-0xa-0", "poe-0xe-0"],
+            filter(Some("poe"), Some(Side::Buy), Some(100_000.0)),
+        ),
+        (
+            "minUsd=0&side=&venue=",
+            vec!["poe-0xa-0", "btr-0xb-0", "poe-0xc-0", "poe-0xd-0", "poe-0xe-0"],
+            filter(None, None, None),
+        ),
+        ("venue=nope", vec![], filter(Some("nope"), None, None)),
+    ];
+    for (q, want, seen) in cases {
+        let (status, body) = get_json(&s.router, &format!("/api/fills?{q}")).await;
+        assert_eq!((status.as_u16(), ids(&body)), (200, want.iter().map(|s| s.to_string()).collect()), "{q}");
+        assert_eq!(*s.source.calls.last_filter.lock(), seen, "{q}");
+    }
+    // Paging a filter: the cursor, window and limit apply as without one.
+    let cursor = format!("{t}:9:poe-0xa-0").replace(':', "%3A");
+    let (_, body) = get_json(&s.router, &format!("/api/fills?days=1&limit=1&before={cursor}&venue=poe&side=buy")).await;
+    assert_eq!(ids(&body), ["poe-0xd-0"]);
+    assert_eq!(*s.source.calls.last_fills.lock(), Some((Some(NOW as f64 - 86_400_000.0), 1)));
+    assert_eq!(s.source.calls.last_before.lock().as_ref().map(|c| c.id.as_str()), Some("poe-0xa-0"));
+
+    *s.source.calls.last_filter.lock() = None;
+    for (bad, msg) in [
+        ("side=short", "bad side"),
+        ("side=buy&side=sell", "bad side"),
+        ("side=buy&side=buy", "bad side"),
+        ("minUsd=-1", "bad minUsd"),
+        ("minUsd=abc", "bad minUsd"),
+        ("minUsd=Infinity", "bad minUsd"),
+        ("minUsd=NaN", "bad minUsd"),
+        ("minUsd=1&minUsd=2", "bad minUsd"),
+        ("venue=poe&venue=btr", "bad venue"),
+    ] {
+        let (status, body) = get_json(&s.router, &format!("/api/fills?days=1&{bad}")).await;
+        assert_eq!((status.as_u16(), body), (400, json!({ "error": msg })), "{bad}");
+    }
+    assert_eq!(*s.source.calls.last_filter.lock(), None, "a bad filter never reaches the source");
 }
 
 // ── leaderboard, publication, analytics, curves ───────────────────────────

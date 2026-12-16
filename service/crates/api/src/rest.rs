@@ -11,7 +11,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use axum::routing::get;
 use mpamm_registry::Registry;
-use mpamm_types::{FillCursor, MarketsResponse, QuoteSnapshot, LEADERBOARD_WINDOW_DAYS};
+use mpamm_types::{FillCursor, FillFilter, MarketState, MarketsResponse, QuoteSnapshot, Side, LEADERBOARD_WINDOW_DAYS};
 use serde::Serialize;
 use serde_json::json;
 use tower_http::compression::predicate::{NotForContentType, Predicate, SizeAbove};
@@ -20,7 +20,7 @@ use tower_http::cors::{AllowHeaders, Any, CorsLayer, Vary};
 
 use crate::gateway::{pump, Gateway};
 use crate::publications::Publications;
-use crate::query::Query;
+use crate::query::{js_number, Query};
 use crate::topics::STREAM_PATH;
 use crate::{etag, sse, ws, ApiConfig, ApiSource};
 
@@ -153,6 +153,21 @@ async fn health(State(app): State<App>) -> Response {
     json_response(status, &body)
 }
 
+/// The quote head without rows: what `/api/bootstrap` and
+/// `/api/markets?quotes=0` carry in place of a quote frame.
+fn quote_head(state: &MarketState, now: f64) -> QuoteSnapshot {
+    QuoteSnapshot {
+        block_hash: None,
+        revision: None,
+        proposal_ts: None,
+        block: state.block,
+        mon_usd: state.mon_usd,
+        ts: now,
+        rows: vec![],
+        frame: None,
+    }
+}
+
 async fn bootstrap(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
     if !app.source.ready() {
         return warming();
@@ -160,30 +175,41 @@ async fn bootstrap(State(app): State<App>, RawQuery(raw): RawQuery) -> Response 
     let q = Query::parse(raw.as_deref());
     let mut state = app.source.state();
     state.notes = None;
-    let quotes = QuoteSnapshot {
-        block_hash: None,
-        revision: None,
-        proposal_ts: None,
-        block: state.block,
-        mon_usd: state.mon_usd,
-        ts: app.now(),
-        rows: vec![],
-        frame: None,
-    };
+    let quotes = quote_head(&state, app.now());
     let volume = if q.single("volume") == Some("1") { app.source.volume() } else { vec![] };
     let body = MarketsResponse { state, quotes, fills: vec![], volume };
     with_header(ok(&body), header::CACHE_CONTROL, "no-store")
 }
 
-async fn markets(State(app): State<App>) -> Response {
-    let Ok(quotes) = app.source.full_quotes().await else {
-        return error(StatusCode::SERVICE_UNAVAILABLE, "quote snapshot unavailable");
+/// The whole snapshot. A caller that wants less says so: `?quotes=0`,
+/// `?fills=0`, `?volume=0` and `?notes=0` each leave a part empty (`quotes=0`
+/// answers the head only, and never waits for a complete frame), and
+/// `?market=` and `?size=` keep only those quote rows.
+async fn markets(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
+    let q = Query::parse(raw.as_deref());
+    let off = |key| q.single(key) == Some("0");
+    let quotes = if off("quotes") {
+        None
+    } else {
+        let Ok(mut quotes) = app.source.full_quotes().await else {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "quote snapshot unavailable");
+        };
+        let market = q.single("market").filter(|m| !m.is_empty());
+        let size = q.positive("size");
+        if market.is_some() || size.is_some() {
+            quotes.rows.retain(|r| market.is_none_or(|m| r.market == m) && size.is_none_or(|s| r.size_usd == s));
+        }
+        Some(quotes)
     };
+    let mut state = app.source.state();
+    if off("notes") {
+        state.notes = None;
+    }
     let body = MarketsResponse {
-        state: app.source.state(),
-        quotes,
-        fills: app.source.recent_fills(),
-        volume: app.source.volume(),
+        quotes: quotes.unwrap_or_else(|| quote_head(&state, app.now())),
+        state,
+        fills: if off("fills") { vec![] } else { app.source.recent_fills() },
+        volume: if off("volume") { vec![] } else { app.source.volume() },
     };
     ok(&body)
 }
@@ -242,7 +268,9 @@ async fn depth_stream(State(app): State<App>, RawQuery(raw): RawQuery) -> Respon
 
 /// `?days=N` → the last N days; `?limit=` caps the count (default 1,000,
 /// at most 50,000); `?before=<ts>:<block>:<id>` pages past that position
-/// (newest-first keyset, `FillCursor`).
+/// (newest-first keyset, `FillCursor`). `?venue=<id>`, `?side=buy|sell` and
+/// `?minUsd=<usd>` keep only the matching fills, in the same order and with
+/// the same cursor.
 async fn fills(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
     if !app.source.ready() {
         return warming();
@@ -258,10 +286,38 @@ async fn fills(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
             None => return error(StatusCode::BAD_REQUEST, "bad before cursor"),
         },
     };
-    match app.source.fills(since_ms, limit, before).await {
+    let filter = match fill_filter(&q) {
+        Ok(filter) => filter,
+        Err(msg) => return error(StatusCode::BAD_REQUEST, msg),
+    };
+    match app.source.fills(since_ms, limit, before, filter).await {
         Ok(fills) => ok(&fills),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "fills unavailable"),
     }
+}
+
+/// `/api/fills`' filter, or the message of its 400. An absent or blank
+/// parameter filters nothing and `minUsd=0` keeps every size; a repeated one
+/// is refused, as a repeated `before` is: a filter that names two values
+/// would answer as if it named one.
+fn fill_filter(q: &Query) -> Result<FillFilter, &'static str> {
+    let param = |key, bad| match q.first(key) {
+        None => Ok(None),
+        Some(_) => q.single(key).map(|v| Some(v.trim()).filter(|v| !v.is_empty())).ok_or(bad),
+    };
+    let venue = param("venue", "bad venue")?.map(str::to_string);
+    let side = match param("side", "bad side")? {
+        None => None,
+        Some(s) if s.eq_ignore_ascii_case("buy") => Some(Side::Buy),
+        Some(s) if s.eq_ignore_ascii_case("sell") => Some(Side::Sell),
+        Some(_) => return Err("bad side"),
+    };
+    let min_usd = match param("minUsd", "bad minUsd")?.map(js_number) {
+        None => None,
+        Some(Some(usd)) if usd.is_finite() && usd >= 0.0 => (usd > 0.0).then_some(usd),
+        Some(_) => return Err("bad minUsd"),
+    };
+    Ok(FillFilter { venue, side, min_usd })
 }
 
 /// The current leaderboard artifact of a window, by URL: the artifact itself

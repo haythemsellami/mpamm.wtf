@@ -21,8 +21,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use mpamm_types::{
-    DailyVolume, Fill, FillCursor, GasResponse, LeaderboardResponse, MarketState, MarkoutCurvesResponse, QuoteSnapshot,
-    QuoteStatsResponse, StreamMessage, VenueMeta,
+    DailyVolume, Fill, FillCursor, FillFilter, GasResponse, LeaderboardResponse, MarketState, MarkoutCurvesResponse,
+    QuoteSnapshot, QuoteStatsResponse, StreamMessage, VenueMeta,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -87,12 +87,14 @@ pub trait ApiSource: Send + Sync + 'static {
 
     /// Stored fills, newest first in chain order (`FillCursor::cmp_desc`):
     /// those at or after `since_ms` when given, strictly older than `before`
-    /// when given, at most `limit` (already capped at 50,000).
+    /// when given, that `filter` keeps, at most `limit` (already capped at
+    /// 50,000).
     async fn fills(
         &self,
         since_ms: Option<f64>,
         limit: usize,
         before: Option<FillCursor>,
+        filter: FillFilter,
     ) -> Result<Vec<Fill>, SourceError>;
 
     /// Daily volume, oldest first; the last day is today's partial bucket.

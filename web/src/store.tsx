@@ -282,9 +282,12 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
 
   const baselineOn = (state?.venues ?? []).some((v) => v.role === 'baseline' && ui.venueToggles[v.id]);
 
-  // cold start + stream. The snapshot is (re)loaded both on mount and on every
-  // WS (re)connect, so an initial fetch that races a backend restart is healed,
-  // and a reconnect re-syncs history/fills (gap-fill replay).
+  // cold start + stream. The snapshot is (re)loaded on mount, on every tab
+  // change and on every WS (re)connect, so an initial fetch that races a
+  // backend restart is healed, and a reconnect re-syncs history/fills
+  // (gap-fill replay). The Execution selection is not part of it: the
+  // snapshot does not depend on pair, size or baseline, so changing one moves
+  // only the quotes subscription below.
   useEffect(() => {
     const mounted = { v: true };
     const wasDropped = { v: false };
@@ -305,14 +308,14 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
       resyncing = true;
       let loaded = false;
       try {
-        // markets snapshot + the persisted historical fills window (the tape /
-        // markouts / leaderboard operate on real history, not a live buffer).
-        // The tape only needs a recent window — leaderboard/outlier stats come
+        // markets snapshot + the newest persisted fills (the tape's first
+        // page; SWAP_TAPE shows 50 rows, and pages older or filtered rows
+        // from /api/fills itself). Leaderboard/outlier stats come
         // pre-aggregated from /api/leaderboard over the FULL window instead
         // (fetching 30d of raw fills silently truncated at the 20k cap).
         const [m, hist] = await Promise.all([
           fetchMarkets(ui.tab === 'volume'),
-          ui.tab === 'markouts' ? fetchFills(1, 5000) : Promise.resolve(null),
+          ui.tab === 'markouts' ? fetchFills(1, 250) : Promise.resolve(null),
         ]);
         if (!mounted.v || request !== snapshotRequest) return;
         stateBlockRef.current = Math.max(stateBlockRef.current, m.state.block);
@@ -369,7 +372,6 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
     if (ui.tab === 'volume') loadGas();
 
     const topics: import('@shared').StreamTopic[] = [{ channel: 'state' }];
-    if (ui.tab === 'exec') topics.push({ channel: 'quotes', market: ui.pair, sizeUsd: ui.size, baseline: baselineOn });
     if (ui.tab === 'markouts') topics.push({ channel: 'fill' });
     if (ui.tab === 'volume') topics.push({ channel: 'volume' }, { channel: 'gas' });
     const dispose = connectDashboardStream(topics, (msg) => {
@@ -378,19 +380,6 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
         stateBlockRef.current = msg.data.block;
         setState((prev) => mergeState(prev, msg.data));
         if (msg.data.venues) adoptVenues(msg.data.venues);
-      }
-      else if (msg.ch === 'quotes') {
-        // Bootstrap carries the head with empty rows, not an observed quote.
-        // The latest completed frame can legitimately be one block behind it.
-        const current = quotesRef.current;
-        if (current && (msg.data.revision ?? 0) < (current.revision ?? 0)) return;
-        if (current && quotesObservedRef.current && msg.data.block < current.block
-          && (msg.data.revision ?? 0) === (current.revision ?? 0)) return;
-        quotesObservedRef.current = true;
-        const tracked = trackLate(lateRef.current, msg.data, ui.pair, ui.size);
-        lateRef.current = tracked.state;
-        setLate(tracked.late);
-        setQuotes(msg.data); pushSnapshot(msg.data); setFrame((f) => f + 1);
       }
       else if (msg.ch === 'volume') {
         // closed days changed server-side (a history revision): reload them
@@ -436,6 +425,28 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
       if (gasRetry) clearTimeout(gasRetry);
       dispose();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ui.tab]);
+
+  // Execution's quotes topic, a listener of its own on the same stream. The
+  // listener above owns the connection status (it sees the same drops, and
+  // resyncs), so this one ignores it.
+  useEffect(() => {
+    if (ui.tab !== 'exec') return;
+    return connectDashboardStream([{ channel: 'quotes', market: ui.pair, sizeUsd: ui.size, baseline: baselineOn }], (msg) => {
+      if (msg.ch !== 'quotes') return;
+      // Bootstrap carries the head with empty rows, not an observed quote.
+      // The latest completed frame can legitimately be one block behind it.
+      const current = quotesRef.current;
+      if (current && (msg.data.revision ?? 0) < (current.revision ?? 0)) return;
+      if (current && quotesObservedRef.current && msg.data.block < current.block
+        && (msg.data.revision ?? 0) === (current.revision ?? 0)) return;
+      quotesObservedRef.current = true;
+      const tracked = trackLate(lateRef.current, msg.data, ui.pair, ui.size);
+      lateRef.current = tracked.state;
+      setLate(tracked.late);
+      setQuotes(msg.data); pushSnapshot(msg.data); setFrame((f) => f + 1);
+    }, () => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ui.tab, ui.pair, ui.size, baselineOn]);
 
@@ -498,12 +509,13 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
     return () => { on = false; clearInterval(id); document.removeEventListener('visibilitychange', load); };
   }, [ui.tab]);
   // Chart buffers and their REST history are needed only on Execution. Entry
-  // also re-keys them after pair/registry changes made on another page.
+  // also re-keys them after pair/registry changes made on another page, and
+  // a baseline toggle reloads the history its venues' lines are drawn from.
   useEffect(() => {
     if (ui.tab !== 'exec') return;
     reseed(); setFrame((f) => f + 1);
     /* eslint-disable-next-line */
-  }, [ui.tab, ui.pair, ui.size, quoteRevision, venueIds(state).join(',')]);
+  }, [ui.tab, ui.pair, ui.size, baselineOn, quoteRevision, venueIds(state).join(',')]);
 
   const venues = state?.venues ?? [];
   const { displayVenues, baselines, references, reference, venuesById } = useMemo(() => {

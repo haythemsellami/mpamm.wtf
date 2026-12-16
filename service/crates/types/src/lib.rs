@@ -207,6 +207,23 @@ impl FillCursor {
     }
 }
 
+/// What a `/api/fills` page keeps (`?venue=&side=&minUsd=`): one venue's
+/// trades, one side, at least `min_usd`. An unset field keeps every trade,
+/// and a filtered page keeps the order and cursor of an unfiltered one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FillFilter {
+    pub venue: Option<String>,
+    pub side: Option<Side>,
+    pub min_usd: Option<f64>,
+}
+
+impl FillFilter {
+    /// True when it keeps every trade.
+    pub fn is_empty(&self) -> bool {
+        self.venue.is_none() && self.side.is_none() && self.min_usd.is_none()
+    }
+}
+
 /// One quote for (venue, market, size).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

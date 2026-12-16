@@ -9,7 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mpamm_registry::Registry;
 use mpamm_types::{
-    DailyVolume, DataSourceMode, Fill, FillCursor, GasResponse, LeaderboardResponse, MarketState,
+    DailyVolume, DataSourceMode, Fill, FillCursor, FillFilter, GasResponse, LeaderboardResponse, MarketState,
     MarkoutCurvesResponse, QuoteSnapshot, QuoteStatsResponse, QuoteStatsRow, StreamMessage, TailStatus, ThemeColor,
     VenueKind, VenueMeta, VenueRole, CURVE_OFFSETS_S, CURVE_QUIET_MOVE_BPS,
 };
@@ -56,9 +56,11 @@ pub struct Calls {
     pub venues: AtomicUsize,
     pub leaderboard: AtomicUsize,
     pub quotes: AtomicUsize,
-    /// The last `fills(since_ms, limit)` query, and its `before` cursor.
+    /// The last `fills(since_ms, limit)` query, its `before` cursor and its
+    /// filter.
     pub last_fills: Mutex<Option<(Option<f64>, usize)>>,
     pub last_before: Mutex<Option<FillCursor>>,
+    pub last_filter: Mutex<Option<FillFilter>>,
 }
 
 pub struct FakeSource {
@@ -290,9 +292,11 @@ impl ApiSource for FakeSource {
         since_ms: Option<f64>,
         limit: usize,
         before: Option<FillCursor>,
+        filter: FillFilter,
     ) -> Result<Vec<Fill>, SourceError> {
         *self.calls.last_fills.lock() = Some((since_ms, limit));
         *self.calls.last_before.lock() = before.clone();
+        *self.calls.last_filter.lock() = Some(filter.clone());
         let d = self.data.lock();
         if d.fail {
             return Err(fail());
@@ -302,6 +306,9 @@ impl ApiSource for FakeSource {
             .iter()
             .filter(|f| since_ms.is_none_or(|s| f.ts >= s))
             .filter(|f| before.as_ref().is_none_or(|c| c.cmp_desc(&FillCursor::of(f)).is_lt()))
+            .filter(|f| filter.venue.as_ref().is_none_or(|v| &f.venue_id == v))
+            .filter(|f| filter.side.is_none_or(|s| f.side == s))
+            .filter(|f| filter.min_usd.is_none_or(|usd| f.usd >= usd))
             .cloned()
             .collect();
         fills.sort_by(|a, b| FillCursor::of(a).cmp_desc(&FillCursor::of(b)));

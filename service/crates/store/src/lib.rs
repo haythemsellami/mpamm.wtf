@@ -20,10 +20,10 @@ use std::{
 };
 
 use mpamm_types::{
-    fill_log_index, utc_day, DailyVolume, Fill, FillCategory, FillCursor, GasDay, Side, TimeSource, VenueDaily,
-    VenueGasDaily,
+    fill_log_index, utc_day, DailyVolume, Fill, FillCategory, FillCursor, FillFilter, GasDay, Side, TimeSource,
+    VenueDaily, VenueGasDaily,
 };
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction};
+use rusqlite::{params, types::Value, Connection, OpenFlags, OptionalExtension, Transaction};
 
 /// Bumped only for a structural change no additive migration can express.
 pub const SCHEMA_VERSION: &str = "1";
@@ -177,6 +177,12 @@ const TRADE_LOG_INDEX: &str = "CAST(substr(id, length(rtrim(id, '0123456789')) +
 /// blocks a second, so `ts` alone left them in arbitrary order.
 const TRADE_ORDER_DESC: &str =
     "ts DESC, block_number DESC, CAST(substr(id, length(rtrim(id, '0123456789')) + 1) AS INTEGER) DESC, id DESC";
+/// `trades_big_order`'s WHERE, word for word, and its floor. SQLite takes a
+/// partial index only for a query that states that term exactly: `usd >= ?`
+/// bound to 100,000 doesn't prove `usd >= 10000.0` to it, so a size filter
+/// at or above the floor states the floor too.
+const BIG_TRADE: &str = "usd >= 10000.0";
+const BIG_TRADE_USD: f64 = 10_000.0;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -215,6 +221,11 @@ CREATE INDEX IF NOT EXISTS trades_ts ON trades (ts);
 -- Chain order (`TRADE_ORDER_DESC`): the tape and /api/fills pages.
 CREATE INDEX IF NOT EXISTS trades_order
   ON trades (ts, block_number, CAST(substr(id, length(rtrim(id, '0123456789')) + 1) AS INTEGER), id);
+-- The same order over trades of $10,000 and up (`BIG_TRADE`): a /api/fills
+-- size filter pages through these instead of every trade in the window.
+CREATE INDEX IF NOT EXISTS trades_big_order
+  ON trades (ts, block_number, CAST(substr(id, length(rtrim(id, '0123456789')) + 1) AS INTEGER), id)
+  WHERE usd >= 10000.0;
 CREATE INDEX IF NOT EXISTS trades_venue_ts ON trades (venue_id, ts);
 CREATE INDEX IF NOT EXISTS trades_venue_block ON trades (venue_id, block_number);
 CREATE INDEX IF NOT EXISTS trades_day_venue ON trades (utc_day, venue_id);
@@ -583,29 +594,24 @@ impl Store {
         limit: usize,
         before: Option<&FillCursor>,
     ) -> Result<Vec<Fill>> {
-        let rows = match before {
-            None => {
-                let mut stmt = self.conn.prepare_cached(&format!(
-                    "SELECT {FILL_COLUMNS} FROM trades WHERE ts >= ?1 AND ts < ?2 ORDER BY {TRADE_ORDER_DESC} LIMIT ?3"
-                ))?;
-                let rows = stmt.query_map(params![from_ms, to_ms, limit as i64], row_to_fill)?;
-                rows.collect::<std::result::Result<Vec<_>, _>>()?
-            }
-            Some(c) => {
-                let mut stmt = self.conn.prepare_cached(&format!(
-                    "SELECT {FILL_COLUMNS} FROM trades
-                     WHERE ts >= ?1 AND ts < ?2 AND ts <= ?3
-                       AND (ts, block_number, {TRADE_LOG_INDEX}, id) < (?3, ?4, ?5, ?6)
-                     ORDER BY {TRADE_ORDER_DESC} LIMIT ?7"
-                ))?;
-                let rows = stmt.query_map(
-                    params![from_ms, to_ms, c.ts, c.block_number as i64, fill_log_index(&c.id), c.id, limit as i64],
-                    row_to_fill,
-                )?;
-                rows.collect::<std::result::Result<Vec<_>, _>>()?
-            }
-        };
-        Ok(rows)
+        self.trades_filtered(from_ms, to_ms, limit, before, &FillFilter::default())
+    }
+
+    /// `trades_between`, keeping only the trades `filter` keeps: the same
+    /// order and cursor under every filter, so a filtered tape pages as the
+    /// whole one does.
+    pub fn trades_filtered(
+        &self,
+        from_ms: f64,
+        to_ms: f64,
+        limit: usize,
+        before: Option<&FillCursor>,
+        filter: &FillFilter,
+    ) -> Result<Vec<Fill>> {
+        let (sql, args) = trades_query(from_ms, to_ms, limit, before, filter);
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), row_to_fill)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
     /// Trades with `ts` in [from_ms, to_ms), oldest first by (ts, id): the
@@ -833,6 +839,50 @@ fn add_gas(tx: &Transaction<'_>, day: &str, venue: &str, mon: f64, txs: u64, met
         params![day, venue, mon, txs as i64, method.as_str()],
     )?;
     Ok(())
+}
+
+/// `trades_filtered`'s statement and its arguments, in order.
+fn trades_query(
+    from_ms: f64,
+    to_ms: f64,
+    limit: usize,
+    before: Option<&FillCursor>,
+    filter: &FillFilter,
+) -> (String, Vec<Value>) {
+    let mut sql = format!("SELECT {FILL_COLUMNS} FROM trades WHERE ts >= ? AND ts < ?");
+    let mut args: Vec<Value> = vec![from_ms.into(), to_ms.into()];
+    if let Some(c) = before {
+        sql.push_str(&format!(" AND ts <= ? AND (ts, block_number, {TRADE_LOG_INDEX}, id) < (?, ?, ?, ?)"));
+        args.extend([
+            c.ts.into(),
+            c.ts.into(),
+            (c.block_number as i64).into(),
+            fill_log_index(&c.id).into(),
+            c.id.clone().into(),
+        ]);
+    }
+    let big = filter.min_usd.is_some_and(|usd| usd >= BIG_TRADE_USD);
+    if let Some(venue) = &filter.venue {
+        // With a size floor, the venue index would walk every trade a busy
+        // venue made in the window and sort them all; `+` keeps it out of
+        // the plan, so the page walks `trades_big_order` instead.
+        sql.push_str(if big { " AND +venue_id = ?" } else { " AND venue_id = ?" });
+        args.push(venue.clone().into());
+    }
+    if let Some(side) = filter.side {
+        sql.push_str(" AND side = ?");
+        args.push(side_str(side).to_string().into());
+    }
+    if let Some(usd) = filter.min_usd {
+        if big {
+            sql.push_str(&format!(" AND {BIG_TRADE}"));
+        }
+        sql.push_str(" AND usd >= ?");
+        args.push(usd.into());
+    }
+    sql.push_str(&format!(" ORDER BY {TRADE_ORDER_DESC} LIMIT ?"));
+    args.push((limit as i64).into());
+    (sql, args)
 }
 
 fn row_to_fill(r: &rusqlite::Row<'_>) -> rusqlite::Result<Fill> {

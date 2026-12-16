@@ -218,6 +218,18 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     assert_eq!(s, 200);
     let ids: Vec<&str> = fills.as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["poe-0x0b-0", "poe-0x0a-0"], "newest first");
+    // A filtered page is the store's, filtered in SQL.
+    for (q, want) in [
+        ("venue=poe&side=buy&minUsd=150", vec!["poe-0x0b-0"]),
+        ("venue=poe&minUsd=10000", vec![]),
+        ("side=sell", vec![]),
+        ("venue=poe&side=BUY", vec!["poe-0x0b-0", "poe-0x0a-0"]),
+    ] {
+        let (s, fills) = get(&router, &format!("/api/fills?days=1&{q}")).await;
+        assert_eq!(s, 200);
+        let ids: Vec<&str> = fills.as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, want, "{q}");
+    }
 
     let (s, markets) = get(&router, "/api/markets").await;
     assert_eq!(s, 200);

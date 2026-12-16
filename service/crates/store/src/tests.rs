@@ -1,4 +1,4 @@
-use mpamm_types::{Fill, FillCategory, GasResponse, Side, TimeSource, VenueDaily, VenueGasDaily};
+use mpamm_types::{Fill, FillCategory, FillFilter, GasResponse, Side, TimeSource, VenueDaily, VenueGasDaily};
 
 use super::*;
 
@@ -183,6 +183,141 @@ fn a_keyset_cursor_pages_every_trade_once_even_when_its_row_is_gone() {
     // The analytics' order is still (ts, id) ascending.
     let asc = s.trades_oldest_first(0.0, f64::MAX).unwrap();
     assert!(asc.windows(2).all(|w| (w[0].ts, &w[0].id) <= (w[1].ts, &w[1].id)));
+}
+
+/// Three venues, both sides, sizes on either side of every floor the
+/// dashboard filters by; eight trades a second over two blocks, with log
+/// indexes whose text order is not their numeric order. Every venue, side
+/// and floor of 100k or more has at least one trade.
+fn mixed() -> Vec<Fill> {
+    let sizes = [12.0, 9_999.99, 10_000.0, 10_000.01, 99_999.0, 100_000.0, 499_999.0, 500_000.0, 750_000.0];
+    (0..60u64)
+        .map(|i| {
+            let venue = ["poe", "btr", "thogamm"][(i % 3) as usize];
+            let mut f = at(venue, i + 1, ((i * 7) % 13) as u32, 2000 + i / 4, 100 + i / 8);
+            f.side = if (i / 2) % 2 == 0 { Side::Buy } else { Side::Sell };
+            f.usd = sizes[((i * 5 + i / 3) % 9) as usize];
+            f
+        })
+        .collect()
+}
+
+/// Every filter the dashboard can send, and some it can't.
+fn filters() -> Vec<FillFilter> {
+    let mut out = Vec::new();
+    for venue in [None, Some("poe"), Some("btr"), Some("thogamm"), Some("nope")] {
+        for side in [None, Some(Side::Buy), Some(Side::Sell)] {
+            for min_usd in [None, Some(10.0), Some(9_999.99), Some(10_000.0), Some(100_000.0), Some(500_000.0)] {
+                out.push(FillFilter { venue: venue.map(str::to_string), side, min_usd });
+            }
+        }
+    }
+    out
+}
+
+/// What a filter keeps, newest first, worked out without SQL.
+fn oracle(trades: &[Fill], filter: &FillFilter, keep: impl Fn(&Fill) -> bool) -> Vec<String> {
+    let mut want: Vec<&Fill> = trades
+        .iter()
+        .filter(|f| filter.venue.as_ref().is_none_or(|v| &f.venue_id == v))
+        .filter(|f| filter.side.is_none_or(|s| f.side == s))
+        .filter(|f| filter.min_usd.is_none_or(|m| f.usd >= m))
+        .filter(|f| keep(f))
+        .collect();
+    want.sort_by(|a, b| FillCursor::of(a).cmp_desc(&FillCursor::of(b)));
+    want.into_iter().map(|f| f.id.clone()).collect()
+}
+
+fn ids(fills: Vec<Fill>) -> Vec<String> {
+    fills.into_iter().map(|f| f.id).collect()
+}
+
+#[test]
+fn a_filtered_page_keeps_exactly_the_matches_in_chain_order() {
+    let trades = mixed();
+    let s = stored(&trades);
+    assert!(s.trades_filtered(0.0, f64::MAX, 100, None, &FillFilter::default()).unwrap().len() == trades.len());
+    for filter in filters() {
+        let want = oracle(&trades, &filter, |_| true);
+        assert_eq!(want.is_empty(), filter.venue.as_deref() == Some("nope"), "{filter:?} has matches");
+        assert_eq!(ids(s.trades_filtered(0.0, f64::MAX, 100, None, &filter).unwrap()), want, "{filter:?}");
+        // The window still bounds a filtered page, and the limit cuts it.
+        let window = |f: &Fill| f.ts >= 101_000.0 && f.ts < 105_000.0;
+        let got = s.trades_filtered(101_000.0, 105_000.0, 100, None, &filter).unwrap();
+        assert_eq!(ids(got), oracle(&trades, &filter, window), "{filter:?} in a window");
+        let got = s.trades_filtered(0.0, f64::MAX, 2, None, &filter).unwrap();
+        assert_eq!(ids(got), want.iter().take(2).cloned().collect::<Vec<_>>(), "{filter:?} limited");
+    }
+    let unfiltered = s.trades_between(0.0, f64::MAX, 100, None).unwrap();
+    assert_eq!(ids(unfiltered), oracle(&trades, &FillFilter::default(), |_| true), "trades_between is unfiltered");
+}
+
+#[test]
+fn a_filtered_tape_pages_every_match_once_from_any_cursor() {
+    let trades = mixed();
+    let s = stored(&trades);
+    for filter in filters() {
+        let want = oracle(&trades, &filter, |_| true);
+        let mut seen = Vec::new();
+        let mut page = s.trades_filtered(0.0, f64::MAX, 3, None, &filter).unwrap();
+        while !page.is_empty() {
+            assert!(page.len() <= 3);
+            let cursor = FillCursor::of(page.last().unwrap());
+            seen.extend(ids(page));
+            page = s.trades_filtered(0.0, f64::MAX, 3, Some(&cursor), &filter).unwrap();
+        }
+        assert_eq!(seen, want, "{filter:?} paged");
+        // A cursor taken from a trade the filter drops (or that is gone)
+        // pages by its position alone: everything older that matches.
+        for at in [&trades[17], &trades[42]] {
+            let c = FillCursor { id: format!("gone-0xdead-{}", fill_log_index(&at.id)), ..FillCursor::of(at) };
+            let older = |f: &Fill| c.cmp_desc(&FillCursor::of(f)).is_lt();
+            let got = s.trades_filtered(0.0, f64::MAX, 100, Some(&c), &filter).unwrap();
+            assert_eq!(ids(got), oracle(&trades, &filter, older), "{filter:?} before {c:?}");
+        }
+    }
+}
+
+/// The plan SQLite picks for a page, as `EXPLAIN QUERY PLAN` words it.
+fn plan(s: &Store, sql: &str, args: Vec<rusqlite::types::Value>) -> String {
+    let mut stmt = s.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+    let steps = stmt.query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(3)).unwrap();
+    steps.collect::<rusqlite::Result<Vec<_>>>().unwrap().join("; ")
+}
+
+/// No ANALYZE runs on the service's database, so these are its plans.
+#[test]
+fn a_size_floor_pages_the_big_trade_index_even_for_one_venue() {
+    let s = stored(&mixed());
+    let cursor = FillCursor::of(&mixed()[30]);
+    let filter = |venue: Option<&str>, side, min_usd| FillFilter { venue: venue.map(str::to_string), side, min_usd };
+    let uses = |before: Option<&FillCursor>, f: &FillFilter, index: &str| {
+        let (sql, args) = trades_query(0.0, f64::MAX, 250, before, f);
+        let p = plan(&s, &sql, args);
+        assert!(p.contains(&format!("USING INDEX {index} ")), "{f:?} (cursor {}): {p}", before.is_some());
+        assert!(!p.contains("TEMP B-TREE"), "{f:?}: a page is read in index order, never sorted: {p}");
+    };
+    for before in [None, Some(&cursor)] {
+        for min_usd in [10_000.0, 100_000.0, 500_000.0] {
+            uses(before, &filter(None, None, Some(min_usd)), "trades_big_order");
+            uses(before, &filter(Some("thogamm"), None, Some(min_usd)), "trades_big_order");
+            uses(before, &filter(Some("thogamm"), Some(Side::Sell), Some(min_usd)), "trades_big_order");
+            uses(before, &filter(None, Some(Side::Buy), Some(min_usd)), "trades_big_order");
+        }
+        uses(before, &FillFilter::default(), "trades_order");
+        uses(before, &filter(None, Some(Side::Buy), Some(9_999.99)), "trades_order");
+    }
+    // A venue alone walks its own trades (its index orders by time, and
+    // only same-second ties are sorted).
+    let (sql, args) = trades_query(0.0, f64::MAX, 250, None, &filter(Some("poe"), None, None));
+    assert!(plan(&s, &sql, args).contains("USING INDEX trades_venue_ts "));
+    // Both halves of the size floor's query are load-bearing: without the
+    // `+`, the venue index wins (every trade of a busy venue, sorted);
+    // without the floor's own term, a higher floor misses the partial index.
+    let (sql, args) = trades_query(0.0, f64::MAX, 250, None, &filter(Some("thogamm"), None, Some(100_000.0)));
+    assert!(plan(&s, &sql.replace("+venue_id", "venue_id"), args.clone()).contains("USING INDEX trades_venue_ts "));
+    let without_floor = sql.replace(&format!(" AND {BIG_TRADE}"), "");
+    assert!(!plan(&s, &without_floor, args).contains("trades_big_order"));
 }
 
 #[test]

@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Fill, GasDay, GasResponse, MarketsResponse, QuoteSnapshot } from '@shared';
+import type { Fill, GasDay, GasResponse, MarketsResponse, QuoteSnapshot, StreamMessage, StreamTopic } from '@shared';
 import * as api from './lib/api';
 import { DashboardProvider, useDashboard } from './store';
 
@@ -13,8 +13,12 @@ vi.mock('./lib/api', () => ({
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
 let dashboard: ReturnType<typeof useDashboard>;
-let message: Parameters<typeof api.connectDashboardStream>[1];
-let status: Parameters<typeof api.connectDashboardStream>[2];
+type Listener = { topics: StreamTopic[]; receive: Parameters<typeof api.connectDashboardStream>[1]; change: Parameters<typeof api.connectDashboardStream>[2] };
+/** The open stream listeners. As the hub does, a message reaches the ones
+ *  subscribed to its channel and a status change reaches every one. */
+let listeners: Listener[] = [];
+const message = (m: StreamMessage) => { for (const l of [...listeners]) if (l.topics.some((t) => t.channel === m.ch)) l.receive(m); };
+const status = (s: 'live' | 'reconnecting') => { for (const l of [...listeners]) l.change(s); };
 const fill = (id: string, usd = 100): Fill => ({ id, usd, ts: Date.now(), venueId: 'venue', market: 'MON/USDC', side: 'buy', category: 'DIRECT', baseAmount: 1000, execPx: .1, blockNumber: 1, txHash: '0x1', to: 'direct', pool: 'pool', markoutsBps: [1, null, null, null, null] });
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -42,9 +46,11 @@ beforeEach(() => {
   vi.mocked(api.fetchGas).mockResolvedValue({ days: [], approx: [] });
   vi.mocked(api.fetchQuoteHistory).mockResolvedValue([]);
   vi.mocked(api.fetchQuoteStats).mockImplementation(async (market, sizeUsd) => ({ market, sizeUsd, asOf: Date.now(), windowMs: 300_000, revision: 0, rows: [] }));
-  vi.mocked(api.connectDashboardStream).mockImplementation((_topics, receive, change) => {
-    message = receive; status = change;
-    return () => {};
+  listeners = [];
+  vi.mocked(api.connectDashboardStream).mockImplementation((topics, receive, change) => {
+    const listener = { topics, receive, change };
+    listeners.push(listener);
+    return () => { listeners = listeners.filter((l) => l !== listener); };
   });
 });
 afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); vi.useRealTimers(); });
@@ -154,6 +160,32 @@ describe('state and quote history demand', () => {
     await act(async () => dashboard.set('size', 1000));
     await reconnect();
     expect(api.fetchQuoteHistory).not.toHaveBeenCalled();
+  });
+
+  it('moves only the quotes topic on a pair, size or baseline change; tabs and reconnects reload the snapshot', async () => {
+    window.history.replaceState(null, '', '/');
+    const bootstrap = await vi.mocked(api.fetchMarkets)();
+    bootstrap.state.venues = [{ id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } },
+      { id: 'uni', name: 'Uniswap', kind: 'amm', role: 'baseline', color: { dark: '#fff', light: '#000' } }];
+    vi.mocked(api.fetchMarkets).mockClear();
+    await mount();
+    const quoteTopics = () => listeners.flatMap((l) => l.topics).filter((t) => t.channel === 'quotes');
+    expect(quoteTopics()).toEqual([{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }]);
+    vi.mocked(api.fetchQuoteHistory).mockClear(); vi.mocked(api.fetchQuoteStats).mockClear();
+    await act(async () => dashboard.set('pair', 'BTC/USDC'));
+    await act(async () => dashboard.set('size', 100));
+    await act(async () => dashboard.toggleVenue('uni'));
+    expect(quoteTopics()).toEqual([{ channel: 'quotes', market: 'BTC/USDC', sizeUsd: 100, baseline: true }]);
+    expect(api.fetchMarkets).toHaveBeenCalledTimes(1);
+    // one history request per change, never a second from a snapshot reseed
+    expect(vi.mocked(api.fetchQuoteHistory).mock.calls).toEqual([['BTC/USDC', 1000], ['BTC/USDC', 100], ['BTC/USDC', 100]]);
+    expect(vi.mocked(api.fetchQuoteStats).mock.calls).toEqual([['BTC/USDC', 1000], ['BTC/USDC', 100]]);
+    await act(async () => dashboard.set('tab', 'markouts'));
+    expect(quoteTopics()).toEqual([]);
+    expect(api.fetchMarkets).toHaveBeenCalledTimes(2);
+    expect(api.fetchFills).toHaveBeenLastCalledWith(1, 250);
+    await reconnect();
+    expect(api.fetchMarkets).toHaveBeenCalledTimes(3);
   });
 
   it('ignores history completing after leaving Execution and fetches it on return', async () => {

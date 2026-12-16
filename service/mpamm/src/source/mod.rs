@@ -48,8 +48,8 @@ use mpamm_registry::Registry;
 use mpamm_ring::live::now_ms;
 use mpamm_store::Store;
 use mpamm_types::{
-    utc_day, DailyVolume, DataSourceMode, Fill, FillCursor, GasResponse, LeaderboardResponse, MarketState,
-    MarkoutCurvesResponse, QuoteSnapshot, QuoteStatsResponse, RpcStatus, StreamMessage, StreamState, TailStatus,
+    utc_day, DailyVolume, DataSourceMode, Fill, FillCursor, FillFilter, GasResponse, LeaderboardResponse, MarketState,
+    MarkoutCurvesResponse, QuoteSnapshot, QuoteStatsResponse, RpcStatus, Side, StreamMessage, StreamState, TailStatus,
     VenueMeta,
 };
 use parking_lot::Mutex;
@@ -103,8 +103,8 @@ struct Live {
 
 type Cached<T> = Mutex<HashMap<u32, (Instant, Arc<T>)>>;
 /// A `/api/fills` ask: the window's first second, the count, the cursor
-/// (its `ts` as bits).
-type FillsAsk = (u64, usize, Option<(u64, u64, String)>);
+/// (its `ts` as bits) and the filter (its `min_usd` as bits).
+type FillsAsk = (u64, usize, Option<(u64, u64, String)>, (Option<String>, Option<Side>, Option<u64>));
 
 /// A store change outside the pipeline (a history or gas repair), taken up
 /// by the commit task in its turn: what it touched is read again there,
@@ -583,14 +583,21 @@ impl ApiSource for ServiceSource {
         since_ms: Option<f64>,
         limit: usize,
         before: Option<FillCursor>,
+        filter: FillFilter,
     ) -> Result<Vec<Fill>, SourceError> {
         let since_s = since_ms.map_or(0, |ms| (ms / 1000.0).floor().max(0.0) as u64);
-        let key = (since_s, limit, before.as_ref().map(|c| (c.ts.to_bits(), c.block_number, c.id.clone())));
+        let key = (
+            since_s,
+            limit,
+            before.as_ref().map(|c| (c.ts.to_bits(), c.block_number, c.id.clone())),
+            (filter.venue.clone(), filter.side, filter.min_usd.map(f64::to_bits)),
+        );
         let page = self
             .fill_flights
             .run(key, || async move {
                 let since = since_s as f64 * 1000.0;
-                let page = self.read(move |s| s.trades_between(since, f64::MAX, limit, before.as_ref())).await?;
+                let page =
+                    self.read(move |s| s.trades_filtered(since, f64::MAX, limit, before.as_ref(), &filter)).await?;
                 Ok(Arc::new(page))
             })
             .await?;

@@ -63,19 +63,31 @@ export function whileVisible(suspend: () => void, resume: () => void): () => voi
   };
 }
 
+/** What a SWAP_TAPE filter asks /api/fills for: one venue (its id), one side,
+ *  a size floor. The server pages the matches, so a rare venue or a whale
+ *  floor is never limited to the newest page of every fill. */
+export type FillFilter = { venue?: string; side?: 'buy' | 'sell'; minUsd?: number };
+
+const filterQuery = (filter?: FillFilter): string =>
+  (filter?.venue ? `&venue=${encodeURIComponent(filter.venue)}` : '')
+  + (filter?.side ? `&side=${filter.side}` : '')
+  + (filter?.minUsd !== undefined ? `&minUsd=${filter.minUsd}` : '');
+
 /** Recent fills window (persisted) — feeds the live SWAP_TAPE. The leaderboard
  *  and outlier stats come pre-aggregated from /api/leaderboard instead (raw
  *  fills silently truncated the wide windows at any sane fetch cap). */
-export async function fetchFills(days = 1, limit = 5000): Promise<Fill[]> {
-  const r = await fetch(`/api/fills?days=${days}&limit=${limit}`);
+export async function fetchFills(days = 1, limit = 250, filter?: FillFilter): Promise<Fill[]> {
+  const r = await fetch(`/api/fills?days=${days}&limit=${limit}${filterQuery(filter)}`);
   if (!r.ok) throw new Error(`/api/fills ${r.status}`);
   return r.json();
 }
 
 /** The `limit` persisted fills just older than `before` (newest-first keyset
- *  page, any age the store retains) — SWAP_TAPE "load older". */
-export async function fetchFillsBefore(before: FillCursor, limit = 1000): Promise<Fill[]> {
-  const r = await fetch(`/api/fills?before=${encodeURIComponent(fillCursor(before))}&limit=${limit}`);
+ *  page) — SWAP_TAPE "load older". Any age the store retains, or only the
+ *  last `days` when given. */
+export async function fetchFillsBefore(before: FillCursor, limit = 250, days?: number, filter?: FillFilter): Promise<Fill[]> {
+  const since = days === undefined ? '' : `&days=${days}`;
+  const r = await fetch(`/api/fills?before=${encodeURIComponent(fillCursor(before))}&limit=${limit}${since}${filterQuery(filter)}`);
   if (!r.ok) throw new Error(`/api/fills ${r.status}`);
   return r.json();
 }
