@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Fill, VenueMeta } from '@shared';
-import { capOlder, carryOlder, fillMatches, filteredTape, initialOlder, mergeTape, OLDER_MAX, olderReducer, pageSlice, tapeFilter } from './tape';
+import { capOlder, carryOlder, fillMatches, filteredTape, initialOlder, mergeTape, OLDER_MAX, olderReducer, pageSlice, resyncDays, tapeFilter } from './tape';
 
 const fill = (id: string, blockNumber: number, sec: number, usd = 1): Fill => ({
   id, venueId: 'v', market: 'MON/USDC', side: 'buy', category: 'DIRECT', usd, baseAmount: 1, execPx: 1,
@@ -57,6 +57,24 @@ describe('filteredTape', () => {
     const top = fill('l-11', 11, 11, 500);
     expect(filteredTape([frozen[0], top], [page[0], { ...top, usd: 100 }, page[2]], big, true)).toEqual([top, page[2]]);
     expect(filteredTape([], page, big, true)).toEqual(page);
+  });
+});
+
+describe('resyncDays', () => {
+  const now = 1_800_000_000_000;
+  /** `n` fills `gap` ms apart up to `now`, oldest first as the store holds them. */
+  const held = (n: number, gap = 1000) => Array.from({ length: n }, (_, i) => ({ ...fill(`r-${i}`, i, 0), ts: now - (n - 1 - i) * gap }));
+  it('reaches back to the 250th newest fill held, in whole minutes and one more', () => {
+    // the 250th newest of 600 is 249 s old (the oldest, 599 s): 5 minutes, then 1 for skew
+    expect(resyncDays(held(600), now)).toBe(6 / 1440);
+    expect(resyncDays(held(600).reverse(), now)).toBe(6 / 1440);
+    // fewer than 250: back to the oldest, 99 s
+    expect(resyncDays(held(100), now)).toBe(3 / 1440);
+    expect(resyncDays(held(1), now)).toBe(1 / 1440);
+  });
+  it('asks for a day at most, and nothing when nothing is held', () => {
+    expect(resyncDays(held(600, 600_000), now)).toBe(1);
+    expect(resyncDays([], now)).toBeUndefined();
   });
 });
 

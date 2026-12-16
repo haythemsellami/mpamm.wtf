@@ -5,7 +5,7 @@ import { fetchMarkets, fetchFills, fetchLeaderboard, fetchMarkoutCurves, fetchGa
 import { trackLate, type LateState, type LateVenue } from './lib/late-venues';
 import { pathForTab, tabFromPath, urlForTab, type Tab } from './lib/tab-route';
 import { appendQuoteSnapshot, QUOTE_BUFFER_MS, quoteFrameTime, type QuoteSeries } from './lib/quote-series';
-import { FILL_BUFFER_CAP } from './lib/tape';
+import { FILL_BUFFER_CAP, RESYNC_MAX, resyncDays, TAPE_FETCH } from './lib/tape';
 import type { Theme } from './theme';
 
 export type { Tab } from './lib/tab-route';
@@ -177,6 +177,9 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
   const idsRef = useRef<string[]>([]);
   const selRef = useRef({ tab: ui.tab, pair: ui.pair, size: ui.size });
   selRef.current = { tab: ui.tab, pair: ui.pair, size: ui.size };
+  // the fill buffer, for a resync to reload back into (lib/tape resyncDays)
+  const fillsRef = useRef(fills);
+  fillsRef.current = fills;
   // what the buffers currently CONTAIN ("pair|size"). pushSnapshot re-keys
   // synchronously on mismatch, so a WS tick arriving between a pair switch and
   // the reseed effect can never append new-pair prices onto old-pair samples
@@ -308,14 +311,19 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
       resyncing = true;
       let loaded = false;
       try {
-        // markets snapshot + the newest persisted fills (the tape's first
-        // page; SWAP_TAPE shows 50 rows, and pages older or filtered rows
-        // from /api/fills itself). Leaderboard/outlier stats come
-        // pre-aggregated from /api/leaderboard over the FULL window instead
-        // (fetching 30d of raw fills silently truncated at the 20k cap).
+        // markets snapshot + the newest persisted fills. A cold start or a
+        // tab entry (a new tape) loads one page: SWAP_TAPE shows 50 rows,
+        // and pages older or filtered rows from /api/fills itself. A resync
+        // (a reconnect, a fill resync, a retry of either) reloads every fill
+        // back into the buffer it replaces, up to RESYNC_MAX: a reload that
+        // shares no row with it resets the tape's loaded pages (carryOlder).
+        // Leaderboard/outlier stats come pre-aggregated from /api/leaderboard
+        // over the FULL window instead (fetching 30d of raw fills silently
+        // truncated at the 20k cap).
+        const days = ui.tab === 'markouts' && snapshotLoaded.v ? resyncDays(fillsRef.current, Date.now()) : undefined;
         const [m, hist] = await Promise.all([
           fetchMarkets(ui.tab === 'volume'),
-          ui.tab === 'markouts' ? fetchFills(1, 250) : Promise.resolve(null),
+          ui.tab === 'markouts' ? fetchFills(days ?? 1, days === undefined ? TAPE_FETCH : RESYNC_MAX) : Promise.resolve(null),
         ]);
         if (!mounted.v || request !== snapshotRequest) return;
         stateBlockRef.current = Math.max(stateBlockRef.current, m.state.block);

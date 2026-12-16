@@ -25,6 +25,26 @@ export function pageSlice<T>(rows: T[], page: number, size: number): { rows: T[]
 /** Rows the live buffer holds; upsertFill evicts the oldest-inserted row past it. */
 export const FILL_BUFFER_CAP = 8000;
 
+/** Rows per /api/fills page: a cold start, a filter's first page and every
+ *  "load older". */
+export const TAPE_FETCH = 250;
+
+/** Rows a resync reloads at most: about two hours of fills. */
+export const RESYNC_MAX = 5000;
+
+/** The `/api/fills?days=` a resync reloads: back to the TAPE_FETCH-th newest
+ *  fill `held` (its oldest when it holds fewer), so the reload shares a
+ *  page of rows with the buffer it replaces. carryOlder then keeps the
+ *  tape's loaded pages, and a tape showing a page keeps it. In whole
+ *  minutes and one more for clock skew, so a reconnect wave asks alike; a
+ *  day at most, as a cold start. `undefined` when nothing is held. */
+export function resyncDays(held: Fill[], now: number): number | undefined {
+  const anchor = [...held].sort(compareFillsDesc)[Math.min(held.length, TAPE_FETCH) - 1];
+  if (!anchor) return undefined;
+  const minutes = Math.ceil(Math.max(0, now - anchor.ts) / 60_000) + 1;
+  return Math.min(1, minutes / 1440);
+}
+
 /** Rows `older` may hold; past it the OLDEST tail is dropped. */
 export const OLDER_MAX = 20_000;
 

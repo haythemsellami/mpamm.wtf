@@ -2,7 +2,7 @@ import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { compareFillsDesc, isIndicativeRef, pairOf, type Fill } from '@shared';
 import { useDashboard } from '../store';
 import { fetchFills, fetchFillsBefore } from '../lib/api';
-import { fillMatches, filteredTape, initialOlder, mergeTape, OLDER_MAX, olderReducer, pageSlice, tapeFilter } from '../lib/tape';
+import { fillMatches, filteredTape, initialOlder, mergeTape, OLDER_MAX, olderReducer, pageSlice, TAPE_FETCH, tapeFilter } from '../lib/tape';
 import { useViewport } from '../lib/viewport';
 import { C, venueColor } from '../theme';
 import { Pills, SideTag, FieldLegend } from '../components/ui';
@@ -20,7 +20,6 @@ function MarketLabel({ market }: { market: string }) {
 const TAPE_GRID = '78px 78px 84px 84px 64px 92px 80px 88px 46px 80px 80px 52px 52px 52px 52px 52px';
 const OUT_GRID = '78px 82px 92px 84px 84px 46px 88px 88px 84px 96px 1fr 1fr';
 const TAPE_PAGES = [50, 100, 250];
-const TAPE_FETCH = 250; // rows per /api/fills page: a filter's first page and every "load older"
 const OUT_PAGE = 18; // the server keeps 5 pages (analytics.ts OUTLIERS)
 
 /** One tape's "load older" pages (olderReducer), and its page requests: one

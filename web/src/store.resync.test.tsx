@@ -338,6 +338,30 @@ describe('fill snapshot resynchronization', () => {
     expect(dashboard.fills.map((f) => f.id)).toEqual(['new-snapshot', 'between', 'latest']);
   });
 
+  it('reloads back into the fills it holds on a resync, up to 5,000; a cold start or a tab entry loads one page', async () => {
+    // 600 fills a second apart, newest first as /api/fills sends them
+    const held = Array.from({ length: 600 }, (_, i) => ({ ...fill(`f-${i}`), ts: Date.now() - i * 1000, blockNumber: 600 - i }));
+    vi.mocked(api.fetchFills).mockResolvedValue(held);
+    await mount();
+    expect(vi.mocked(api.fetchFills).mock.calls).toEqual([[1, 250]]);
+    // a reconnect, then a fill resync: both reach the 250th newest fill held
+    await reconnect();
+    await act(async () => message({ ch: 'fill', resync: true }));
+    for (const [days, limit] of vi.mocked(api.fetchFills).mock.calls.slice(1)) {
+      expect(limit).toBe(5000);
+      expect(Date.now() - (days ?? 0) * 86_400_000).toBeLessThanOrEqual(held[249].ts);
+    }
+    expect(api.fetchFills).toHaveBeenCalledTimes(3);
+    await act(async () => dashboard.set('tab', 'volume'));
+    await act(async () => dashboard.set('tab', 'markouts'));
+    expect(api.fetchFills).toHaveBeenLastCalledWith(1, 250);
+    // a resync that emptied the buffer leaves nothing to reach back into
+    vi.mocked(api.fetchFills).mockResolvedValue([]);
+    await reconnect();
+    await reconnect();
+    expect(api.fetchFills).toHaveBeenLastCalledWith(1, 250);
+  });
+
   it('preserves live fills on a failed history fetch and respects an empty successful snapshot', async () => {
     await mount();
     vi.mocked(api.fetchFills).mockRejectedValueOnce(new Error('unavailable'));
