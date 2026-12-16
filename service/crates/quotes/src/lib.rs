@@ -163,7 +163,8 @@ pub struct RotationChange {
 /// and id, and when it was published (ms).
 pub type BoardEntry = (QuoteRow, u64, [u8; 32], f64);
 
-/// The latest rows of every venue: (market, size bits) → venue → entry.
+/// The latest rows of every venue: (market, size bits) → venue → entry. It
+/// serves none more than `BOARD_MAX_AGE_BLOCKS` behind its newest block.
 #[derive(Debug, Default)]
 pub struct Board {
     pub rows: HashMap<(String, u64), HashMap<String, BoardEntry>>,
@@ -213,12 +214,22 @@ impl Board {
         }
     }
 
-    /// Every venue's latest rows for (market, size), with their block.
+    /// The oldest block whose rows the board serves: a leg a venue stopped
+    /// publishing leaves both readers (`snapshot`, `Engine::latest_rows`)
+    /// once it is `BOARD_MAX_AGE_BLOCKS` behind, instead of standing at its
+    /// last quote.
+    fn oldest_served(&self) -> u64 {
+        self.newest_block.saturating_sub(BOARD_MAX_AGE_BLOCKS)
+    }
+
+    /// Every venue's latest rows for (market, size) the board still serves,
+    /// with their block.
     pub fn snapshot(&self, market: &str, size: f64) -> Vec<(QuoteRow, u64)> {
+        let oldest = self.oldest_served();
         let mut v: Vec<(QuoteRow, u64)> = self
             .rows
             .get(&(market.to_string(), size.to_bits()))
-            .map(|m| m.values().map(|(r, b, _, _)| (r.clone(), *b)).collect())
+            .map(|m| m.values().filter(|e| e.1 >= oldest).map(|(r, b, _, _)| (r.clone(), *b)).collect())
             .unwrap_or_default();
         v.sort_by(|a, b| a.0.venue_id.cmp(&b.0.venue_id));
         v
@@ -233,6 +244,12 @@ pub const ROTATION_MAX: usize = 16;
 /// Background jobs in a row published within half the deadline that halve
 /// a venue's k.
 pub const ROTATION_EASY_RUN: u32 = 50;
+/// The board serves no row more than this many blocks behind its newest:
+/// twice the longest a healthy rotated leg waits (`ROTATION_MAX` background
+/// jobs, at most one a block, a busy one skipping a block). Per row, not per
+/// venue: a share whose job fails each time it comes round keeps old rows
+/// while the venue's other shares publish.
+pub const BOARD_MAX_AGE_BLOCKS: u64 = 2 * ROTATION_MAX as u64;
 
 pub struct Engine {
     pub venues: Vec<Arc<dyn Venue>>,
@@ -507,11 +524,13 @@ impl Engine {
 
     /// Every venue's latest row for every market and size (the full matrix
     /// behind `/api/quotes`): a watched leg's from the newest frame, any
-    /// other's from the venue's latest background job, up to k blocks old.
+    /// other's from the venue's latest background job, up to k blocks old,
+    /// and none more than `BOARD_MAX_AGE_BLOCKS` behind the board's newest.
     /// The engine's venues in order, the exchanges after them, each by
     /// market (registry order) and size.
     pub fn latest_rows(&self) -> Vec<QuoteRow> {
         let board = self.board.read();
+        let oldest = board.oldest_served();
         let markets: HashMap<&str, usize> = self.registry.markets().enumerate().map(|(i, m)| (m, i)).collect();
         let venue = |v: &str| self.venues.iter().position(|x| x.id() == v).unwrap_or(self.venues.len());
         // (venue, its id, market, size bits) → row.
@@ -521,7 +540,9 @@ impl Engine {
             .flat_map(|((m, s), by)| {
                 let market = markets.get(m.as_str()).copied().unwrap_or(usize::MAX);
                 // Sizes are positive: their bits sort as they do.
-                by.iter().map(move |(v, e)| ((venue(v), v.as_str(), market, *s), &e.0))
+                by.iter()
+                    .filter(move |(_, e)| e.1 >= oldest)
+                    .map(move |(v, e)| ((venue(v), v.as_str(), market, *s), &e.0))
             })
             .collect();
         rows.sort_unstable_by(|a, b| a.0.cmp(&b.0));

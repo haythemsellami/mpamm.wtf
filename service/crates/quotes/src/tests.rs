@@ -415,12 +415,9 @@ async fn the_background_share_shrinks_when_late_and_grows_back_with_headroom() {
     assert!(b.oldest_leg_ms.is_some_and(|ms| ms < 400.0), "every market quoted on the last block: {b:?}");
 }
 
-/// The board keeps each venue's newest row per leg: a later block's
-/// replaces it, an earlier block's never does, and of one block's two
-/// answers the frame's wins. A leg the job covered and didn't return goes.
-#[test]
-fn the_board_keeps_each_legs_newest_row_and_the_frames_over_the_backgrounds() {
-    let answer = |venue: &str, number: u64, id: u8, phase: Phase, rows: Vec<QuoteRow>| VenueQuote {
+/// A published answer of `venue` for block `number`, its proposal `id`.
+fn answer(venue: &str, number: u64, id: u8, phase: Phase, rows: Vec<QuoteRow>) -> VenueQuote {
+    VenueQuote {
         venue: venue.into(),
         block: number,
         block_ref: BlockRef { number, id: [id; 32], hash: [id; 32] },
@@ -430,7 +427,14 @@ fn the_board_keeps_each_legs_newest_row_and_the_frames_over_the_backgrounds() {
         done_ms: 0.0,
         rows,
         outcome: Outcome::Published,
-    };
+    }
+}
+
+/// The board keeps each venue's newest row per leg: a later block's
+/// replaces it, an earlier block's never does, and of one block's two
+/// answers the frame's wins. A leg the job covered and didn't return goes.
+#[test]
+fn the_board_keeps_each_legs_newest_row_and_the_frames_over_the_backgrounds() {
     let fees = |b: &Board, market: &str, size: f64| -> Vec<(u64, f64)> {
         b.snapshot(market, size).iter().map(|(r, n)| (*n, r.fee_bps)).collect()
     };
@@ -459,6 +463,38 @@ fn the_board_keeps_each_legs_newest_row_and_the_frames_over_the_backgrounds() {
     let venues: Vec<String> = b.snapshot("BTC/USDC", 100.0).into_iter().map(|(r, _)| r.venue_id).collect();
     assert_eq!(venues, ["v"]);
     assert_eq!(b.newest_block, 12);
+}
+
+/// Neither of the board's readers, a topic's snapshot and the full matrix,
+/// serves a row more than `BOARD_MAX_AGE_BLOCKS` (32) behind its newest
+/// block. Row by row: a share whose job fails every time it comes round
+/// leaves its legs behind while the venue's other legs publish.
+#[test]
+fn the_board_serves_no_row_more_than_32_blocks_behind_its_newest() {
+    let e = engine(vec![]);
+    // A row's fee is its block.
+    let put = |venue: &str, market: &str, number: u64| {
+        let q = answer(venue, number, number as u8, Phase::Background, vec![leg(venue, market, 100.0, number as f64)]);
+        e.board.write().put(&q, Some(&strings(&[market])), &[100.0]);
+    };
+    let snapshot = |market: &str| -> Vec<String> {
+        e.board.read().snapshot(market, 100.0).iter().map(|(r, n)| format!("{} @{n}", r.venue_id)).collect()
+    };
+    let matrix = || -> Vec<String> {
+        e.latest_rows().iter().map(|r| format!("{} {} @{}", r.venue_id, r.market, r.fee_bps)).collect()
+    };
+    // "v" last published BTC/USDC 33 blocks before the exchange's newest
+    // row, and MON/USDC 32.
+    put("v", "BTC/USDC", 99);
+    put("v", "MON/USDC", 100);
+    put("bybit", "ETH/USDC", 132);
+    assert!(snapshot("BTC/USDC").is_empty(), "past the bound");
+    assert_eq!(snapshot("MON/USDC"), ["v @100"], "at the bound");
+    assert_eq!(matrix(), ["bybit ETH/USDC @132", "v MON/USDC @100"]);
+    // A block later, the row at the bound is past it.
+    put("bybit", "ETH/USDC", 133);
+    assert!(snapshot("MON/USDC").is_empty());
+    assert_eq!(matrix(), ["bybit ETH/USDC @133"]);
 }
 
 /// `evm_threads = 6`: 2 fast threads and 3 bulk (and 1 for depth).
