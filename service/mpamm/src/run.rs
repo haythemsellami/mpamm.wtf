@@ -227,29 +227,32 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
                 )
             },
         );
+        let pools = evm.view().pools;
         tracing::info!(
-            "in-process quoting for {} venue(s) ({} EVM threads, shadow sample {})",
+            "in-process quoting for {} venue(s) (EVM threads: {} fast, {} bulk, {} depth; shadow sample {})",
             quote_venues.len(),
-            s.evm_threads,
+            pools.fast.threads,
+            pools.bulk.threads,
+            pools.depth.threads,
             s.evm_shadow_sample
         );
-        let routes = Arc::new(in_process(&quote_venues, evm.clone()));
+        let (routes, depth_routes) = in_process(&quote_venues, evm.clone());
         // Quotes: every proposed block that finished executing is quoted by
         // every venue, pinned to its hash. Blocks replayed from the ring after
         // a restart are history, not news: only fresh ones are quoted.
         let engine = mpamm_quotes::Engine::new(
             quote_venues,
-            routes.clone(),
+            Arc::new(routes),
             prices.clone(),
             registry,
             Duration::from_millis(s.quote_deadline_ms),
         );
         // Depth curves: the same venues over a 25-size grid, for the markets
         // someone watches, following the same executed blocks, each venue's
-        // reads routed as its quotes are.
+        // reads in process as its quotes are, on threads of their own.
         let depth = mpamm_quotes::depth::Depth::new(
             depth_venues,
-            routes.clone(),
+            Arc::new(depth_routes),
             prices.clone(),
             registry,
             Duration::from_millis(s.quote_deadline_ms),
@@ -541,14 +544,19 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
     code
 }
 
-/// Every venue's quote and depth reads in process, each venue on its own
-/// executor; made at boot, so the health endpoint lists every venue from
-/// the start.
-fn in_process(venues: &[Arc<dyn Venue>], evm: Arc<Evm>) -> mpamm_core::Routes {
+/// Every venue's quote reads in process, then its depth reads: each venue
+/// on executors of its own, the depth one on the EVM's depth threads (one
+/// cache and one set of stats per venue). Made at boot, so the health
+/// endpoint lists every venue from the start.
+fn in_process(venues: &[Arc<dyn Venue>], evm: Arc<Evm>) -> (mpamm_core::Routes, mpamm_core::Routes) {
     for v in venues {
         evm.executor(v.id());
     }
-    mpamm_core::Routes::per_venue(move |id| evm.executor(id))
+    let depth = evm.clone();
+    (
+        mpamm_core::Routes::per_venue(move |id| evm.executor(id)),
+        mpamm_core::Routes::per_venue(move |id| depth.depth_executor(id)),
+    )
 }
 
 /// Discovers every venue. At boot each is retried until it succeeds; later
@@ -615,12 +623,15 @@ mod tests {
         );
         let mirror = StateMirror::new(watch, Arc::new(fetch), []);
         let evm = Evm::new(mirror, None, EvmConfig { threads: 1, shadow_sample: 0.0 }, |_| {});
-        let routes = in_process(&venues, evm.clone());
+        let (routes, depth) = in_process(&venues, evm.clone());
         let ids: Vec<String> = venues.iter().map(|v| v.id().to_string()).collect();
-        let listed: Vec<String> = evm.view().venues.into_iter().map(|v| v.venue).collect();
-        assert_eq!(listed, ids);
+        let listed = || evm.view().venues.into_iter().map(|v| v.venue).collect::<Vec<_>>();
+        assert_eq!(listed(), ids);
         for id in &ids {
             assert_eq!(routes.exec_for(id).label(), "evm", "{id}");
+            assert_eq!(depth.exec_for(id).label(), "evm", "{id}");
         }
+        // A venue's depth reads share its quotes' answers and stats.
+        assert_eq!(listed(), ids);
     }
 }

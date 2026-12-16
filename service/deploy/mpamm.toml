@@ -15,8 +15,8 @@ reader_cpu = 0
 # The dashboard served beside the API (web/dist, copied to the host).
 web_dist = "/var/lib/mpamm/web/dist"
 # One depth pass a second at most, the cadence mpamm.wtf has always run: depth
-# passes share the in-process EVM's threads (evm_threads) with every block's
-# quotes (realtime quotes come first).
+# passes run on two EVM threads of their own, beside the quote threads
+# (evm_threads), so neither waits for the other.
 depth_min_interval_ms = 1000
 # The archive pool, first choice first. The environment file names the two
 # hosted archives the other way round from the order chosen on 2026-11-28: the
@@ -32,8 +32,9 @@ archive_backup_url_env = "MPAMM_ARCHIVE_RPC_URL"
 litestream = "/var/lib/mpamm/bin/litestream"
 # In-process quoting (docs/runbooks.md → In-process quoting): every
 # venue's quote and depth reads run on monad-evm2 over the state mirror, never
-# on the node's RPC. The EVM's threads, shared by every venue (the code's
-# default is 4):
+# on the node's RPC. The EVM's quote threads, shared by every venue (the
+# code's default is 4): half start every batch and run the short ones, half run
+# the calls of batches longer than 64. Depth passes get 2 more, so 6 runs 8.
 evm_threads = 6
 # The fraction of in-process batches the local node answers too, compared
 # read by read: a difference raises `evm_mismatch` on /api/health, and quotes

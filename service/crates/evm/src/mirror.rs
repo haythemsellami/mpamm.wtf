@@ -50,6 +50,9 @@ use crate::fetch::{Fetch, Fetched};
 /// Proposals a view may span above the base (Monad finalizes 2–3 behind).
 const MAX_CHAIN: usize = 32;
 
+/// The next view's id: never 0, never reused in the process.
+static NEXT_VIEW: AtomicU64 = AtomicU64::new(1);
+
 /// An account as contracts see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Header {
@@ -511,6 +514,7 @@ impl StateMirror {
         let mut bases: Vec<B256> = chain.iter().map(|o| o.hash).collect();
         bases.push(base.hash);
         Some(View {
+            id: NEXT_VIEW.fetch_add(1, Ordering::Relaxed),
             mirror: self.clone(),
             epoch: inner.epoch,
             chain,
@@ -582,6 +586,9 @@ impl StateMirror {
 
 /// The state at one block, as a call executes against it.
 pub(crate) struct View {
+    /// This view's own, in the whole process: what an EVM thread read of
+    /// it is kept for that view's calls only.
+    pub id: u64,
     mirror: Arc<StateMirror>,
     epoch: u64,
     /// The proposals from the block down to the base, newest first.

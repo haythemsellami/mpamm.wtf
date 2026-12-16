@@ -1,16 +1,19 @@
 //! ThogAMM quote() through a loopback JSON-RPC node. The view REVERTS rather
 //! than answering zero when the maker is off ("maker: paused", recorded live
-//! at block 93,063,4xx) or holds none of the output token ("maker:
-//! balance"), so the venue's disappearance carries no signal by itself:
-//! these lock down that the error names the cause, that drained legs sit out
-//! and come back, the units of the gold and xStock markets, the hash pin and
-//! the explicit gas.
+//! at block 93,063,4xx), holds none of the output token ("maker: balance")
+//! or switched a side off ("maker: side off"), so the venue's disappearance
+//! carries no signal by itself: these lock down that the error names the
+//! cause, that refused legs sit out and come back, the units of the gold and
+//! xStock markets, the hash pin and the explicit gas.
 
 mod rpc_stub;
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 use alloy_primitives::{Address, U256};
@@ -18,9 +21,7 @@ use alloy_sol_types::SolCall;
 use mpamm_core::{BlockRef, Pricer, QuoteCx, Venue, VenueError};
 use mpamm_registry::Registry;
 use mpamm_types::QuoteRow;
-use mpamm_venues::thogamm::{
-    self, makerQuoteExactInputCall, makerQuoteExactInputReturn, Thogamm, DRAINED_REPROBE_BLOCKS, PROXY,
-};
+use mpamm_venues::thogamm::{self, makerQuoteExactInputCall, makerQuoteExactInputReturn, Thogamm, COOL_BLOCKS, PROXY};
 use rpc_stub::{call_data, hex, pinned_to, reverted, Answer, Stub};
 use serde_json::{json, Value};
 
@@ -368,23 +369,51 @@ async fn sits_out_maker_balance_legs_until_the_reprobe_block_then_quotes_them_ag
     let (all, into_xaut) = rounds(&stub)[0];
     assert!(into_xaut > 0);
     quote_at(&stub, &v, &Flat, &sizes, b + 1).await.unwrap();
-    quote_at(&stub, &v, &Flat, &sizes, b + DRAINED_REPROBE_BLOCKS - 1).await.unwrap();
+    quote_at(&stub, &v, &Flat, &sizes, b + COOL_BLOCKS - 1).await.unwrap();
     assert_eq!(rounds(&stub)[1..], [(all - into_xaut, 0), (all - into_xaut, 0)]);
     drained.store(false, Ordering::SeqCst);
-    let rows = quote_at(&stub, &v, &Flat, &sizes, b + DRAINED_REPROBE_BLOCKS).await.unwrap();
+    let rows = quote_at(&stub, &v, &Flat, &sizes, b + COOL_BLOCKS).await.unwrap();
     assert_eq!(rounds(&stub)[3].0, all);
     assert!(rows.iter().any(|r| r.market.starts_with("XAUt/") && r.ask_px > 0.0));
-    quote_at(&stub, &v, &Flat, &sizes, b + DRAINED_REPROBE_BLOCKS + 1).await.unwrap();
+    quote_at(&stub, &v, &Flat, &sizes, b + COOL_BLOCKS + 1).await.unwrap();
     assert_eq!(rounds(&stub)[4].0, all);
 }
 
 /// An executor that answers like the in-process EVM: a reverted leg is a
 /// `CallOutcome::Revert` with its data (the stub node above words its
-/// reverts so the client keeps them as the node's error instead). Legs
-/// into `drained` revert "maker: balance"; it records each batch's size.
+/// reverts so the client keeps them as the node's error instead). `maker`
+/// answers each leg, `Err` with the reason it reverts; every batch's legs
+/// are recorded.
 struct InProcess {
-    drained: Address,
-    batches: parking_lot::Mutex<Vec<usize>>,
+    maker: Box<Maker>,
+    batches: parking_lot::Mutex<Vec<Vec<makerQuoteExactInputCall>>>,
+}
+
+/// A leg's amount out, or the reason it reverts.
+type Maker = dyn Fn(&makerQuoteExactInputCall) -> Result<U256, &'static str> + Send + Sync;
+
+impl InProcess {
+    fn new(maker: impl Fn(&makerQuoteExactInputCall) -> Result<U256, &'static str> + Send + Sync + 'static) -> Self {
+        Self { maker: Box::new(maker), batches: parking_lot::Mutex::new(Vec::new()) }
+    }
+
+    async fn quote(&self, v: &Thogamm, sizes: &[f64], block: u64) -> Result<Vec<QuoteRow>, VenueError> {
+        let cx = QuoteCx {
+            exec: self,
+            registry: reg(),
+            pricer: &Flat,
+            block: BlockRef { number: block, id: [0; 32], hash: hash_of(block) },
+        };
+        v.quote(&cx, sizes).await
+    }
+
+    fn sizes(&self) -> Vec<usize> {
+        self.batches.lock().iter().map(Vec::len).collect()
+    }
+
+    fn last(&self) -> Vec<makerQuoteExactInputCall> {
+        self.batches.lock().last().cloned().unwrap_or_default()
+    }
 }
 
 #[async_trait::async_trait]
@@ -394,16 +423,19 @@ impl mpamm_core::CallExecutor for InProcess {
         calls: &[mpamm_core::CallSpec],
         _: BlockRef,
     ) -> Result<Vec<mpamm_core::CallOutcome>, VenueError> {
-        self.batches.lock().push(calls.len());
-        Ok(calls
+        let legs: Vec<makerQuoteExactInputCall> =
+            calls.iter().map(|c| makerQuoteExactInputCall::abi_decode(&c.data).unwrap()).collect();
+        let out = legs
             .iter()
-            .map(|c| match makerQuoteExactInputCall::abi_decode(&c.data).unwrap().tokenOut {
-                out if out == self.drained => mpamm_core::CallOutcome::Revert(error_data("maker: balance")),
-                _ => mpamm_core::CallOutcome::Return(makerQuoteExactInputCall::abi_encode_returns(
-                    &makerQuoteExactInputReturn { amountOut: U256::from(1u8), lastPostedBlock: U256::from(BLOCK) },
+            .map(|leg| match (self.maker)(leg) {
+                Err(reason) => mpamm_core::CallOutcome::Revert(error_data(reason)),
+                Ok(amount_out) => mpamm_core::CallOutcome::Return(makerQuoteExactInputCall::abi_encode_returns(
+                    &makerQuoteExactInputReturn { amountOut: amount_out, lastPostedBlock: U256::from(BLOCK) },
                 )),
             })
-            .collect())
+            .collect();
+        self.batches.lock().push(legs);
+        Ok(out)
     }
     async fn storage_batch(
         &self,
@@ -419,26 +451,134 @@ impl mpamm_core::CallExecutor for InProcess {
 
 #[tokio::test]
 async fn a_maker_balance_revert_with_its_data_sits_the_leg_out_too() {
-    let exec = InProcess { drained: token("XAUT0"), batches: parking_lot::Mutex::new(Vec::new()) };
+    let xaut = token("XAUT0");
+    let exec = InProcess::new(move |c| if c.tokenOut == xaut { Err("maker: balance") } else { Ok(U256::from(1u8)) });
     let v = venue(&LIVE);
-    let quote = |block: u64| {
-        let cx = QuoteCx {
-            exec: &exec,
-            registry: reg(),
-            pricer: &Flat,
-            block: BlockRef { number: block, id: [0; 32], hash: hash_of(block) },
-        };
-        let v = &v;
-        async move { v.quote(&cx, &[100.0, 1_000.0]).await.unwrap() }
-    };
-    quote(BLOCK).await;
-    quote(BLOCK + 1).await;
-    let batches = exec.batches.lock().clone();
+    exec.quote(&v, &[100.0, 1_000.0], BLOCK).await.unwrap();
+    exec.quote(&v, &[100.0, 1_000.0], BLOCK + 1).await.unwrap();
+    let batches = exec.sizes();
     let xaut_legs = batches[0] - batches[1];
     assert!(xaut_legs > 0, "the drained legs sit out the next block: {batches:?}");
     // The revert reads as monad-rpc words it, which is what the classifier matched.
     let shown = mpamm_core::CallOutcome::Revert(error_data("maker: balance")).into_result().unwrap_err();
     assert_eq!(shown, "rpc error 3: execution reverted: maker: balance (reverted: maker: balance)");
+}
+
+#[tokio::test]
+async fn a_switched_off_side_sits_out_but_every_side_off_is_still_an_outage() {
+    // The maker switched off every leg that spends USDT0.
+    let usdt0 = token("USDT0");
+    let off = Arc::new(AtomicBool::new(true));
+    let o = off.clone();
+    let exec = InProcess::new(move |c| {
+        if c.tokenIn == usdt0 && o.load(Ordering::SeqCst) {
+            Err("maker: side off")
+        } else {
+            Ok(U256::from(1u8))
+        }
+    });
+    let v = venue(&LIVE);
+    let sizes = [100.0, 1_000.0];
+    let spending = |legs: &[makerQuoteExactInputCall]| legs.iter().filter(|c| c.tokenIn == usdt0).count();
+    exec.quote(&v, &sizes, BLOCK).await.unwrap();
+    let (all, off_legs) = (exec.sizes()[0], spending(&exec.last()));
+    assert!(off_legs > 0);
+    for b in [BLOCK + 1, BLOCK + COOL_BLOCKS - 1] {
+        exec.quote(&v, &sizes, b).await.unwrap();
+        assert_eq!((exec.last().len(), spending(&exec.last())), (all - off_legs, 0), "block {b}");
+    }
+    // Probed again once its cooling is over: switched on, it quotes, and is
+    // asked every block after.
+    off.store(false, Ordering::SeqCst);
+    for b in [BLOCK + COOL_BLOCKS, BLOCK + COOL_BLOCKS + 1] {
+        let rows = exec.quote(&v, &sizes, b).await.unwrap();
+        assert_eq!(exec.last().len(), all, "block {b}");
+        assert!(rows.iter().any(|r| r.market == "MON/USDT0" && r.ask_px > 0.0), "block {b}");
+    }
+
+    // Every side off is the venue out: named on every block, and no leg
+    // cools, so it is still asked whole on each.
+    let (exec, v) = (InProcess::new(|_| Err("maker: side off")), venue(&LIVE));
+    for b in BLOCK..BLOCK + 3 {
+        let err = exec.quote(&v, &sizes, b).await.unwrap_err();
+        let VenueError::Chain(msg) = err else { panic!("{err:?}") };
+        assert!(msg.starts_with(&format!("ThogAMM quotes unavailable — all {all} legs")), "{msg}");
+        assert!(msg.contains("reverted: maker: side off"), "{msg}");
+    }
+    assert_eq!(exec.sizes(), [all; 3]);
+}
+
+/// A leg's USD size, as `Flat` prices every token ($0.0207).
+fn usd_size(c: &makerQuoteExactInputCall) -> u64 {
+    let (_, t) = reg().token_by_address(&c.tokenIn.into_array()).unwrap();
+    (mpamm_venues::util::to_f64(c.amountIn) / pow10(t.decimals) * 0.0207).round() as u64
+}
+
+#[tokio::test]
+async fn a_balance_refusal_holds_out_the_larger_sizes_of_its_side_until_a_smaller_one_answers() {
+    // The maker holds $500 of XAUt0: every buy of XAUt above that is refused.
+    let xaut = token("XAUT0");
+    let drained = Arc::new(AtomicBool::new(true));
+    let d = drained.clone();
+    let exec = InProcess::new(move |c| {
+        if c.tokenOut == xaut && d.load(Ordering::SeqCst) && usd_size(c) > 500 {
+            Err("maker: balance")
+        } else {
+            Ok(U256::from(1u8))
+        }
+    });
+    let v = venue(&LIVE);
+    let sizes = [100.0, 1_000.0, 10_000.0];
+    // The XAUt buys of the last batch, by (the market's quote token, size).
+    let buys = || -> HashSet<(Address, u64)> {
+        exec.last().iter().filter(|c| c.tokenOut == xaut).map(|c| (c.tokenIn, usd_size(c))).collect()
+    };
+    let b = BLOCK;
+    exec.quote(&v, &sizes, b).await.unwrap();
+    let every = buys();
+    let markets: HashSet<Address> = every.iter().map(|(t, _)| *t).collect();
+    assert!(markets.len() >= 3 && every.len() == 3 * markets.len(), "{every:?}");
+    // Refused at $1k and $10k: only $100 is asked until the re-probe, where
+    // both are refused again.
+    for at in b + 1..b + COOL_BLOCKS {
+        exec.quote(&v, &sizes, at).await.unwrap();
+        assert!(buys().iter().all(|(_, s)| *s == 100), "block {at}");
+    }
+    exec.quote(&v, &sizes, b + COOL_BLOCKS).await.unwrap();
+    assert_eq!(buys(), every);
+    // Spread now: each market's $1k is asked once 25–49 blocks later, and
+    // its $10k never without it.
+    let mut asked: HashMap<(Address, u64), Vec<u64>> = HashMap::new();
+    for at in b + COOL_BLOCKS + 1..b + 3 * COOL_BLOCKS {
+        exec.quote(&v, &sizes, at).await.unwrap();
+        for leg in buys() {
+            asked.entry(leg).or_default().push(at);
+        }
+    }
+    for t in &markets {
+        let small = &asked[&(*t, 1_000)];
+        assert_eq!(small.len(), 1, "{small:?}");
+        assert!((b + 2 * COOL_BLOCKS..b + 3 * COOL_BLOCKS).contains(&small[0]), "{small:?}");
+        let large = asked.get(&(*t, 10_000)).cloned().unwrap_or_default();
+        assert!(large.iter().all(|at| small.contains(at)), "$10k asked without $1k: {large:?}, {small:?}");
+    }
+    let firsts: HashSet<u64> = markets.iter().map(|t| asked[&(*t, 1_000)][0]).collect();
+    assert!(firsts.len() > 1, "the markets' re-probes are spread: {firsts:?}");
+    // Refilled: each $1k answers at its next re-probe, and its $10k comes
+    // back with it or at its own, within 49 blocks; then all stay asked.
+    drained.store(false, Ordering::SeqCst);
+    let mut back = None;
+    for at in b + 3 * COOL_BLOCKS..b + 5 * COOL_BLOCKS {
+        let rows = exec.quote(&v, &sizes, at).await.unwrap();
+        if buys() == every {
+            assert!(rows.iter().filter(|r| r.market.starts_with("XAUt/") && r.ask_px > 0.0).count() >= every.len());
+            back = Some(at);
+            break;
+        }
+    }
+    let back = back.expect("every XAUt buy asked again");
+    exec.quote(&v, &sizes, back + 1).await.unwrap();
+    assert_eq!(buys(), every);
 }
 
 #[tokio::test]

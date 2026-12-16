@@ -10,7 +10,7 @@ mod exec;
 mod fetch;
 mod mirror;
 
-pub use exec::{Evm, EvmConfig, EvmExecutor, EvmView, Mismatch, VenueView};
+pub use exec::{Evm, EvmConfig, EvmExecutor, EvmPools, EvmView, Mismatch, PoolView, VenueView};
 pub use fetch::{Fetch, Fetched, RpcFetch};
 pub use mirror::{MirrorView, StateMirror};
 

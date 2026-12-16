@@ -135,7 +135,7 @@ block's hash, state not followed yet at the quoted block's hash, each key at mos
 pass and EVM thread.
 
 ```bash
-curl -s 127.0.0.1:8787/api/health | jq '.evm | {shadowSample, mirror: (.mirror | {baseBlock, proposals, invalidations, lastInvalidation, baseReads, unfollowedReads, codeRereads}), venues, mismatches}'
+curl -s 127.0.0.1:8787/api/health | jq '.evm | {shadowSample, pools, mirror: (.mirror | {baseBlock, proposals, invalidations, lastInvalidation, baseReads, unfollowedReads, codeRereads}), venues, mismatches}'
 ```
 
 - Once warm, `venues[].unserved` stops growing, and `mirror.baseReads` (keys read into the
@@ -147,10 +147,14 @@ curl -s 127.0.0.1:8787/api/health | jq '.evm | {shadowSample, mirror: (.mirror |
 - `evm.mirror.invalidations` and `lastInvalidation` count and name what the mirror lost (a
   ring gap, a record error, a final block the ring couldn't deliver, fallback mode).
   Nothing to do: quotes resume once the next final block seeds it.
-- `evm_threads` (4 by default, 6 in `service/deploy/mpamm.toml`) sizes the EVM's own thread
-  pool. A pass past its deadline stops at its next read, and one pass per venue at a time
-  reads state the mirror doesn't follow yet (another job's calls that need it count in
-  `unserved` and `cold`), so warming never stacks reads of the node on the pool.
+- `evm_threads` (4 by default, 6 in `service/deploy/mpamm.toml`) sizes the EVM's quote
+  threads: the fast pool starts every batch and runs those with 64 calls or fewer to run,
+  and the bulk pool runs the calls of longer ones, so one venue's long batch never holds up
+  the rest. Depth passes run on a pool of 2 of their own. `evm.pools` gives each pool's
+  `threads` and `calls` run. A pass past its deadline stops at its next read, and one pass
+  per venue at a time reads state the mirror doesn't follow yet (another job's calls that
+  need it count in `unserved` and `cold`), so warming never stacks reads of the node on the
+  threads.
 
 To check venues against the node (a new venue, an engine or node upgrade, a quote that
 looks wrong), quote them at the newest final block both ways. `evm-parity` compares every

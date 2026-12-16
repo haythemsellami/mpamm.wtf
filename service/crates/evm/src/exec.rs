@@ -21,8 +21,20 @@
 //!   state waits on the node for each read: a pass whose caller stopped
 //!   waiting (a quote deadline) stops at its next call or read, and one pass
 //!   per venue at a time reads unfollowed state.
+//! - Three pools, by the kind of batch and never by venue: every quote batch
+//!   starts on the fast threads (its look-up of last answers, storage reads)
+//!   and a short one runs there whole; a long one (more than
+//!   `BULK_HANDOFF_THRESHOLD` calls) hands its calls to the bulk threads, so
+//!   one venue's 500-call batch never holds up everyone else's 8 to 40.
+//!   Depth passes run on threads of their own, with their venue's answers
+//!   and stats, so neither waits behind the other.
+//! - Each EVM thread keeps its host from call to call (`Worker`), and what
+//!   its calls read of a view for that view's later calls (`Local`): every
+//!   key a call reads is still logged, so answers are reused exactly as if
+//!   each call had its own host.
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
     panic::AssertUnwindSafe,
     sync::{
@@ -42,7 +54,7 @@ use evm2::{
     AccountInfo, EvmFeatures, Inspector, InspectorConfig, Version,
 };
 use monad_evm2::{
-    MonadBlockEnv, MonadEvmFactory, MonadEvmTypes, MonadHardfork, MonadTxEnvelope, MONAD_MAINNET_CHAIN_ID,
+    MonadBlockEnv, MonadEvmFactory, MonadEvmTypes, MonadHardfork, MonadHost, MonadTxEnvelope, MONAD_MAINNET_CHAIN_ID,
 };
 use mpamm_chain::RpcError;
 use mpamm_core::{BlockRef, CallExecutor, CallOutcome, CallSpec, VenueError};
@@ -51,21 +63,48 @@ use parking_lot::Mutex;
 use rayon::prelude::*;
 use serde::Serialize;
 
-use crate::mirror::{Key, MirrorView, Miss, Seen, StateMirror, View};
+use crate::mirror::{Header, Key, MirrorView, Miss, Seen, StateMirror, View};
 
 /// An answer not asked for again within this many blocks is dropped (a
 /// depth grid nobody watches any more).
 const CACHE_BLOCKS: u64 = 64;
+/// An answer that read the block's number or a block hash
+/// (`EnvProbe::BLOCK`) holds at its own block only: it is kept just long
+/// enough for its keys to serve the call's next run. Kept 64 blocks, a
+/// venue pricing ~600 legs a block by their age left ~35,000 dead entries
+/// for each of its batches to sweep under its cache's lock.
+const BLOCK_CACHE_BLOCKS: u64 = 2;
+/// A batch with more calls than this to run hands them to the bulk threads.
+const BULK_HANDOFF_THRESHOLD: usize = 64;
+/// Code an EVM thread keeps by hash across views (dropped all at once past
+/// it; the mirror keeps every contract's anyway).
+const CODE_KEPT: usize = 2_048;
 /// Shadow differences kept for the health endpoint.
 const MISMATCHES_KEPT: usize = 20;
 /// Each EVM thread's stack: evm2 runs a nested call on the native stack.
 const STACK_BYTES: usize = 16 << 20;
 
 pub struct EvmConfig {
+    /// The quote threads, split between the fast and the bulk pool; depth
+    /// passes get threads of their own (`pool_sizes`).
     pub threads: usize,
     /// The fraction of batches answered in process that the shadow check
     /// asks the node too (0 to 1; none without a node).
     pub shadow_sample: f64,
+}
+
+/// The fast, bulk and depth pools' threads for `threads` quote threads:
+/// from 4 the quote pools split them (2 each at least) and depth passes get
+/// 2 more; below 4 the fast pool takes half (rounded up) and the others
+/// one each.
+fn pool_sizes(threads: usize) -> [usize; 3] {
+    if threads >= 4 {
+        let fast = threads / 2;
+        [fast, threads - fast, 2]
+    } else {
+        let fast = threads.div_ceil(2).max(1);
+        [fast, threads.saturating_sub(fast).max(1), 1]
+    }
 }
 
 /// What every venue's executor shares: the mirror, the threads, and the
@@ -74,12 +113,17 @@ pub struct Evm {
     mirror: Arc<StateMirror>,
     /// What the shadow check asks; it never answers a quote.
     node: Option<Arc<dyn CallExecutor>>,
-    pool: rayon::ThreadPool,
-    threads: usize,
-    /// Passes on the threads now.
+    /// Where every quote batch starts (its look-up of last answers, storage
+    /// reads), and where a short one runs whole.
+    fast: Pool,
+    /// The calls of a long quote batch.
+    bulk: Pool,
+    /// Depth passes, whole.
+    depth: Pool,
+    /// Passes on the threads now, in every pool.
     passes: AtomicUsize,
     /// Set at shutdown: every pass stops, and later batches fail `NotReady`.
-    stopping: AtomicBool,
+    stopping: Arc<AtomicBool>,
     /// 0 without a node.
     shadow_sample: f64,
     shadow_seq: AtomicU64,
@@ -146,6 +190,16 @@ struct Entry {
     used: u64,
 }
 
+impl Entry {
+    /// Blocks it is kept after its call was last asked for.
+    fn kept(&self) -> u64 {
+        match &self.answer {
+            Some(a) if a.env_use & EnvProbe::BLOCK != 0 => BLOCK_CACHE_BLOCKS,
+            _ => CACHE_BLOCKS,
+        }
+    }
+}
+
 struct Answer {
     outcome: CallOutcome,
     reads: Vec<(Key, Seen)>,
@@ -157,9 +211,10 @@ struct Answer {
 }
 
 impl Answer {
-    /// Whether the call would answer the same at `view`: every key it read
-    /// holds what it read, and every block field it read is the same.
-    fn holds(&self, view: &View, spec: MonadHardfork, now: &HashMap<Key, Option<Seen>>) -> bool {
+    /// Whether every block field the call read is the same at `view`, under
+    /// the same hardfork. Checked before its reads: an answer that read the
+    /// block's number fails here at every other block, whatever it read.
+    fn env_holds(&self, view: &View, spec: MonadHardfork) -> bool {
         let (was, is, used) = (&self.env, &view.env, |f: u8| self.env_use & f != 0);
         spec == self.spec
             && (!used(EnvProbe::TIMESTAMP) || was.timestamp == is.timestamp)
@@ -167,7 +222,35 @@ impl Answer {
             && (!used(EnvProbe::COINBASE) || was.beneficiary == is.beneficiary)
             && (!used(EnvProbe::PREVRANDAO) || was.prev_randao == is.prev_randao)
             && (!used(EnvProbe::GASLIMIT) || was.gas_limit == is.gas_limit)
-            && self.reads.iter().all(|(k, v)| now.get(k) == Some(&Some(*v)))
+    }
+
+    /// Whether every key it read holds what it read (`now`, from
+    /// `View::peek_all`).
+    fn reads_hold(&self, now: &HashMap<Key, Option<Seen>>) -> bool {
+        self.reads.iter().all(|(k, v)| now.get(k) == Some(&Some(*v)))
+    }
+}
+
+/// One of the EVM's thread pools, and the calls run on it.
+struct Pool {
+    threads: rayon::ThreadPool,
+    calls: AtomicU64,
+}
+
+impl Pool {
+    fn new(name: &'static str, threads: usize) -> Self {
+        let threads = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(move |i| format!("evm-{name}-{i}"))
+            .stack_size(STACK_BYTES)
+            .panic_handler(|_| tracing::error!(target: "evm", "an EVM thread panicked"))
+            .build()
+            .expect("EVM thread pool");
+        Self { threads, calls: AtomicU64::new(0) }
+    }
+
+    fn view(&self) -> PoolView {
+        PoolView { threads: self.threads.current_num_threads(), calls: self.calls.load(Ordering::Relaxed) }
     }
 }
 
@@ -194,13 +277,34 @@ pub struct VenueView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EvmView {
+    /// Threads in all three pools.
     pub threads: usize,
+    pub pools: EvmPools,
     /// The shadow check's sample (0 without a node: nothing is checked).
     pub shadow_sample: f64,
     pub mirror: MirrorView,
     pub venues: Vec<VenueView>,
     /// The latest shadow differences, oldest first.
     pub mismatches: Vec<Mismatch>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvmPools {
+    /// Where every quote batch starts, and where a short one runs.
+    pub fast: PoolView,
+    /// The calls of quote batches longer than `BULK_HANDOFF_THRESHOLD`.
+    pub bulk: PoolView,
+    /// Depth passes.
+    pub depth: PoolView,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolView {
+    pub threads: usize,
+    /// Calls run on it (answered or not).
+    pub calls: u64,
 }
 
 impl Evm {
@@ -213,22 +317,16 @@ impl Evm {
         config: EvmConfig,
         on_mismatch: impl Fn(&Mismatch) + Send + Sync + 'static,
     ) -> Arc<Self> {
-        let threads = config.threads.max(1);
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|i| format!("evm-{i}"))
-            .stack_size(STACK_BYTES)
-            .panic_handler(|_| tracing::error!(target: "evm", "an EVM thread panicked"))
-            .build()
-            .expect("EVM thread pool");
+        let [fast, bulk, depth] = pool_sizes(config.threads.max(1));
         let shadow_sample = if node.is_some() { config.shadow_sample.clamp(0.0, 1.0) } else { 0.0 };
         Arc::new(Self {
             mirror,
             node,
-            pool,
-            threads,
+            fast: Pool::new("fast", fast),
+            bulk: Pool::new("bulk", bulk),
+            depth: Pool::new("depth", depth),
             passes: AtomicUsize::new(0),
-            stopping: AtomicBool::new(false),
+            stopping: Arc::new(AtomicBool::new(false)),
             shadow_sample,
             shadow_seq: AtomicU64::new(0),
             venues: Mutex::new(Vec::new()),
@@ -241,30 +339,48 @@ impl Evm {
         &self.mirror
     }
 
-    /// The executor of one venue's reads (asked again, the same venue's).
+    /// The executor of one venue's quote reads (asked again, the same
+    /// venue's).
     pub fn executor(self: &Arc<Self>, venue: &str) -> Arc<EvmExecutor> {
+        Arc::new(EvmExecutor { evm: self.clone(), venue: self.venue(venue), lane: Lane::Quote })
+    }
+
+    /// The executor of one venue's depth passes: the venue's answers,
+    /// warming and stats are its quotes' (`executor`), and its batches run
+    /// on threads of their own, so neither waits for the other.
+    pub fn depth_executor(self: &Arc<Self>, venue: &str) -> Arc<EvmExecutor> {
+        Arc::new(EvmExecutor { evm: self.clone(), venue: self.venue(venue), lane: Lane::Depth })
+    }
+
+    fn venue(&self, venue: &str) -> Arc<VenueState> {
         let mut venues = self.venues.lock();
-        let state = match venues.iter().find(|v| v.id == venue) {
-            Some(v) => v.clone(),
-            None => {
-                let v = Arc::new(VenueState {
-                    id: venue.to_string(),
-                    mismatched: AtomicBool::new(false),
-                    warming: AtomicBool::new(false),
-                    shadowing: AtomicBool::new(false),
-                    cache: Mutex::new(HashMap::new()),
-                    stats: VenueStats::default(),
-                });
-                venues.push(v.clone());
-                v
-            }
-        };
-        Arc::new(EvmExecutor { evm: self.clone(), venue: state })
+        if let Some(v) = venues.iter().find(|v| v.id == venue) {
+            return v.clone();
+        }
+        let v = Arc::new(VenueState {
+            id: venue.to_string(),
+            mismatched: AtomicBool::new(false),
+            warming: AtomicBool::new(false),
+            shadowing: AtomicBool::new(false),
+            cache: Mutex::new(HashMap::new()),
+            stats: VenueStats::default(),
+        });
+        venues.push(v.clone());
+        v
+    }
+
+    /// Where a lane's batches start.
+    fn pool(&self, lane: Lane) -> &Pool {
+        match lane {
+            Lane::Quote => &self.fast,
+            Lane::Depth => &self.depth,
+        }
     }
 
     /// Stops every pass at its next call or read and waits, up to `wait`,
-    /// for the threads to finish: their reads of the node block on the
-    /// runtime, which must outlive them. Later batches fail `NotReady`.
+    /// for the threads of every pool to finish: their reads of the node
+    /// block on the runtime, which must outlive them. Later batches fail
+    /// `NotReady`.
     pub async fn shutdown(&self, wait: Duration) {
         self.stopping.store(true, Ordering::Release);
         let until = tokio::time::Instant::now() + wait;
@@ -302,8 +418,10 @@ impl Evm {
                 mismatched: load(&v.stats.mismatched),
             })
             .collect();
+        let pools = EvmPools { fast: self.fast.view(), bulk: self.bulk.view(), depth: self.depth.view() };
         EvmView {
-            threads: self.threads,
+            threads: pools.fast.threads + pools.bulk.threads + pools.depth.threads,
+            pools,
             shadow_sample: self.shadow_sample,
             mirror: self.mirror.view_stats(),
             venues,
@@ -324,16 +442,28 @@ impl Evm {
         }
     }
 
-    /// One batch on an EVM thread: every call's answer, or why some have
-    /// none. Either way, what its calls found unfollowed is followed from
-    /// now on: warming goes on across unanswered batches and deadlines.
-    fn run(
+    /// A batch on the thread it starts on: every call's answer, or why some
+    /// have none; or, for a quote batch with more than
+    /// `BULK_HANDOFF_THRESHOLD` calls to run, those calls, for the bulk
+    /// threads to `finish`.
+    fn start(
         &self,
-        venue: &VenueState,
-        calls: &[CallSpec],
+        lane: Lane,
+        venue: &Arc<VenueState>,
+        calls: Vec<CallSpec>,
         block: &BlockRef,
         stop: Stop,
-    ) -> Result<Vec<CallOutcome>, String> {
+    ) -> Result<Step, String> {
+        let plan = self.plan(venue, calls, block)?;
+        match lane {
+            Lane::Quote if plan.todo.len() > BULK_HANDOFF_THRESHOLD => Ok(Step::Bulk(Box::new(plan))),
+            _ => self.finish(self.pool(lane), venue, plan, stop).map(Step::Answered),
+        }
+    }
+
+    /// Which calls of a batch reuse their last answer, which run, and which
+    /// are still warming, under the venue's lock, before any call runs.
+    fn plan(&self, venue: &VenueState, calls: Vec<CallSpec>, block: &BlockRef) -> Result<Plan, String> {
         let stats = &venue.stats;
         let Some(view) = self.mirror.view(block) else {
             stats.unserved.fetch_add(calls.len() as u64, Ordering::Relaxed);
@@ -346,6 +476,9 @@ impl Evm {
         let mut prefetch: HashSet<Key> = HashSet::new();
         {
             let mut cache = venue.cache.lock();
+            // Every cached call's keys, those of an answer that can't hold
+            // too: they say whether the call can run yet, and what to read
+            // before it does.
             let keys: HashSet<Key> =
                 calls.iter().filter_map(|c| cache.get(c)).flat_map(|e| e.keys.iter().copied()).collect();
             let now = view.peek_all(keys);
@@ -355,7 +488,7 @@ impl Evm {
                     continue;
                 };
                 e.used = view.number;
-                if let Some(a) = e.answer.as_ref().filter(|a| a.holds(&view, setup.spec, &now)) {
+                if let Some(a) = e.answer.as_ref().filter(|a| a.env_holds(&view, setup.spec) && a.reads_hold(&now)) {
                     out[i] = Some(a.outcome.clone());
                     stats.reused.fetch_add(1, Ordering::Relaxed);
                 } else if e.keys.iter().all(|k| now.contains_key(k)) {
@@ -368,19 +501,30 @@ impl Evm {
                 }
             }
         }
+        Ok(Plan { view, setup, calls, out, why, todo, prefetch: prefetch.into_iter().collect() })
+    }
+
+    /// A batch's calls that run, on `pool`'s threads (this one's): every
+    /// call's answer, or why some have none. Either way, what its calls
+    /// found unfollowed is followed from now on: warming goes on across
+    /// unanswered batches and deadlines.
+    fn finish(&self, pool: &Pool, venue: &Arc<VenueState>, plan: Plan, stop: Stop) -> Result<Vec<CallOutcome>, String> {
+        let Plan { view, setup, calls, mut out, mut why, todo, prefetch } = plan;
+        let stats = &venue.stats;
         if !stop.now() {
-            view.prefetch(&prefetch.into_iter().collect::<Vec<_>>());
+            view.prefetch(&prefetch);
         }
-        let warming = Warming::new(&venue.warming);
-        let pass = Pass { view: &view, setup: &setup, stop, warming: &warming };
+        let pass = Arc::new(Pass { view, setup, stop, warming: Warming::new(venue.clone()) });
         let ran: Vec<(usize, Ran, Log, u8)> = todo
             .par_iter()
-            .filter(|_| !stop.now())
+            .filter(|_| !pass.stop.now())
             .map(|&i| {
                 let (ran, log, env_use) = execute(&pass, &calls[i]);
                 (i, ran, log, env_use)
             })
             .collect();
+        pool.calls.fetch_add(ran.len() as u64, Ordering::Relaxed);
+        let (view, spec) = (&pass.view, pass.setup.spec);
         let mut cold: Vec<Key> = Vec::new();
         let mut cache = venue.cache.lock();
         for (i, ran, log, env_use) in ran {
@@ -394,21 +538,14 @@ impl Evm {
                 Ran::Answer(outcome) => {
                     out[i] = Some(outcome.clone());
                     stats.executed.fetch_add(1, Ordering::Relaxed);
-                    Some(Answer {
-                        outcome,
-                        reads: log.reads,
-                        env_use,
-                        env: view.env,
-                        hash: view.hash,
-                        spec: setup.spec,
-                    })
+                    Some(Answer { outcome, reads: log.reads, env_use, env: view.env, hash: view.hash, spec })
                 }
                 Ran::Cold => {
                     why.warming += 1;
                     None
                 }
                 Ran::Failed(e) => {
-                    tracing::debug!(target: "evm", "{}: a call at block {} has no answer: {e}", venue.id, block.number);
+                    tracing::debug!(target: "evm", "{}: a call at block {} has no answer: {e}", venue.id, view.number);
                     why.fail(e);
                     None
                 }
@@ -418,12 +555,12 @@ impl Evm {
             };
             cache.insert(calls[i].clone(), Entry { keys, answer, used: view.number });
         }
-        cache.retain(|_, e| e.used + CACHE_BLOCKS >= view.number);
+        cache.retain(|_, e| e.used + e.kept() >= view.number);
         drop(cache);
         if !cold.is_empty() {
             self.mirror.follow(&cold);
         }
-        why.finish(out, stats, block.number)
+        why.finish(out, stats, view.number)
     }
 
     /// Storage reads on an EVM thread: every word, or why some have none
@@ -522,6 +659,17 @@ impl Evm {
                 (evm.on_mismatch)(&m);
             }
         });
+    }
+}
+
+#[cfg(test)]
+impl Evm {
+    /// The calls a venue keeps the last run of, with what each read if it
+    /// was answered.
+    pub(crate) fn cached(&self, venue: &str) -> HashMap<CallSpec, Option<Vec<(Key, Seen)>>> {
+        let venue = self.venue(venue);
+        let cache = venue.cache.lock();
+        cache.iter().map(|(c, e)| (c.clone(), e.answer.as_ref().map(|a| a.reads.clone()))).collect()
     }
 }
 
@@ -647,21 +795,52 @@ fn describe(o: &CallOutcome) -> String {
     }
 }
 
-/// One venue's reads, in process.
+/// Whose batches an executor runs: a venue's quotes, or its depth passes.
+#[derive(Clone, Copy)]
+enum Lane {
+    Quote,
+    Depth,
+}
+
+/// How a batch's first part (`Evm::start`) ended.
+enum Step {
+    Answered(Vec<CallOutcome>),
+    /// Too many calls to run for the fast threads: the bulk threads run
+    /// them.
+    Bulk(Box<Plan>),
+}
+
+/// A batch between its look-up of last answers and its calls' run.
+struct Plan {
+    view: View,
+    setup: Setup,
+    calls: Vec<CallSpec>,
+    out: Vec<Option<CallOutcome>>,
+    why: Unanswered,
+    /// The calls that run.
+    todo: Vec<usize>,
+    /// Followed keys of theirs the base doesn't hold yet: read at once
+    /// before they run.
+    prefetch: Vec<Key>,
+}
+
+/// One venue's reads, in process: its quotes', or its depth passes'.
 pub struct EvmExecutor {
     evm: Arc<Evm>,
     venue: Arc<VenueState>,
+    lane: Lane,
 }
 
 impl EvmExecutor {
-    /// Runs `job`, which answers `reads` reads, on an EVM thread. What it
-    /// can't answer, a panic, or the service stopping fails the batch
+    /// Runs `job`, which answers `reads` reads, on a thread of `pool`. What
+    /// it can't answer, a panic, or the service stopping fails the batch
     /// `NotReady`. Dropping the future (a quote deadline) tells the job to
     /// stop.
     async fn on_pool<T: Send + 'static>(
         &self,
+        pool: &Pool,
         reads: usize,
-        job: impl FnOnce(Stop<'_>) -> Result<T, String> + Send + 'static,
+        job: impl FnOnce(Stop) -> Result<T, String> + Send + 'static,
     ) -> Result<T, VenueError> {
         let unserved = |why: &str| {
             self.venue.stats.unserved.fetch_add(reads as u64, Ordering::Relaxed);
@@ -672,11 +851,11 @@ impl EvmExecutor {
         }
         let dropped = Arc::new(AtomicBool::new(false));
         let _tell = OnDrop(&dropped, true);
-        let (evm, told) = (self.evm.clone(), dropped.clone());
+        let stop = Stop { dropped: dropped.clone(), stopping: self.evm.stopping.clone() };
+        let evm = self.evm.clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         evm.passes.fetch_add(1, Ordering::AcqRel);
-        self.evm.pool.spawn(move || {
-            let stop = Stop { dropped: &told, stopping: &evm.stopping };
+        pool.threads.spawn(move || {
             let done = std::panic::catch_unwind(AssertUnwindSafe(|| job(stop)));
             evm.passes.fetch_sub(1, Ordering::AcqRel);
             let _ = tx.send(done);
@@ -698,8 +877,20 @@ impl CallExecutor for EvmExecutor {
         if calls.is_empty() {
             return Ok(Vec::new());
         }
-        let (evm, venue, owned) = (self.evm.clone(), self.venue.clone(), calls.to_vec());
-        let out = self.on_pool(calls.len(), move |stop| evm.run(&venue, &owned, &block, stop)).await?;
+        let (evm, venue, owned, lane) = (self.evm.clone(), self.venue.clone(), calls.to_vec(), self.lane);
+        let pool = self.evm.pool(lane);
+        let step = self.on_pool(pool, calls.len(), move |stop| evm.start(lane, &venue, owned, &block, stop)).await?;
+        let out = match step {
+            Step::Answered(out) => out,
+            // Not waited for on a fast thread: that thread would run other
+            // batches meanwhile, and return this one's answer only once
+            // they ended.
+            Step::Bulk(plan) => {
+                let (evm, venue) = (self.evm.clone(), self.venue.clone());
+                let bulk = &self.evm.bulk;
+                self.on_pool(bulk, calls.len(), move |stop| evm.finish(&evm.bulk, &venue, *plan, stop)).await?
+            }
+        };
         if self.evm.sampled() {
             self.evm.shadow(&self.venue, Shadow::Calls(calls.to_vec(), out.clone()), block);
         }
@@ -715,7 +906,8 @@ impl CallExecutor for EvmExecutor {
             return Ok(Vec::new());
         }
         let (evm, venue, owned) = (self.evm.clone(), self.venue.clone(), reads.to_vec());
-        let words = self.on_pool(reads.len(), move |stop| evm.slots(&venue, &owned, &block, stop)).await?;
+        let pool = self.evm.pool(self.lane);
+        let words = self.on_pool(pool, reads.len(), move |stop| evm.slots(&venue, &owned, &block, stop)).await?;
         if self.evm.sampled() {
             self.evm.shadow(&self.venue, Shadow::Slots(reads.to_vec(), words.clone()), block);
         }
@@ -787,14 +979,14 @@ enum Ran {
 /// quote deadline dropped the future), or the service is stopping. Checked
 /// before each call and each read of state, so such a pass frees its thread
 /// within one read of the node.
-#[derive(Clone, Copy)]
-struct Stop<'a> {
-    dropped: &'a AtomicBool,
-    stopping: &'a AtomicBool,
+#[derive(Clone)]
+struct Stop {
+    dropped: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
 }
 
-impl Stop<'_> {
-    fn now(self) -> bool {
+impl Stop {
+    fn now(&self) -> bool {
         self.dropped.load(Ordering::Relaxed) || self.stopping.load(Ordering::Relaxed)
     }
 }
@@ -814,68 +1006,120 @@ impl Drop for OnDrop<'_> {
 /// job and a depth pass at one block, or a pass past its deadline) ends
 /// there without an answer, so two passes never wait on the same reads; it
 /// finds the rest on a later run.
-struct Warming<'a> {
-    venue: &'a AtomicBool,
+struct Warming {
+    venue: Arc<VenueState>,
     held: Mutex<Option<bool>>,
 }
 
-impl<'a> Warming<'a> {
-    fn new(venue: &'a AtomicBool) -> Self {
+impl Warming {
+    fn new(venue: Arc<VenueState>) -> Self {
         Self { venue, held: Mutex::new(None) }
     }
 
     /// Whether the pass holds the right, taking it if no pass does.
     fn take(&self) -> bool {
-        *self.held.lock().get_or_insert_with(|| !self.venue.swap(true, Ordering::AcqRel))
+        *self.held.lock().get_or_insert_with(|| !self.venue.warming.swap(true, Ordering::AcqRel))
     }
 }
 
-impl Drop for Warming<'_> {
+impl Drop for Warming {
     fn drop(&mut self) {
         if *self.held.get_mut() == Some(true) {
-            self.venue.store(false, Ordering::Release);
+            self.venue.warming.store(false, Ordering::Release);
         }
     }
 }
 
-/// What every call of one pass runs with.
-struct Pass<'p> {
-    view: &'p View,
-    setup: &'p Setup,
-    stop: Stop<'p>,
-    warming: &'p Warming<'p>,
+/// What every call of one pass runs with. The EVM threads' hosts each
+/// hold it for one call at a time (`Reads::pass`), and nothing holds it
+/// once the pass ends: its `Warming` is released then.
+struct Pass {
+    view: View,
+    setup: Setup,
+    stop: Stop,
+    warming: Warming,
+}
+
+thread_local! {
+    /// This EVM thread's host, kept from call to call.
+    static WORKER: Cell<Option<Box<Worker>>> = const { Cell::new(None) };
 }
 
 /// One call, as `eth_call` runs it: from `spec.from` (origin and caller,
-/// the zero address by default) with its own gas limit, on a host of its
-/// own, so every key it reads reaches the log.
-fn execute(pass: &Pass, spec: &CallSpec) -> (Ran, Log, u8) {
-    let setup = pass.setup;
-    let mut log = Log::default();
-    let mut probe = EnvProbe::default();
-    let tx = Recovered::new_unchecked(
-        MonadTxEnvelope::Legacy(TxLegacy {
-            chain_id: Some(MONAD_MAINNET_CHAIN_ID),
-            gas_limit: spec.gas_limit,
-            to: TxKind::Call(Address::from(spec.to)),
-            input: Bytes::copy_from_slice(&spec.data),
-            ..Default::default()
-        }),
-        Address::from(spec.from.unwrap_or_default()),
-    );
-    let result = {
-        let db = Db::new(Reads { pass, log: &mut log });
-        let mut evm = MonadEvmFactory.create_evm(setup.spec, setup.version, setup.block, db);
-        evm.transact_with_inspector(&tx, &mut probe).map(|executed| executed.discard())
-    };
-    let ran = match (&log.failed, log.cold.is_empty(), result) {
-        _ if log.stopped => Ran::Stopped,
-        (Some(why), _, _) => Ran::Failed(why.clone()),
-        (None, false, _) => Ran::Cold,
-        (None, true, Ok(r)) => outcome(r.stop, r.output),
-        (None, true, Err(e)) => Ran::Failed(e.to_string()),
-    };
-    (ran, log, probe.0)
+/// the zero address by default) with its own gas limit, on this thread's
+/// host, so every key it reads reaches the log.
+fn execute(pass: &Arc<Pass>, spec: &CallSpec) -> (Ran, Log, u8) {
+    WORKER.with(|slot| {
+        // Out of its slot for the call: a call that panics drops the host
+        // with whatever it left in it, and the thread's next call makes
+        // another.
+        let mut worker =
+            slot.take().filter(|w| w.spec == pass.setup.spec).unwrap_or_else(|| Box::new(Worker::new(&pass.setup)));
+        let ran = worker.call(pass, spec);
+        slot.set(Some(worker));
+        ran
+    })
+}
+
+/// An EVM thread's host. Made per call, a host cost each call its own
+/// allocations (the interpreter's frames, the precompiles' and
+/// transactions' tables, the state's maps); kept, it runs each call as a
+/// new host would: the transaction's state is discarded after each, and
+/// what the host cached of the state is forgotten before the next but code
+/// (`call`). Its frames keep the memory they grew to, which Monad caps at
+/// 8 MiB a transaction.
+struct Worker {
+    host: MonadHost<'static>,
+    /// The hardfork it runs (its version follows from it).
+    spec: MonadHardfork,
+}
+
+impl Worker {
+    fn new(setup: &Setup) -> Self {
+        let db = Db::new(Reads::default());
+        Self { host: MonadEvmFactory.create_evm(setup.spec, setup.version, setup.block, db), spec: setup.spec }
+    }
+
+    fn reads(&mut self) -> &mut Reads {
+        self.host.database_as_mut::<Db<Reads>>().expect("an EVM thread's host reads through `Reads`").inner_mut()
+    }
+
+    fn call(&mut self, pass: &Arc<Pass>, spec: &CallSpec) -> (Ran, Log, u8) {
+        let mut probe = EnvProbe::default();
+        let tx = Recovered::new_unchecked(
+            MonadTxEnvelope::Legacy(TxLegacy {
+                chain_id: Some(MONAD_MAINNET_CHAIN_ID),
+                gas_limit: spec.gas_limit,
+                to: TxKind::Call(Address::from(spec.to)),
+                input: Bytes::copy_from_slice(&spec.data),
+                ..Default::default()
+            }),
+            Address::from(spec.from.unwrap_or_default()),
+        );
+        self.host.set_block(pass.setup.block);
+        // Accounts and slots the last call read would be served without
+        // reaching `Reads`, and so without being logged; code is the same
+        // wherever its hash is.
+        let cache = &mut self.host.overlay_db_mut().cache;
+        if cache.contracts.len() > CODE_KEPT {
+            *cache = Default::default();
+        } else {
+            cache.accounts.clear();
+            cache.storage.clear();
+            cache.block_hashes.clear();
+        }
+        self.reads().begin(pass);
+        let result = self.host.transact_with_inspector(&tx, &mut probe).map(|executed| executed.discard());
+        let log = self.reads().end();
+        let ran = match (&log.failed, log.cold.is_empty(), result) {
+            _ if log.stopped => Ran::Stopped,
+            (Some(why), _, _) => Ran::Failed(why.clone()),
+            (None, false, _) => Ran::Cold,
+            (None, true, Ok(r)) => outcome(r.stop, r.output),
+            (None, true, Err(e)) => Ran::Failed(e.to_string()),
+        };
+        (ran, log, probe.0)
+    }
 }
 
 /// The answer monad-rpc gives for how a call stopped.
@@ -955,22 +1199,16 @@ impl std::fmt::Display for ReadFailed {
 
 impl std::error::Error for ReadFailed {}
 
-/// The EVM's state: the pass's view, every read logged.
-struct Reads<'v> {
-    pass: &'v Pass<'v>,
-    log: &'v mut Log,
-}
-
-impl Reads<'_> {
+impl Log {
     fn fail(&mut self, why: String) -> ReadFailed {
-        self.log.failed.get_or_insert_with(|| why.clone());
+        self.failed.get_or_insert_with(|| why.clone());
         ReadFailed(why)
     }
 
     /// Before each read that may wait on the node.
-    fn go_on(&mut self) -> Result<(), ReadFailed> {
-        if self.pass.stop.now() {
-            self.log.stopped = true;
+    fn go_on(&mut self, pass: &Pass) -> Result<(), ReadFailed> {
+        if pass.stop.now() {
+            self.stopped = true;
             return Err(ReadFailed("stopped".into()));
         }
         Ok(())
@@ -979,9 +1217,9 @@ impl Reads<'_> {
     /// A key the mirror doesn't follow: logged, and read at the block if the
     /// pass may wait on such reads (`Warming`); else the call ends here,
     /// cold.
-    fn cold(&mut self, key: Key) -> Result<(), ReadFailed> {
-        self.log.cold.push(key);
-        if self.pass.warming.take() {
+    fn cold(&mut self, pass: &Pass, key: Key) -> Result<(), ReadFailed> {
+        self.cold.push(key);
+        if pass.warming.take() {
             Ok(())
         } else {
             Err(ReadFailed("another pass of the venue reads unfollowed state".into()))
@@ -989,49 +1227,141 @@ impl Reads<'_> {
     }
 }
 
-impl Database for Reads<'_> {
+/// An EVM thread's state: the pass's view while a call runs, every read
+/// logged, and what the thread read of the view for its other calls.
+#[derive(Default)]
+struct Reads {
+    /// The running call's pass: held from `begin` to `end` only.
+    pass: Option<Arc<Pass>>,
+    log: Log,
+    local: Local,
+}
+
+/// What an EVM thread read of one view (`View::id`), served to its other
+/// calls of the view without the mirror's lock: a batch's calls read mostly
+/// the same accounts and slots. Only what the mirror follows over the view,
+/// which holds the same for the view's whole life; a read of the node for
+/// a call still warming stays the view's own (`View::unfollowed_storage`).
+/// Code is kept across views: it is the same wherever its hash is.
+#[derive(Default)]
+struct Local {
+    view: u64,
+    accounts: HashMap<Address, Option<Header>>,
+    slots: HashMap<(Address, U256), U256>,
+    code: HashMap<B256, Bytecode>,
+}
+
+impl Local {
+    fn forget(&mut self) {
+        self.accounts.clear();
+        self.slots.clear();
+    }
+
+    fn keep_code(&mut self, hash: B256, code: &Bytecode) {
+        if self.code.len() >= CODE_KEPT {
+            self.code.clear();
+        }
+        self.code.insert(hash, code.clone());
+    }
+}
+
+impl Reads {
+    fn begin(&mut self, pass: &Arc<Pass>) {
+        if self.local.view != pass.view.id {
+            self.local.forget();
+            self.local.view = pass.view.id;
+        }
+        self.pass = Some(pass.clone());
+        self.log = Log::default();
+    }
+
+    /// The call's log. A call left without an answer (state not followed
+    /// yet, a failed read) leaves nothing for the next: they read the
+    /// mirror again, as if they ran on a thread of their own.
+    fn end(&mut self) -> Log {
+        self.pass = None;
+        let log = std::mem::take(&mut self.log);
+        if !log.cold.is_empty() || log.failed.is_some() {
+            self.local.forget();
+        }
+        log
+    }
+}
+
+/// Only while a call runs (`Reads::begin`).
+fn running(pass: &Option<Arc<Pass>>) -> Result<&Pass, ReadFailed> {
+    pass.as_deref().ok_or_else(|| ReadFailed("a read outside a call".into()))
+}
+
+impl Database for Reads {
     type Error = ReadFailed;
 
     fn get_account(&mut self, address: &Address) -> Result<Option<AccountInfo>, ReadFailed> {
-        self.go_on()?;
-        let view = self.pass.view;
-        let header = match view.account(*address) {
-            Ok(h) => h,
-            Err(Miss::Cold(key)) => {
-                self.cold(key)?;
-                view.unfollowed_account(*address).map_err(|e| self.fail(e))?
-            }
-            Err(Miss::Failed(e)) => return Err(self.fail(e)),
+        let Reads { pass, log, local } = self;
+        let pass = running(pass)?;
+        log.go_on(pass)?;
+        let view = &pass.view;
+        let header = match local.accounts.get(address) {
+            Some(h) => *h,
+            None => match view.account(*address) {
+                Ok(h) => *local.accounts.entry(*address).or_insert(h),
+                Err(Miss::Cold(key)) => {
+                    log.cold(pass, key)?;
+                    view.unfollowed_account(*address).map_err(|e| log.fail(e))?
+                }
+                Err(Miss::Failed(e)) => return Err(log.fail(e)),
+            },
         };
-        self.log.reads.push((Key::Account(*address), Seen::Account(header)));
+        log.reads.push((Key::Account(*address), Seen::Account(header)));
         let Some(h) = header else { return Ok(None) };
-        let code = view.code(*address, &h).map_err(|e| self.fail(e))?;
+        let code = match local.code.get(&h.code_hash) {
+            Some(c) => c.clone(),
+            None => {
+                let c = view.code(*address, &h).map_err(|e| log.fail(e))?;
+                local.keep_code(h.code_hash, &c);
+                c
+            }
+        };
         Ok(Some(AccountInfo::new(h.balance, h.nonce, h.code_hash, Some(code))))
     }
 
     fn get_code_by_hash(&mut self, code_hash: &B256) -> Result<Bytecode, ReadFailed> {
-        let view = self.pass.view;
-        view.code_by_hash(code_hash).ok_or_else(|| self.fail(format!("no code known by hash {code_hash}")))
+        let Reads { pass, log, local } = self;
+        if let Some(c) = local.code.get(code_hash) {
+            return Ok(c.clone());
+        }
+        let code = running(pass)?
+            .view
+            .code_by_hash(code_hash)
+            .ok_or_else(|| log.fail(format!("no code known by hash {code_hash}")))?;
+        local.keep_code(*code_hash, &code);
+        Ok(code)
     }
 
     fn get_storage(&mut self, address: &Address, key: &U256) -> Result<U256, ReadFailed> {
-        self.go_on()?;
-        let view = self.pass.view;
-        let value = match view.storage(*address, *key) {
-            Ok(v) => v,
-            Err(Miss::Cold(k)) => {
-                self.cold(k)?;
-                view.unfollowed_storage(*address, *key).map_err(|e| self.fail(e))?
-            }
-            Err(Miss::Failed(e)) => return Err(self.fail(e)),
+        let Reads { pass, log, local } = self;
+        let pass = running(pass)?;
+        log.go_on(pass)?;
+        let view = &pass.view;
+        let value = match local.slots.get(&(*address, *key)) {
+            Some(v) => *v,
+            None => match view.storage(*address, *key) {
+                Ok(v) => *local.slots.entry((*address, *key)).or_insert(v),
+                Err(Miss::Cold(k)) => {
+                    log.cold(pass, k)?;
+                    view.unfollowed_storage(*address, *key).map_err(|e| log.fail(e))?
+                }
+                Err(Miss::Failed(e)) => return Err(log.fail(e)),
+            },
         };
-        self.log.reads.push((Key::Slot(*address, *key), Seen::Slot(value)));
+        log.reads.push((Key::Slot(*address, *key), Seen::Slot(value)));
         Ok(value)
     }
 
     fn get_block_hash(&mut self, number: &U256) -> Result<B256, ReadFailed> {
-        let view = self.pass.view;
-        let n = u64::try_from(*number).map_err(|_| self.fail(format!("block {number}")))?;
-        view.block_hash(n).map_err(|e| self.fail(e))
+        let Reads { pass, log, .. } = self;
+        let view = &running(pass)?.view;
+        let n = u64::try_from(*number).map_err(|_| log.fail(format!("block {number}")))?;
+        view.block_hash(n).map_err(|e| log.fail(e))
     }
 }
