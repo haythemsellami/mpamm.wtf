@@ -11,8 +11,8 @@ been exercised on the host.
 | Binaries | `/var/lib/mpamm/bin/` (`mpamm`, `mpamm-reader`, `mpamm-tools`); built off the host by `service/scripts/build-linux.sh`, never on it |
 | Settings | `/var/lib/mpamm/mpamm.toml` (`[service]`, installed by `deploy.sh` from `service/deploy/mpamm.toml`); secrets only in the unit's environment files, never printed or copied: `mpamm.env` (root-only, DevOps': the archive URLs) and `mpamm.local.env` (owned by `mpamm`, ours: edit it with `sudo -u mpamm nano /var/lib/mpamm/mpamm.local.env`, so no secret lands in a shell history or a process list, then restart). The second is loaded last, so its value wins for a name in both. One `NAME=value` a line: no `export`, no `$VAR` expansion |
 | Database | `/var/lib/mpamm/data/mpamm.db` (SQLite, WAL); its copy off the host in object storage (*Replication and restore*) |
-| Health | `curl -s 127.0.0.1:8787/api/health`: `status`, `alerts`, ring, pipeline, feeds, per-venue quote timings |
-| Notes | `curl -s '127.0.0.1:8787/api/markets?quotes=0&fills=0&volume=0' \| jq .state.notes`: every warning the service logged, URLs removed. `quotes=0` skips the quote snapshot, so it answers even before the first complete quote frame, when bare `/api/markets` is a 503 |
+| Health | `curl -s 127.0.0.1:8787/api/health`: `status`, `alerts`, ring, pipeline, feeds, per-venue quote timings in both phases (*Watched selections and the background*) |
+| Notes | `curl -s '127.0.0.1:8787/api/markets?quotes=0&fills=0&volume=0' \| jq .state.notes`: every warning the service logged, URLs removed. `quotes=0` skips the quote snapshot, so it answers even before the first quote frame, when bare `/api/markets` is a 503 |
 | Log | the unit's journal (`journalctl -u mpamm`); by hand, the file the process writes |
 
 Access on the host is limited to running commands as `mpamm` and
@@ -33,7 +33,7 @@ the ring).
 | `ring_lag` | The reader trails the ring by 500k events (the ring holds ~2^21) | The reader's core is starved: check the CPU pin (`reader_cpu`) and what else runs there |
 | `unrepaired_gap` | A block the ring lost can't be read over RPC | Read `pipeline.held`. A block older than the node's history (it starts at its last state sync) needs the archive URL (`archive_url_env`). The pipeline holds; it never skips |
 | `no_final_commit` | Nothing committed for 3 s | With `node_behind`: the node. Alone: read `pipeline.held` and the notes (a venue `NotReady` asks for a rediscovery at once, then holds) |
-| `venue_outage` | A venue published no quote in a minute | The message counts the minute's jobs. `failed`: `quotes.<venue>.lastError` names the cause (a revert names its reason; a `state mirror warming …` or `state mirror has no view …` reason means the mirror can't answer it yet, see *In-process quoting*). Only `late` (past the deadline) or `busy` (its previous job still running): no error, its calls are too slow for the deadline. Time it alone in process with `mpamm-tools evm-parity --venues <id>`: `evmRunMs` is its batch on the threads the service runs it on (the shipped `evm_threads`; more than 64 calls on the bulk threads). Slower live than that is contention: `top -H` shows the EVM's threads by pool (`evm-fast-*`, `evm-bulk-*`, `evm-depth-*`), and they share the node's cores. Its trades still decode |
+| `venue_outage` | A venue published no quote in a minute, in either phase: its frame jobs and its background both missed (*Watched selections and the background*) | The message counts the minute's frame jobs, then its background jobs when any missed. `failed`: `quotes.<venue>.lastError` names the cause, from either phase (a revert names its reason; a `state mirror warming …` or `state mirror has no view …` reason means the mirror can't answer it yet, see *In-process quoting*). Only `late` (past the deadline) or `busy` (its previous job still running): no error, its calls are too slow for the deadline. Time it alone in process with `mpamm-tools evm-parity --venues <id>`: `evmRunMs` is its batch on the threads the service runs it on (the shipped `evm_threads`; more than 64 calls on the bulk threads). Slower live than that is contention: `top -H` shows the EVM's threads by pool (`evm-fast-*`, `evm-bulk-*`, `evm-depth-*`), and they share the node's cores. Its trades still decode |
 | `evm_mismatch` | The shadow check (`evm_shadow_sample`, off by default) saw a call or storage read answered in process differ from the local node's answer (`quote.evm.mismatch`) | Never a 503, and the venue keeps quoting in process, so its quotes may be wrong. Read `evm.mismatches` on health (block, read, both answers) and see *In-process quoting* |
 | `replication_down` | The database isn't being copied off the host: replication off (no replica URL), the copier down for 30 s, a copier error in the last minute with no recovery since, or its position (or uploads) still for 2 min while the store commits | Read `replication` on health (`lastExit`, `lastError`) and the `replication.warn` notes. Never a 503: quotes and trades carry on. See *Replication and restore* |
 | `aggregation_stale` | A window's leaderboard or markout curves haven't been rebuilt in three of its rolls (3 min; 6 min for the 30-day curves): its rebuilds keep failing, so its route answers from the last build, with a `generatedAt` that stops moving | The message names the window, and `aggregationAgeMs` on health gives every window's age (`null`: never built). The cause is in the `aggregation … over N day(s): …` warning, in the notes and the log. Never a 503: quotes and trades carry on |
@@ -156,14 +156,14 @@ curl -s 127.0.0.1:8787/api/health | jq '.evm | {shadowSample, pools, mirror: (.m
   Nothing to do: quotes resume once the next final block seeds it.
 - `evm_threads` (4 by default, 6 in `service/deploy/mpamm.toml`) is every EVM thread, in
   three pools: the fast pool starts every batch and runs those with 64 calls or fewer to
-  run, the bulk pool (half the threads) runs the calls of longer ones, so one venue's long
-  batch never holds up the rest, and the depth pool (a sixth, one at least) runs depth
-  passes. 6 runs 2 fast, 3 bulk and 1 depth; below 3, one pool runs everything.
-  `evm.pools` gives each pool's `threads` and `calls` run. The threads share the node's
-  cores, so raising `evm_threads` takes CPU from the node. A pass past its deadline stops at
-  its next read, and one pass per venue at a time reads state the mirror doesn't follow yet
-  (another job's calls that need it count in `unserved` and `cold`), so warming never stacks
-  reads of the node on the threads.
+  run, and the watched selections' batches whole, the bulk pool (half the threads) runs the
+  calls of longer background ones, so one venue's long batch never holds up the rest, and
+  the depth pool (a sixth, one at least) runs depth passes. 6 runs 2 fast, 3 bulk and 1
+  depth; below 3, one pool runs everything. `evm.pools` gives each pool's `threads` and
+  `calls` run. The threads share the node's cores, so raising `evm_threads` takes CPU from
+  the node. A pass past its deadline stops at its next read, and one pass per venue at a
+  time reads state the mirror doesn't follow yet (another job's calls that need it count in
+  `unserved` and `cold`), so warming never stacks reads of the node on the threads.
 
 To check venues against the node (a new venue, an engine or node upgrade, a quote that
 looks wrong), quote them at the newest final block both ways. `evm-parity` compares every
@@ -188,6 +188,37 @@ back to 0.
   node's other errors (a failed read, a revert it words its own way) aren't compared.
   Reproduce with `evm-parity --block <n>` at the block named while the node still holds it,
   fix the mirror or the engine, and deploy.
+
+## Watched selections and the background
+
+Each block, every venue first quotes the selections someone watches (every subscribed
+quote topic's market and size, and MON/USDC at $1,000 always), and the block's frame goes
+out once those answer. Then each venue quotes its share of the rest, 1/k of its markets at
+every size, into the full matrix (`/api/quotes`) and the history, never the stream
+([architecture.md](architecture.md) → *Quote engine*).
+
+```bash
+curl -s 127.0.0.1:8787/api/health | jq '{quoteFrame: (.quoteFrame | {block, durationMs, adapterMs, missingVenues}), quotes: (.quotes | map_values({p50Ms, published, late, busy, failed, background: (.background | {p50Ms, p90Ms, published, late, busy, failed, k, oldestLegMs})}))}'
+```
+
+- `quoteFrame.durationMs` and `adapterMs` time the newest frame's watched jobs, and
+  `quotes.<venue>`'s `p50Ms`, `p90Ms`, `p99Ms`, `published`, `late`, `busy` and `failed`
+  count the venue's watched jobs over the last minute. `background` counts its background
+  jobs the same way, with `k` (each job quotes 1/k of its markets) and `oldestLegMs` (how
+  long since the background last quoted the market it quoted longest ago).
+- k starts at 1, every market every block. A background job that ends late or busy doubles
+  it, up to 16, and 50 in a row published within half the deadline halve it; each change
+  is a `quote_rotation` note for the venue (a warning when k rises, info when it falls).
+  The frame doesn't wait for the background, so a k above 1 costs only unwatched
+  selections: the venue's chart point and statistics there every k blocks, its LAG there
+  only after about 15 s of watching, and its row in `/api/quotes` up to k blocks old.
+- A k that stays above 1 means the venue's background batches don't fit the bulk threads
+  within the deadline beside the other venues'. Time the venue alone with `evm-parity`
+  (*In-process quoting*) and see where the threads go (`evm.pools`, `top -H`). Raising
+  `evm_threads` takes CPU from the node.
+- Late or busy watched jobs (`quotes.<venue>.late`, `busy`) are a slow frame for every
+  viewer: the watched batches run whole on the fast threads, so look at what else runs
+  there (each batch's first steps, and every batch of 64 calls or fewer).
 
 ## History repairs
 
