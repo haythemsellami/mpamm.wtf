@@ -1432,6 +1432,14 @@ async fn a_quote_batch_with_more_than_64_calls_to_run_runs_them_on_the_bulk_thre
     let p4 = net.propose(4, 3, 1003, &[]);
     assert_eq!(exec.call_batch(&again, p4).await.unwrap(), vec![returns(word(0)); 65]);
     assert_eq!(ran(), (fast + 65, bulk + 65, depth));
+    // The quotes a frame waits for run whole on the fast threads, however
+    // long, with the venue's answers: its quotes reuse them.
+    let watched = net.evm.watched_executor("v");
+    assert_eq!(watched.call_batch(&slots(600, 65), p4).await.unwrap(), vec![returns(word(0)); 65]);
+    assert_eq!(ran(), (fast + 130, bulk + 65, depth));
+    assert_eq!(exec.call_batch(&slots(600, 65), p4).await.unwrap(), vec![returns(word(0)); 65]);
+    assert_eq!(ran(), (fast + 130, bulk + 65, depth));
+    assert_eq!(net.evm.view().venues.len(), 1, "one venue, one cache");
 
     // Below 3 threads, one pool runs every batch: a long one, and a depth
     // pass.

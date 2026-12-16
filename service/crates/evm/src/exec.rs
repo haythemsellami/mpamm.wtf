@@ -28,7 +28,9 @@
 //!   `BULK_HANDOFF_THRESHOLD` calls) hands its calls to the bulk threads, so
 //!   one venue's 500-call batch never holds up everyone else's 8 to 40.
 //!   Depth passes run on threads of their own, with their venue's answers
-//!   and stats, so neither waits behind the other.
+//!   and stats, so neither waits behind the other. The quotes a block's
+//!   frame waits for (the watched lane) run whole on the fast threads,
+//!   however long, so they never queue behind a long batch.
 //! - Each EVM thread keeps its host from call to call (`Worker`), and what
 //!   its calls read of a view for that view's later calls (`Local`): every
 //!   key a call reads is still logged, so answers are reused exactly as if
@@ -355,6 +357,14 @@ impl Evm {
         Arc::new(EvmExecutor { evm: self.clone(), venue: self.venue(venue), lane: Lane::Depth })
     }
 
+    /// The executor of the quotes a block's frame waits for (the watched
+    /// selections): the venue's answers, warming and stats are its quotes'
+    /// (`executor`), and every batch runs whole on the fast threads, never
+    /// behind a long batch on the bulk threads.
+    pub fn watched_executor(self: &Arc<Self>, venue: &str) -> Arc<EvmExecutor> {
+        Arc::new(EvmExecutor { evm: self.clone(), venue: self.venue(venue), lane: Lane::Watched })
+    }
+
     fn venue(&self, venue: &str) -> Arc<VenueState> {
         let mut venues = self.venues.lock();
         if let Some(v) = venues.iter().find(|v| v.id == venue) {
@@ -375,7 +385,7 @@ impl Evm {
     /// Where a lane's batches start.
     fn pool(&self, lane: Lane) -> &Pool {
         match lane {
-            Lane::Quote => &self.fast,
+            Lane::Quote | Lane::Watched => &self.fast,
             Lane::Depth => self.depth.as_ref().unwrap_or(&self.fast),
         }
     }
@@ -806,10 +816,12 @@ fn describe(o: &CallOutcome) -> String {
     }
 }
 
-/// Whose batches an executor runs: a venue's quotes, or its depth passes.
+/// Whose batches an executor runs: a venue's quotes, the quotes a frame
+/// waits for, or its depth passes.
 #[derive(Clone, Copy)]
 enum Lane {
     Quote,
+    Watched,
     Depth,
 }
 
