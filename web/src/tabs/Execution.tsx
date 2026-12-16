@@ -11,9 +11,34 @@ import { QuoteCanvas } from '../components/QuoteCanvas';
 import { VenuePicker } from '../components/VenuePicker';
 import { SizeAvailabilityHint } from '../components/SizeAvailabilityHint';
 import { DepthCurveChart, type DepthVenue } from '../components/DepthCurve';
-import { sgn, sizeLabel } from '../lib/format';
+import { useHoverTs } from '../lib/chart-prefs';
+import { bpsAt, type QuotePoint } from '../lib/quote-series';
+import { fmtLagMs, sgn, sizeLabel } from '../lib/format';
+
+const NO_QUOTE = { bid: null, ask: null, spread: null };
+/** SPREAD / BID / ASK cells of a legend row: the quote at the chart's crosshair time (none before the venue's first sample or on a gap),
+ *  else the live row (subscribed here, so a mouse move re-renders these cells, not the tab). */
+function HoverQuote({ r, points, spreadColor }: { r: { spread: number; bid: number; ask: number; oneSided: boolean; hasBid: boolean; hasAsk: boolean }; points: readonly QuotePoint[] | undefined; spreadColor: string }) { // the live row's highlight (tightest, partial) does not describe a past time
+  const ts = useHoverTs(), at = ts === null ? null : bpsAt(points, ts) ?? NO_QUOTE;
+  const spread = at ? at.spread : r.oneSided ? null : r.spread, bid = at ? at.bid : r.hasBid ? r.bid : null, ask = at ? at.ask : r.hasAsk ? r.ask : null;
+  return (
+    <>
+      <div style={{ textAlign: 'right', color: at ? C.text : spreadColor, fontWeight: 600 }}>{spread === null ? '—' : spread.toFixed(2)}</div>
+      <div style={{ textAlign: 'right', color: bid === null ? C.faint2 : C.red }}>{bid === null ? 'n/a' : sgn(bid)}</div>
+      <div style={{ textAlign: 'right', color: ask === null ? C.faint2 : C.green }}>{ask === null ? 'n/a' : sgn(ask)}</div>
+    </>
+  );
+}
 
 const DEFAULT_MARKETS = ['MON/USDC', 'BTC/USDC', 'ETH/USDC'];
+/** The QUOTE legend's grid: VENUE · SPREAD · BID · ASK · vs CEX · LAG. On a
+ *  phone the legend spans the screen and LAG would come out of the venue
+ *  names, so the gaps and the slack in vs CEX and LAG narrow instead. */
+const legendGrid = (mobile: boolean) => ({
+  display: 'grid',
+  gridTemplateColumns: mobile ? '1fr 42px 42px 42px 44px 36px' : '1fr 42px 42px 42px 50px 46px',
+  gap: mobile ? '2px 4px' : '2px 6px',
+});
 
 /** Depth updates repaint only this small subtree. Keeping them out of the
  *  dashboard context avoids re-rendering the quote grid, tape and navigation
@@ -110,28 +135,37 @@ export function ExecutionTab() {
 
   // legend — active venues at selected pair/size, sorted by spread
   const legend = useMemo(() => {
-    const leg = active.map((v) => {
-      const r = row(v, size);
-      return {
-        id: v.id, name: displayName(v), color: venueColor(v, d.theme), baseline: v.role === 'baseline',
-        spread: r?.spreadBps ?? 0, bid: r?.bidBps ?? 0, ask: r?.askBps ?? 0,
-        // realized buy-MON cost vs the reference-as-taker, + = on-chain worse (docs/architecture.md: fill stream)
-        vsCex: r?.cexAskBps, has: !!r,
-        // a one-sided quote has only one executable side (the other is thin/backstop);
-        // a partial quote (filledFull=false) exhausts before the full notional.
-        oneSided: !!r?.oneSided, hasBid: (r?.bidPx ?? 0) > 0, hasAsk: (r?.askPx ?? 0) > 0,
-        full: r?.filledFull ?? true,
-      };
-    }).filter((x) => x.has);
+    const entry = (v: VenueMeta, r: QuoteRow | undefined, late = 0) => ({
+      id: v.id, name: displayName(v), color: venueColor(v, d.theme), baseline: v.role === 'baseline',
+      spread: r?.spreadBps ?? 0, bid: r?.bidBps ?? 0, ask: r?.askBps ?? 0,
+      // realized buy-MON cost vs the reference-as-taker, + = on-chain worse
+      vsCex: r?.cexAskBps, has: !!r,
+      // a one-sided quote has only one executable side (the other is thin/backstop);
+      // a partial quote (filledFull=false) exhausts before the full notional.
+      oneSided: !!r?.oneSided, hasBid: (r?.bidPx ?? 0) > 0, hasAsk: (r?.askPx ?? 0) > 0,
+      full: r?.filledFull ?? true,
+      // blocks behind the newest frame (0 = fresh): greyed, listed last, never ★
+      late,
+    });
+    const leg = active.map((v) => entry(v, row(v, size))).filter((x) => x.has);
     // executable full-size two-sided rows first (by spread), then partial, then one-sided
     const rank = (x: { oneSided: boolean; full: boolean }) => (x.oneSided ? 2 : !x.full ? 1 : 0);
     leg.sort((a, b) => rank(a) - rank(b) || a.spread - b.spread);
+    // a venue that missed the newest block keeps its last rows for up to 3 blocks
+    for (const l of d.late) {
+      const v = active.find((x) => x.id === l.venueId);
+      const r = l.rows.find((x) => x.sizeUsd === size);
+      if (v && r && !leg.some((x) => x.id === v.id)) leg.push(entry(v, r, l.age));
+    }
     return leg;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d.quotes, d.venueToggles, d.venues, pair, size, d.frame, d.theme]);
+  }, [d.quotes, d.late, d.venueToggles, d.venues, pair, size, d.frame, d.theme]);
   // tightest = tightest genuinely-executable quote (full-size + two-sided), by
-  // id — baselines are a comparison overlay, never ★-eligible.
-  const tight = legend.find((x) => !x.oneSided && x.full && !x.baseline)?.id;
+  // id — baselines are a comparison overlay, never ★-eligible, nor late rows.
+  const tight = legend.find((x) => !x.oneSided && x.full && !x.baseline && !x.late)?.id;
+  // LAG is the service's estimate, served with the shared statistics: the same
+  // for every viewer from the first load, and nothing more on the stream.
+  const lagStats = d.quoteStats?.market === pair && d.quoteStats.sizeUsd === size ? d.quoteStats.rows : [];
 
   // BID_ASK_DEPTH — the active venues, resolved to the id/label/colour the
   // toggle row uses. The chart derives its lines AND its legend from exactly
@@ -243,7 +277,7 @@ export function ExecutionTab() {
         </Field>
         <div style={{ marginLeft: mobile ? 0 : 'auto' }}>
           <Field label="VENUES">
-            <VenuePicker venues={chips.map((v) => ({ id: v.id, name: displayName(v), color: venueColor(v, d.theme), on: !!d.venueToggles[v.id] }))} onToggle={d.toggleVenue} />
+            <VenuePicker venues={chips.map((v) => ({ id: v.id, name: displayName(v) + (v.role === 'reference' ? ' mid' : ''), color: venueColor(v, d.theme), on: !!d.venueToggles[v.id] }))} onToggle={d.toggleVenue} />
           </Field>
         </div>
       </div>
@@ -259,31 +293,37 @@ export function ExecutionTab() {
           <div style={{ flex: 1, minWidth: 0 }}>
             <QuoteCanvas />
           </div>
-          {/* width/vs-CEX column is our approved divergence; venue names come
-              straight from the registry. Layout matches the design. */}
-          <div style={{ flex: 'none', width: mobile ? 'auto' : 382, margin: mobile ? '10px 4px 4px' : '6px 8px 0 14px', background: C.overlay, border: `1px solid ${C.line}`, padding: '8px 10px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 42px 42px 42px 50px', gap: '2px 6px', fontSize: 8.5, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line}` }}>
+          {/* width and the vs-CEX and LAG columns are our approved divergence;
+              venue names come straight from the registry. Layout matches the design. */}
+          <div style={{ flex: 'none', width: mobile ? 'auto' : 434, margin: mobile ? '10px 4px 4px' : '6px 8px 0 14px', background: C.overlay, border: `1px solid ${C.line}`, padding: '8px 10px' }}>
+            <div style={{ ...legendGrid(mobile), fontSize: 8.5, color: C.faint2, letterSpacing: '.05em', paddingBottom: 5, borderBottom: `1px solid ${C.line}` }}>
               <div>VENUE</div><div style={{ textAlign: 'right' }}>SPREAD</div><div style={{ textAlign: 'right' }}>BID</div><div style={{ textAlign: 'right' }}>ASK</div><div style={{ textAlign: 'right' }}>vs CEX</div>
+              <div style={{ textAlign: 'right' }} title={`Delay of the venue’s mid behind the ${ref?.name ?? 'reference'} mid, estimated by the service over the last ~60 s of blocks from the correlation of their block-to-block moves (up to 25 blocks). Not quote age. 0ms when the venue leads; — when the correlation is weak or the moves are too small.`}>LAG</div>
             </div>
             {legend.map((r) => (
-              <div key={r.id} style={{ display: 'grid', gridTemplateColumns: '1fr 42px 42px 42px 50px', gap: '2px 6px', fontSize: 11, padding: '4px 0', alignItems: 'center' }}>
+              <div key={r.id} data-legend-venue={r.id} data-late={r.late || undefined}
+                title={r.late ? `missed the last ${r.late} block${r.late > 1 ? 's' : ''}: these are its last quotes, greyed until it quotes again (hidden after 3 blocks)` : undefined}
+                style={{ ...legendGrid(mobile), fontSize: 11, padding: '4px 0', alignItems: 'center', opacity: r.late ? 0.45 : 1 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <span style={{ width: 8, height: 8, borderRadius: 2, background: r.color, flex: 'none' }} />
                   <span style={{ color: C.text2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{r.name}</span>
                   {/* keep the venue cell on ONE line so the numeric cells stay aligned across rows
                       (a wrapped name grows the row and drops the numbers below the name's baseline).
                       one-sided venues need no badge — the n/a bid/ask already shows it. */}
-                  {!r.full
+                  {r.late
+                    ? <span style={{ flex: 'none', fontSize: 7.5, color: C.faint2, border: `1px solid ${C.line}`, borderRadius: 3, padding: '0 3px', letterSpacing: '.04em' }}>−{r.late} BLK</span>
+                    : !r.full
                     ? <span title="liquidity exhausts before the full notional — the price shown is for a partial fill, not executable at the full size" style={{ flex: 'none', fontSize: 7.5, color: C.amber, border: `1px solid color-mix(in srgb, var(--amber) 45%, transparent)`, borderRadius: 3, padding: '0 3px', letterSpacing: '.04em' }}>PARTIAL</span>
                     : r.id === tight
                       ? <span style={{ flex: 'none', fontSize: 9, color: C.green }}>★</span>
                       : null}
                 </div>
-                <div style={{ textAlign: 'right', color: r.oneSided || !r.full ? C.faint2 : r.id === tight ? C.green : C.text, fontWeight: 600 }}>{r.oneSided ? '—' : r.spread.toFixed(2)}</div>
-                <div style={{ textAlign: 'right', color: r.hasBid ? C.red : C.faint2 }}>{r.hasBid ? sgn(r.bid) : 'n/a'}</div>
-                <div style={{ textAlign: 'right', color: r.hasAsk ? C.green : C.faint2 }}>{r.hasAsk ? sgn(r.ask) : 'n/a'}</div>
+                <HoverQuote r={r} points={d.series[r.id]?.points} spreadColor={r.oneSided || !r.full ? C.faint2 : r.id === tight ? C.green : C.text} />
                 <div style={{ textAlign: 'right', color: r.vsCex == null ? C.faint2 : r.vsCex > 0.05 ? C.red : r.vsCex < -0.05 ? C.green : C.dim, fontWeight: 600 }}>
                   {r.vsCex == null ? '—' : sgn(r.vsCex)}
+                </div>
+                <div data-lag style={{ textAlign: 'right', color: C.dim }}>
+                  {r.id === ref?.id ? '' : fmtLagMs(lagStats.find((s) => s.venueId === r.id)?.lagMs)}
                 </div>
               </div>
             ))}

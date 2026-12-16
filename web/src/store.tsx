@@ -1,10 +1,11 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { MarketState, StreamState, QuoteSnapshot, QuoteStatsResponse, Fill, DailyVolume, VenueMeta, LeaderboardResponse, GasResponse, MarkoutCurvesResponse } from '@shared';
-import { pairOf, refCexOf, QUOTE_CHART_WINDOW_MS, QUOTE_STATS_REFRESH_MS } from '@shared';
+import type { MarketState, StreamState, QuoteSnapshot, QuoteStatsResponse, Fill, DailyVolume, VenueMeta, LeaderboardResponse, GasDay, GasResponse, MarkoutCurvesResponse } from '@shared';
+import { pairOf, refCexOf, QUOTE_STATS_REFRESH_MS } from '@shared';
 import { fetchMarkets, fetchFills, fetchLeaderboard, fetchMarkoutCurves, fetchGas, fetchQuoteHistory, fetchQuoteStats, connectDashboardStream } from './lib/api';
+import { trackLate, type LateState, type LateVenue } from './lib/late-venues';
 import { pathForTab, tabFromPath, urlForTab, type Tab } from './lib/tab-route';
-import { appendQuoteSnapshot, quoteFrameTime, type QuoteSeries } from './lib/quote-series';
-import { FILL_BUFFER_CAP } from './lib/tape';
+import { appendQuoteSnapshot, QUOTE_BUFFER_MS, quoteFrameTime, type QuoteSeries } from './lib/quote-series';
+import { FILL_BUFFER_CAP, RESYNC_MAX, resyncDays, TAPE_FETCH } from './lib/tape';
 import type { Theme } from './theme';
 
 export type { Tab } from './lib/tab-route';
@@ -14,8 +15,8 @@ export type { Tab } from './lib/tab-route';
 const initialTheme = (): Theme => {
   try { return localStorage.getItem('pamm-theme') === 'dark' ? 'dark' : 'light'; } catch { return 'light'; }
 };
-const QUOTE_WINDOW_MS = QUOTE_CHART_WINDOW_MS;
-const QUOTE_SAMPLE_MAX = 4096; // emergency bound, well above a minute at block cadence
+const QUOTE_WINDOW_MS = QUOTE_BUFFER_MS; // the chart keeps three windows so a held view can pan back
+const QUOTE_SAMPLE_MAX = 4096; // emergency bound, well above three windows at block cadence
 
 const initialTab = (): Tab => tabFromPath(window.location.pathname) ?? 'exec';
 
@@ -56,6 +57,9 @@ interface Dashboard extends UiState {
   conn: 'connecting' | 'live' | 'reconnecting';
   state: MarketState | null;
   quotes: QuoteSnapshot | null;
+  /** Venues that missed the newest frame, with their last rows (≤ 3 blocks
+   *  old): shown greyed, never compared (lib/late-venues). */
+  late: LateVenue[];
   volume: DailyVolume[];
   fills: Fill[];
   /** server-side aggregates for the CURRENT leaderboard window (lbWin). */
@@ -64,7 +68,8 @@ interface Dashboard extends UiState {
   lbDay: LeaderboardResponse | null;
   /** markout curves for the CURRENT leaderboard window (lbWin). */
   curves: MarkoutCurvesResponse | null;
-  /** QUOTE_UPDATE_BURN series — polled while the Volume tab is open. */
+  /** QUOTE_UPDATE_BURN series — loaded on entering the Volume tab, then kept
+   *  live by the stream's `gas` topic. */
   gas: GasResponse | null;
   frame: number;
   // venue registry (from state.venues) + derived views. Everything venue-related
@@ -106,10 +111,13 @@ const mergeState = (prev: MarketState | null, next: StreamState): MarketState | 
   return venues ? { ...next, venues, quoteMarkets: next.quoteMarkets ?? prev?.quoteMarkets } : prev;
 };
 
-export function DashboardProvider({ children }: { children: ReactNode }) {
+/** `chartOnly`: the pop-out window. Runs the exec topics for that one pair without the 5-minute stats poll; `venues` is the
+ *  opener's enabled set (`null` = the registry defaults), so the popout opens on the same venues the chart had. */
+export function DashboardProvider({ children, chartOnly }: { children: ReactNode; chartOnly?: { pair: string; size: number; venues?: string[] | null } }) {
+  const chartVenues = chartOnly?.venues ?? null;
   const [ui, setUi] = useState<UiState>(() => ({
     // size: the opening notional for QUOTE + ROLLING_STATS ($1k, one of SIZES_USD).
-    tab: initialTab(), theme: initialTheme(), pair: 'MON/USDC', size: 1000,
+    tab: chartOnly ? 'exec' : initialTab(), theme: initialTheme(), pair: chartOnly?.pair ?? 'MON/USDC', size: chartOnly?.size ?? 1000,
     venueToggles: {},
     mkProto: 'ALL', mkSide: 'ALL', mkSize: 'ANY', mkPaused: false,
     volStart: null, volEnd: null, burnStart: null, burnEnd: null,
@@ -122,6 +130,8 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<MarketState | null>(null);
   const stateBlockRef = useRef(0);
   const [quotes, setQuotes] = useState<QuoteSnapshot | null>(null);
+  const [late, setLate] = useState<LateVenue[]>([]);
+  const lateRef = useRef<LateState | null>(null);
   const [quoteStats, setQuoteStats] = useState<QuoteStatsResponse | null>(null);
   const [volume, setVolume] = useState<DailyVolume[]>([]);
   const [fills, setFills] = useState<Fill[]>([]);
@@ -167,6 +177,9 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
   const idsRef = useRef<string[]>([]);
   const selRef = useRef({ tab: ui.tab, pair: ui.pair, size: ui.size });
   selRef.current = { tab: ui.tab, pair: ui.pair, size: ui.size };
+  // the fill buffer, for a resync to reload back into (lib/tape resyncDays)
+  const fillsRef = useRef(fills);
+  fillsRef.current = fills;
   // what the buffers currently CONTAIN ("pair|size"). pushSnapshot re-keys
   // synchronously on mismatch, so a WS tick arriving between a pair switch and
   // the reseed effect can never append new-pair prices onto old-pair samples
@@ -264,7 +277,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       for (const v of venues) {
         // baselines (standard-DEX comparison band) default OFF — an opt-in
         // overlay, per the product decision; everything else defaults on.
-        if (!(v.id in next)) { next[v.id] = v.role !== 'baseline'; changed = true; }
+        if (!(v.id in next)) { next[v.id] = chartVenues ? chartVenues.includes(v.id) : v.role !== 'baseline'; changed = true; }
       }
       return changed ? { ...s, venueToggles: next } : s;
     });
@@ -272,9 +285,12 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
 
   const baselineOn = (state?.venues ?? []).some((v) => v.role === 'baseline' && ui.venueToggles[v.id]);
 
-  // cold start + stream. The snapshot is (re)loaded both on mount and on every
-  // WS (re)connect, so an initial fetch that races a backend restart is healed,
-  // and a reconnect re-syncs history/fills (gap-fill replay — docs/architecture.md: history).
+  // cold start + stream. The snapshot is (re)loaded on mount, on every tab
+  // change and on every WS (re)connect, so an initial fetch that races a
+  // backend restart is healed, and a reconnect re-syncs history/fills
+  // (gap-fill replay). The Execution selection is not part of it: the
+  // snapshot does not depend on pair, size or baseline, so changing one moves
+  // only the quotes subscription below.
   useEffect(() => {
     const mounted = { v: true };
     const wasDropped = { v: false };
@@ -295,14 +311,19 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       resyncing = true;
       let loaded = false;
       try {
-        // markets snapshot + the persisted historical fills window (the tape /
-        // markouts / leaderboard operate on real history, not a live buffer).
-        // The tape only needs a recent window — leaderboard/outlier stats come
-        // pre-aggregated from /api/leaderboard over the FULL window instead
-        // (fetching 30d of raw fills silently truncated at the 20k cap).
+        // markets snapshot + the newest persisted fills. A cold start or a
+        // tab entry (a new tape) loads one page: SWAP_TAPE shows 50 rows,
+        // and pages older or filtered rows from /api/fills itself. A resync
+        // (a reconnect, a fill resync, a retry of either) reloads every fill
+        // back into the buffer it replaces, up to RESYNC_MAX: a reload that
+        // shares no row with it resets the tape's loaded pages (carryOlder).
+        // Leaderboard/outlier stats come pre-aggregated from /api/leaderboard
+        // over the FULL window instead (fetching 30d of raw fills silently
+        // truncated at the 20k cap).
+        const days = ui.tab === 'markouts' && snapshotLoaded.v ? resyncDays(fillsRef.current, Date.now()) : undefined;
         const [m, hist] = await Promise.all([
           fetchMarkets(ui.tab === 'volume'),
-          ui.tab === 'markouts' ? fetchFills(1, 5000) : Promise.resolve(null),
+          ui.tab === 'markouts' ? fetchFills(days ?? 1, days === undefined ? TAPE_FETCH : RESYNC_MAX) : Promise.resolve(null),
         ]);
         if (!mounted.v || request !== snapshotRequest) return;
         stateBlockRef.current = Math.max(stateBlockRef.current, m.state.block);
@@ -335,10 +356,32 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     };
     loadSnapshot();
 
+    // The burn series loads on its own (a gas revision's resync reloads it
+    // alone, not the bootstrap), then today's day streams in at most once a
+    // second. As with volume, a day merged before the series would stand in
+    // for its whole history.
+    const gasLoaded = { current: false };
+    let gasRequest = 0;
+    let gasRetry: ReturnType<typeof setTimeout> | undefined;
+    const loadGas = async () => {
+      if (gasRetry) clearTimeout(gasRetry);
+      gasRetry = undefined;
+      const request = ++gasRequest;
+      try {
+        const series = await fetchGas();
+        if (!mounted.v || request !== gasRequest) return;
+        setGas(series);
+        gasLoaded.current = true;
+      } catch {
+        // 503 while the service has not read it yet
+        if (mounted.v && request === gasRequest) gasRetry = setTimeout(loadGas, 1_000);
+      }
+    };
+    if (ui.tab === 'volume') loadGas();
+
     const topics: import('@shared').StreamTopic[] = [{ channel: 'state' }];
-    if (ui.tab === 'exec') topics.push({ channel: 'quotes', market: ui.pair, sizeUsd: ui.size, baseline: baselineOn });
     if (ui.tab === 'markouts') topics.push({ channel: 'fill' });
-    if (ui.tab === 'volume') topics.push({ channel: 'volume' });
+    if (ui.tab === 'volume') topics.push({ channel: 'volume' }, { channel: 'gas' });
     const dispose = connectDashboardStream(topics, (msg) => {
       if (msg.ch === 'state') {
         if (msg.data.block < stateBlockRef.current) return;
@@ -346,20 +389,15 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
         setState((prev) => mergeState(prev, msg.data));
         if (msg.data.venues) adoptVenues(msg.data.venues);
       }
-      else if (msg.ch === 'quotes') {
-        // Bootstrap carries the head with empty rows, not an observed quote.
-        // The latest completed frame can legitimately be one block behind it.
-        const current = quotesRef.current;
-        if (current && (msg.data.revision ?? 0) < (current.revision ?? 0)) return;
-        if (current && quotesObservedRef.current && msg.data.block < current.block
-          && (msg.data.revision ?? 0) === (current.revision ?? 0)) return;
-        quotesObservedRef.current = true;
-        setQuotes(msg.data); pushSnapshot(msg.data); setFrame((f) => f + 1);
-      }
       else if (msg.ch === 'volume') {
         // closed days changed server-side (a history revision): reload them
         if ('resync' in msg) { loadSnapshot(); return; }
         if (snapshotLoaded.v) setVolume((prev) => mergeDay(prev, msg.data));
+      }
+      else if (msg.ch === 'gas') {
+        // closed days re-costed server-side (a gas revision): reload the series
+        if ('resync' in msg) { loadGas(); return; }
+        if (gasLoaded.current) setGas((prev) => prev ? mergeGasDay(prev, msg.data) : prev);
       }
       else if (msg.ch === 'fill') {
         // stored fills changed server-side (deletions included): reload the tape
@@ -375,15 +413,48 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
         wasDropped.v = true;
         quotesRef.current = null;
         quotesObservedRef.current = false;
+        lateRef.current = null;
+        setLate([]);
         // A new connection must request fresh history, even when the previous
         // request is pending. Pre-drop frames may belong to a replaced branch.
         seedFetchRef.current = null;
         recentQuotesRef.current = [];
       }
-      if (s === 'live' && wasDropped.v) { wasDropped.v = false; loadSnapshot(); }
+      if (s === 'live' && wasDropped.v) {
+        wasDropped.v = false;
+        loadSnapshot();
+        if (ui.tab === 'volume') loadGas();
+      }
     });
 
-    return () => { mounted.v = false; seedFetchRef.current = null; if (snapshotRetry) clearTimeout(snapshotRetry); dispose(); };
+    return () => {
+      mounted.v = false; seedFetchRef.current = null;
+      if (snapshotRetry) clearTimeout(snapshotRetry);
+      if (gasRetry) clearTimeout(gasRetry);
+      dispose();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ui.tab]);
+
+  // Execution's quotes topic, a listener of its own on the same stream. The
+  // listener above owns the connection status (it sees the same drops, and
+  // resyncs), so this one ignores it.
+  useEffect(() => {
+    if (ui.tab !== 'exec') return;
+    return connectDashboardStream([{ channel: 'quotes', market: ui.pair, sizeUsd: ui.size, baseline: baselineOn }], (msg) => {
+      if (msg.ch !== 'quotes') return;
+      // Bootstrap carries the head with empty rows, not an observed quote.
+      // The latest completed frame can legitimately be one block behind it.
+      const current = quotesRef.current;
+      if (current && (msg.data.revision ?? 0) < (current.revision ?? 0)) return;
+      if (current && quotesObservedRef.current && msg.data.block < current.block
+        && (msg.data.revision ?? 0) === (current.revision ?? 0)) return;
+      quotesObservedRef.current = true;
+      const tracked = trackLate(lateRef.current, msg.data, ui.pair, ui.size);
+      lateRef.current = tracked.state;
+      setLate(tracked.late);
+      setQuotes(msg.data); pushSnapshot(msg.data); setFrame((f) => f + 1);
+    }, () => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ui.tab, ui.pair, ui.size, baselineOn]);
 
@@ -393,7 +464,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
   const quoteRevision = quotes?.revision ?? 0;
   useEffect(() => {
     setQuoteStats(null);
-    if (ui.tab !== 'exec') return;
+    if (ui.tab !== 'exec' || chartOnly) return;
     let active = true;
     let loading = false;
     const load = async () => {
@@ -445,25 +516,14 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     const id = setInterval(load, 30_000);
     return () => { on = false; clearInterval(id); document.removeEventListener('visibilitychange', load); };
   }, [ui.tab]);
-  // QUOTE_UPDATE_BURN accrues slowly (keeper cadence) — poll every 60s while
-  // the Volume tab is open.
-  useEffect(() => {
-    if (ui.tab !== 'volume') return;
-    let on = true;
-    const load = () => { if (document.hidden) return; fetchGas().then((d) => { if (on) setGas(d); }).catch(() => { /* retried on the next poll */ }); };
-    load();
-    document.addEventListener('visibilitychange', load);
-    const id = setInterval(load, 60_000);
-    return () => { on = false; clearInterval(id); document.removeEventListener('visibilitychange', load); };
-  }, [ui.tab]);
-
   // Chart buffers and their REST history are needed only on Execution. Entry
-  // also re-keys them after pair/registry changes made on another page.
+  // also re-keys them after pair/registry changes made on another page, and
+  // a baseline toggle reloads the history its venues' lines are drawn from.
   useEffect(() => {
     if (ui.tab !== 'exec') return;
     reseed(); setFrame((f) => f + 1);
     /* eslint-disable-next-line */
-  }, [ui.tab, ui.pair, ui.size, quoteRevision, venueIds(state).join(',')]);
+  }, [ui.tab, ui.pair, ui.size, baselineOn, quoteRevision, venueIds(state).join(',')]);
 
   const venues = state?.venues ?? [];
   const { displayVenues, baselines, references, reference, venuesById } = useMemo(() => {
@@ -488,7 +548,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
   }, [venuesById, reference]);
 
   const api = useMemo<Dashboard>(() => ({
-    ...ui, conn, state, quotes, volume, fills, lb, lbDay, curves, gas, frame,
+    ...ui, conn, state, quotes, late, volume, fills, lb, lbDay, curves, gas, frame,
     venues, displayVenues, baselines, reference, references, referenceFor, venuesById,
     series: seriesRef.current, quoteStats,
     set: (k, v) => setUi((s) => ({ ...s, [k]: v })),
@@ -505,14 +565,15 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       setFrame((f) => f + 1);
     },
     resetLb: () => setUi((s) => ({ ...s, lbWin: '24H', lbGroup: 'PROTOCOL', lbHz: 'T+0S', lbWinners: true, lbTop: 25, cvFlow: 'ALL', cvRoute: 'ALL', cvEntry: 'ALL' })),
-  }), [ui, conn, state, quotes, quoteStats, volume, fills, lb, lbDay, curves, gas, frame, venues, displayVenues, baselines, reference, references, referenceFor, venuesById]);
+  }), [ui, conn, state, quotes, late, quoteStats, volume, fills, lb, lbDay, curves, gas, frame, venues, displayVenues, baselines, reference, references, referenceFor, venuesById]);
 
   return <Ctx.Provider value={api}>{children}</Ctx.Provider>;
 }
 
 function mergeDay(days: DailyVolume[], d: DailyVolume): DailyVolume[] {
-  // the WS only ever carries TODAY's bucket — when a delta for a NEW day
-  // arrives (first tick after UTC midnight), close every older partial flag,
+  // the WS carries the day blocks add to, the newest but for blocks stamped
+  // just before midnight — when a delta for a NEW day arrives (first tick
+  // after UTC midnight), close every older partial flag,
   // or an overnight session renders yesterday dimmed as "(today, partial)".
   const closeOld = (x: DailyVolume) => (x.partial && x.utcDay < d.utcDay ? { ...x, partial: false } : x);
   const i = days.findIndex((x) => x.utcDay === d.utcDay);
@@ -520,6 +581,29 @@ function mergeDay(days: DailyVolume[], d: DailyVolume): DailyVolume[] {
   const next = days.map(closeOld);
   next[i] = d;
   return next;
+}
+
+/** Folds a streamed gas day into the series as the service keeps it
+ *  (`GasResponse::recompute_meta`): a newer day closes older partial flags,
+ *  the day is upserted in date order, and the marks are derived from the days
+ *  again. Exact gas begins the day after the last day with any estimate, and
+ *  a venue stays in `approx` only while its latest day lists it there. A
+ *  series without per-day marks (an API before them) keeps its list. */
+export function mergeGasDay(prev: GasResponse, d: GasDay): GasResponse {
+  const days = prev.days.map((x) => (x.partial && x.utcDay < d.utcDay ? { ...x, partial: false } : x));
+  const i = days.findIndex((x) => x.utcDay >= d.utcDay);
+  if (i === -1) days.push(d);
+  else days.splice(i, days[i].utcDay === d.utcDay ? 1 : 0, d);
+  let last = -1;
+  days.forEach((x, k) => { if (x.approx?.length) last = k; });
+  const exactFromUtc = last === -1 ? undefined : days[last + 1]?.utcDay;
+  let approx = prev.approx;
+  if (days.some((x) => x.approx !== undefined)) {
+    const latest = new Map<string, GasDay>();
+    for (const x of days) for (const venue of Object.keys(x.byVenue)) latest.set(venue, x);
+    approx = [...latest].filter(([venue, x]) => x.approx?.includes(venue)).map(([venue]) => venue).sort();
+  }
+  return exactFromUtc === undefined ? { days, approx } : { days, approx, exactFromUtc };
 }
 
 // ids ⊇ the array's ids (stale extras only cost a fallback scan), so a miss proves the fill is new

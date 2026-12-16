@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtAmt, fmtAmtFull, fmtLag, fmtPx, fmtUsd, fmtVolUsd, pathOf, segs, takerFeeLabel } from './format';
+import { fmtAmt, fmtAmtFull, fmtLag, fmtLagMs, fmtPx, fmtUsd, fmtVolUsd, pathOf, segs, takerFeeLabel } from './format';
 
 /**
  * With the token's decimals, an amount is rendered EXACTLY as it traded —
@@ -237,6 +237,20 @@ describe('fmtLag — the header chip for a fill tail that is behind', () => {
   });
   it('prints days from two days on', () => {
     expect(fmtLag(306_476_100)).toBe('3.5d');   // 1,021,587 blocks × 300 ms
+  });
+});
+
+describe('fmtLagMs — a venue’s LAG in the QUOTE legend', () => {
+  it('prints ms under a second and tenths of a second from one', () => {
+    expect(fmtLagMs(0)).toBe('0ms'); // the venue leads
+    expect(fmtLagMs(999)).toBe('999ms');
+    expect(fmtLagMs(1_000)).toBe('1.0s');
+    expect(fmtLagMs(1_250)).toBe('1.3s');
+  });
+  it('prints a dash where the service has no estimate', () => {
+    expect(fmtLagMs(undefined)).toBe('—'); // absent from the stats row
+    expect(fmtLagMs(null)).toBe('—');
+    expect(fmtLagMs(Number.NaN)).toBe('—');
   });
 });
 

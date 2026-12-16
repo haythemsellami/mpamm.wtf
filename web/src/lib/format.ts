@@ -191,6 +191,13 @@ export function fmtLag(ms: number): string {
   return `${(hours / 24).toFixed(1)}d`;
 }
 
+/** A venue's LAG behind its reference, as the QUOTE legend prints it:
+ *  380ms / 1.3s, and a dash where the service has no estimate. */
+export function fmtLagMs(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms)) return '—';
+  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
 /** Abbreviate a hash/address for display (idempotent — pre-shortened or short
  *  values pass through unchanged). Live decoders store full tx hashes. */
 export function shortHex(h: string, head = 4, tail = 4): string {

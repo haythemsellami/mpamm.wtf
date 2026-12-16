@@ -1,12 +1,12 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
-import { topicKey, type MarketsResponse, type StreamEnvelope, type StreamTopic } from '@mpamm/shared';
+import { topicKey, type DailyVolume, type GasResponse, type MarketsResponse, type StreamEnvelope, type StreamTopic } from '@mpamm/shared';
 
 const health = async (page: Page) => (await (await page.request.get('/api/health')).json()).stream;
 test.beforeEach(async ({ context }) => {
   await context.addInitScript(() => { try { localStorage.setItem('pamm-tour-dismissed', '1'); } catch {} });
 });
 
-for (const [tab, topics] of [['markouts', 2], ['volume', 2], ['leaderboard', 1]] as const) {
+for (const [tab, topics] of [['markouts', 2], ['volume', 3], ['leaderboard', 1]] as const) {
   test(`${tab} defers quote history until Execution is opened`, async ({ page }) => {
     const history: string[] = [];
     page.on('request', (request) => {
@@ -65,7 +65,7 @@ test('two browser tabs share one socket, union selections, and keep every dashbo
   const paths = new Set<string>();
   page.on('request', (request) => paths.add(new URL(request.url()).pathname));
   await page.getByRole('button', { name: /VOLUME$/ }).click();
-  await expect.poll(async () => (await health(page)).topics).toBe(2);
+  await expect.poll(async () => (await health(page)).topics).toBe(3);
   await expect.poll(() => paths.has('/api/gas')).toBe(true);
   await page.getByRole('button', { name: /MARKOUTS$/ }).click();
   await expect(page.getByRole('button', { name: 'Pause the live tape' })).toBeVisible();
@@ -184,7 +184,7 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
     if (/\/api\/quotes\/(history|stats)$/.test(new URL(request.url()).pathname)) quoteRequests.push(request.url());
   });
   await page.goto('/volume');
-  await expect.poll(async () => (await health(page)).topics).toBe(2);
+  await expect.poll(async () => (await health(page)).topics).toBe(3);
   const historyUrl = '/api/quotes/history?market=MON%2FUSDC&size=1000';
   const initial = await (await page.request.get(historyUrl)).json();
   const firstBlock = initial.at(-1).block;
@@ -205,6 +205,15 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   expect(reference.n).toBeGreaterThanOrEqual(8);
   await expect.poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n'))).toBeGreaterThanOrEqual(reference.n);
   await expect(page.locator('canvas[data-quote]')).toBeVisible();
+  // LAG rides the same statistics: a venue's estimate, a dash without one,
+  // and nothing on the reference's own row.
+  const lagMs = (venueId: string) => stats.rows.find((row: { venueId: string }) => row.venueId === venueId)?.lagMs;
+  expect([lagMs('poe'), lagMs('clober-vault'), lagMs('metric'), lagMs('bybit')]).toEqual([400, 1300, undefined, undefined]);
+  const lag = (venueId: string) => page.locator(`[data-legend-venue="${venueId}"] [data-lag]`);
+  await expect(lag('poe')).toHaveText('400ms');
+  await expect(lag('clober-vault')).toHaveText('1.3s');
+  await expect(lag('metric')).toHaveText('—');
+  await expect(lag('bybit')).toHaveText('');
 
   // A new browser context has no local samples or shared worker. It must see
   // the existing server window immediately, rather than start its own count.
@@ -242,4 +251,56 @@ test('xStock references show token/USD conversion', async ({ page }) => {
   await expect(page.getByText(/live USDC\/USD mid/)).toBeVisible();
   await expect(page.getByText(/actual xStock token book on Kraken/)).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('xstocks-mobile.png'), fullPage: true });
+});
+
+test('a venue that misses a block stays greyed with its age, and the timing overlay reports each hop', async ({ page }) => {
+  test.setTimeout(30_000);
+  await page.goto('/?timing=1');
+  await expect(page.locator('[data-quote-block]')).toBeVisible();
+  // The fake skips one venue every sixth block.
+  const late = page.locator('[data-late]').first();
+  await expect(late).toBeVisible({ timeout: 15_000 });
+  await expect(late).toContainText('BLK');
+  expect(Number(await late.getAttribute('data-late'))).toBeLessThanOrEqual(3);
+  const overlay = page.locator('[data-timing-overlay]');
+  await expect(overlay).toBeVisible();
+  await expect(overlay.locator('[data-hop="receive → paint"]')).not.toContainText('—', { timeout: 15_000 });
+  await expect(overlay.locator('[data-hop="proposal → paint"]')).not.toContainText('—');
+});
+
+
+test('the burn chart marks estimated days with ≈ and where exact gas begins', async ({ page, request }) => {
+  const gas = await (await request.get('/api/gas')).json() as GasResponse;
+  // The fake estimates its history up to a cutover 12 days back.
+  expect(gas.exactFromUtc).toBeTruthy();
+  const exactFrom = gas.exactFromUtc!;
+  const days = (await (await request.get('/api/volume')).json() as DailyVolume[]).map((d) => d.utcDay);
+  const first = days.findIndex((d) => d >= exactFrom);
+  const at = new Date(`${exactFrom}T00:00:00Z`);
+  const month = at.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }).toUpperCase();
+  await page.goto('/volume');
+  await expect(page.locator('[data-exact-from]')).toHaveText(`EXACT · ${month} ${at.getUTCDate()} →`);
+  await expect(page.locator('[data-exact-from-brush]')).toHaveCount(1);
+  await expect(page.getByText(`exact from ${exactFrom} · ≈ estimated earlier`)).toBeVisible();
+  // The fake's history is shorter than the default window: one bar per day.
+  const bars = page.locator('[data-burn-bars] > div');
+  await expect(bars).toHaveCount(days.length);
+  const tip = page.locator('[data-burn-tip]');
+  await bars.nth(first - 1).hover();
+  await expect(tip).toContainText(days[first - 1]);
+  await expect(tip).toContainText('≈');
+  await bars.nth(first).hover();
+  await expect(tip).toContainText(days[first]);
+  await expect(tip).toContainText('MON');
+  await expect(tip).not.toContainText('≈');
+});
+
+test('the top bar names the chain source', async ({ page, request }) => {
+  // The service reports its own node (or fallback mode's hosted node).
+  const rpc = (await (await request.get('/api/markets')).json()).state?.rpc;
+  expect(rpc).toBeTruthy();
+  await page.goto('/');
+  await expect(page.locator('[data-quote-block], [data-tab]').first()).toBeVisible();
+  const chip = page.getByRole('status', { name: /RPC healthy|No RPC endpoint|Primary RPC unhealthy/ });
+  await expect(chip).toContainText('RPC OK');
 });
