@@ -694,8 +694,8 @@ impl Core {
             StreamTopic::State => {
                 Some(TopicMessage::Stream(StreamMessage::State(Box::new(StreamState::hello(&self.source.state())))))
             }
-            StreamTopic::Quotes { .. } => {
-                let quotes = StreamMessage::Quotes(Box::new(self.source.quotes()));
+            StreamTopic::Quotes { market, size_usd, .. } => {
+                let quotes = StreamMessage::Quotes(Box::new(self.source.quote_snapshot(market, *size_usd)));
                 select(topic, &quotes, &baseline_ids(&*self.source))
             }
             StreamTopic::Volume => {

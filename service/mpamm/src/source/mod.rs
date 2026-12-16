@@ -5,8 +5,9 @@
 //!   selections assembled per block (`frames`), kept for the Execution
 //!   tab's chart, statistics and each venue's LAG behind its reference
 //!   (`history`, `lag`). The venues' background answers join the history's
-//!   frames and never the stream; the full matrix REST serves is every
-//!   venue's latest row (the engine's board).
+//!   frames, never a frame on the stream; the full matrix REST serves, and
+//!   a quote topic's snapshot, are every venue's latest rows (the engine's
+//!   board).
 //! - The tape: trades as the pipeline commits them, and again when their
 //!   markouts arrive (the client upserts by id).
 //! - Volume and gas by day: read from the store once, then each committed
@@ -57,8 +58,8 @@ use mpamm_ring::live::now_ms;
 use mpamm_store::Store;
 use mpamm_types::{
     utc_day, DailyVolume, DataSourceMode, Fill, FillCursor, FillFilter, GasResponse, LeaderboardResponse, MarketState,
-    MarkoutCurvesResponse, QuoteSnapshot, QuoteStatsResponse, RpcStatus, Side, StreamMessage, StreamState, TailStatus,
-    VenueMeta, LEADERBOARD_WINDOW_DAYS,
+    MarkoutCurvesResponse, QuoteRow, QuoteSnapshot, QuoteStatsResponse, RpcStatus, Side, StreamMessage, StreamState,
+    TailStatus, VenueMeta, LEADERBOARD_WINDOW_DAYS,
 };
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -534,6 +535,23 @@ impl ServiceSource {
         }
     }
 
+    /// `rows` under the newest frame's head and telemetry, once there is a
+    /// frame: the full matrix, or a quote topic's snapshot.
+    fn under_head(&self, rows: Vec<QuoteRow>) -> Option<QuoteSnapshot> {
+        let live = self.live.lock();
+        let head = &live.quotes;
+        head.frame.as_ref().map(|frame| QuoteSnapshot {
+            block_hash: head.block_hash.clone(),
+            revision: head.revision,
+            proposal_ts: head.proposal_ts,
+            block: head.block,
+            mon_usd: head.mon_usd,
+            ts: head.ts,
+            rows,
+            frame: Some(frame.clone()),
+        })
+    }
+
     /// A committed block: its trades go on the tape and out as fills, and
     /// each day series adds its own or is read again (`daily::step`).
     async fn on_committed(&self, c: &Committed) {
@@ -903,26 +921,20 @@ impl ApiSource for ServiceSource {
         self.live.lock().quotes.clone()
     }
 
+    /// Every venue's latest row for the selection, the exchanges' included
+    /// (the engine's board: a watched selection's from the newest frame, any
+    /// other's from the background), under the newest frame's head; before
+    /// the first frame, the empty one.
+    fn quote_snapshot(&self, market: &str, size_usd: f64) -> QuoteSnapshot {
+        let rows = self.health.quotes.board.read().snapshot(market, size_usd).into_iter().map(|(r, _)| r).collect();
+        self.under_head(rows).unwrap_or_else(|| self.quotes())
+    }
+
     /// Every venue's latest row for every market and size (the engine's
     /// board: a rotated leg's can be a few blocks old), under the newest
     /// frame's head and telemetry.
     async fn full_quotes(&self) -> Result<QuoteSnapshot, SourceError> {
-        let rows = self.health.quotes.latest_rows();
-        let live = self.live.lock();
-        let head = &live.quotes;
-        if head.frame.is_none() {
-            return Err("no quote frame yet".into());
-        }
-        Ok(QuoteSnapshot {
-            block_hash: head.block_hash.clone(),
-            revision: head.revision,
-            proposal_ts: head.proposal_ts,
-            block: head.block,
-            mon_usd: head.mon_usd,
-            ts: head.ts,
-            rows,
-            frame: head.frame.clone(),
-        })
+        self.under_head(self.health.quotes.latest_rows()).ok_or_else(|| "no quote frame yet".into())
     }
 
     fn quote_history(&self, market: &str, size_usd: f64) -> Vec<QuoteSnapshot> {

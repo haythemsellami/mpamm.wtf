@@ -83,8 +83,15 @@ pub trait ApiSource: Send + Sync + 'static {
     }
 
     /// The latest quote frame, possibly a deadline frame some venue missed.
-    /// Quote topics take their snapshot from it.
     fn quotes(&self) -> QuoteSnapshot;
+
+    /// A quote topic's snapshot, sent when it is subscribed: every venue's
+    /// latest rows for one market and size under the newest frame's head,
+    /// so a selection no frame carried opens with every venue's rows, not
+    /// an empty point. The newest frame by default.
+    fn quote_snapshot(&self, _market: &str, _size_usd: f64) -> QuoteSnapshot {
+        self.quotes()
+    }
 
     /// A complete matrix for `/api/quotes` and `/api/markets`. An error
     /// answers 503.

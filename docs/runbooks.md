@@ -194,8 +194,9 @@ back to 0.
 Each block, every venue first quotes the selections someone watches (every subscribed
 quote topic's market and size, and MON/USDC at $1,000 always), and the block's frame goes
 out once those answer. Then each venue quotes its share of the rest, 1/k of its markets at
-every size, into the full matrix (`/api/quotes`) and the history, never the stream
-([architecture.md](architecture.md) → *Quote engine*).
+every size, into the full matrix (`/api/quotes`), the history and the snapshot a newly
+subscribed quote topic opens with, never a frame ([architecture.md](architecture.md) →
+*Quote engine*).
 
 ```bash
 curl -s 127.0.0.1:8787/api/health | jq '{quoteFrame: (.quoteFrame | {block, durationMs, adapterMs, missingVenues}), quotes: (.quotes | map_values({p50Ms, published, late, busy, failed, background: (.background | {p50Ms, p90Ms, published, late, busy, failed, k, oldestLegMs})}))}'

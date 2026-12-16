@@ -6,6 +6,7 @@ use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::{body::Body, http::Request};
+use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use mpamm_analytics::{compute_leaderboard, compute_markout_curves, CurveRow, LbRow};
 use mpamm_chain::{Rpc, RpcExecutor};
@@ -16,6 +17,7 @@ use mpamm_ring::live::FollowStats;
 use mpamm_store::{BlockCommit, GasAccrual, GasMethod};
 use mpamm_types::{FillCategory, QuoteRow, Side, TimeSource, VenueDaily, VenueGasDaily};
 use serde_json::{json, Value};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue, Message};
 use tower::ServiceExt;
 
 use super::*;
@@ -1046,13 +1048,14 @@ impl Venue for Matrix {
     }
 }
 
-/// A block's frame carries the watched selections alone, and so does the
-/// stream: the background's rows reach the full matrix (`/api/quotes`,
-/// `/api/markets`) and the history (`/api/quotes/history`, `/stats`), never
-/// a stream message. Demand taken through the source joins the next frame,
-/// and each change of a venue's background share is a note.
+/// A block's frame carries the watched selections alone: the background's
+/// rows reach the full matrix (`/api/quotes`, `/api/markets`), the history
+/// (`/api/quotes/history`, `/stats`) and the snapshot of a quote topic
+/// opened on a selection no frame carried, never a frame. Demand taken
+/// through the source joins the next frame, and each change of a venue's
+/// background share is a note.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn background_answers_reach_the_matrix_and_the_history_but_never_the_stream() {
+async fn background_answers_reach_the_matrix_the_history_and_topic_snapshots_but_never_a_frame() {
     let dir = std::env::temp_dir().join(format!("mpamm-source-phases-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1139,7 +1142,7 @@ async fn background_answers_reach_the_matrix_and_the_history_but_never_the_strea
     let venues: Vec<&str> =
         markets["quotes"]["rows"].as_array().unwrap().iter().map(|r| r["venueId"].as_str().unwrap()).collect();
     assert_eq!(venues, ["matrix", "binance"]);
-    // None of it reached the stream: the frame was the block's only message.
+    // None of it made a frame: the frame was the block's only message.
     let frames: Vec<u64> = std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|m| match m {
             StreamMessage::Quotes(q) => Some(q.block),
@@ -1147,6 +1150,42 @@ async fn background_answers_reach_the_matrix_and_the_history_but_never_the_strea
         })
         .collect();
     assert!(frames.is_empty(), "{frames:?}");
+
+    // A tab opening that selection, which no frame carried, starts from
+    // every venue's latest row, the background's and the exchange's, under
+    // the newest frame's head: an empty snapshot would leave a gap in every
+    // venue's line. Closing the tab releases the selection's demand.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = router.clone();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut req = format!("ws://{addr}/stream").into_client_request().unwrap();
+    req.headers_mut().insert("sec-websocket-protocol", HeaderValue::from_static("mpamm.v2.json"));
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let topic = json!({ "channel": "quotes", "market": "BTC/USDC", "sizeUsd": 100, "baseline": false });
+    ws.send(Message::text(json!({ "type": "subscribe", "topics": [topic] }).to_string())).await.unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Text(t) = ws.next().await.expect("open").expect("a message") {
+                let m: Value = serde_json::from_str(&t).unwrap();
+                if m["message"]["ch"] == "quotes" {
+                    return m;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the topic's snapshot");
+    let q = &first["message"]["data"];
+    assert_eq!((&first["snapshot"], &q["block"]), (&json!(true), &json!(20)));
+    let rows: Vec<QuoteRow> = serde_json::from_value(q["rows"].clone()).unwrap();
+    let venues: Vec<(&str, &str, f64)> =
+        rows.iter().map(|r| (r.venue_id.as_str(), r.market.as_str(), r.size_usd)).collect();
+    assert_eq!(venues, [("binance", "BTC/USDC", 100.0), ("matrix", "BTC/USDC", 100.0)]);
+    assert_eq!(rows[1].spread_bps, 8.0, "the background's row");
+    ws.close(None).await.unwrap();
+    let opening = (vec!["MON/USDC".to_string()], vec![1000.0]);
+    until(|| engine.watched() == opening, "the closed tab's demand released").await;
 
     // A selection watched through the source joins the next block's frame,
     // the watched markets at the watched sizes, until released.
@@ -1156,7 +1195,7 @@ async fn background_answers_reach_the_matrix_and_the_history_but_never_the_strea
     let want = [leg("MON/USDC", 100.0), leg("MON/USDC", 1000.0), leg("BTC/USDC", 100.0), leg("BTC/USDC", 1000.0)];
     assert_eq!((f.block, legs(&f)), (21, want.to_vec()));
     drop(held);
-    assert_eq!(engine.watched(), (vec!["MON/USDC".to_string()], vec![1000.0]));
+    assert_eq!(engine.watched(), opening);
 
     // A change of a venue's share is a note, a warning when the share
     // shrinks.
