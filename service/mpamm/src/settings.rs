@@ -59,7 +59,7 @@ pub struct Cli {
     pub finalize_wait_ms: Option<u64>,
     #[arg(long)]
     pub stall_secs: Option<u64>,
-    /// Each venue's deadline per block (ms).
+    /// Each venue's deadline per job, in either phase of a block (ms).
     #[arg(long)]
     pub quote_deadline_ms: Option<u64>,
     /// Least time between two depth passes (ms); 0 follows every block.

@@ -150,9 +150,9 @@ binary. `service/deploy/mpamm.toml` is the file deploys install; it holds no sec
 | `web_dist` | none: the API alone | `/var/lib/mpamm/web/dist` | The dashboard, served for every path the API doesn't own |
 | `finalize_wait_ms` | 2000 | | How long a finalized height waits for its block on the ring before it is read over RPC |
 | `stall_secs` | 5 | | No ring event for this long: `stalled` on health (503) |
-| `quote_deadline_ms` | 150 | | Each venue's quote deadline per block |
+| `quote_deadline_ms` | 150 | | Each venue's quote deadline per job: a block's watched selections, then its background share |
 | `depth_min_interval_ms` | 0: every block | `1000` | The least time between two depth passes |
-| `evm_threads` | 4 | `6` | The in-process EVM's threads, all of them, shared by every venue: half run the calls of batches longer than 64 (bulk), a sixth (one at least) run depth passes, and the rest start every batch and run the short ones (fast), so 6 runs 2 fast, 3 bulk and 1 depth. Below 3, one pool runs everything. The service has no cores of its own: its threads share the node's, so raising this takes CPU from the node |
+| `evm_threads` | 4 | `6` | The in-process EVM's threads, all of them, shared by every venue: half run the calls of background batches longer than 64 (bulk), a sixth (one at least) run depth passes, and the rest start every batch and run the short ones and the watched selections' whole (fast), so 6 runs 2 fast, 3 bulk and 1 depth. Below 3, one pool runs everything. The service has no cores of its own: its threads share the node's, so raising this takes CPU from the node |
 | `evm_shadow_sample` | 0 | `0.0` | The fraction (0 to 1) of in-process batches the node also answers, compared read by read. A diagnostic: 0 sends no `eth_call` to the node |
 | `archive_url_env` | `MPAMM_ARCHIVE_RPC_URL` | `MPAMM_ARCHIVE_RPC_BACKUP_URL` | The variable holding the first-choice archive URL |
 | `archive_backup_url_env` | `MPAMM_ARCHIVE_RPC_BACKUP_URL` | `MPAMM_ARCHIVE_RPC_URL` | The variable holding the backup archive URL |
