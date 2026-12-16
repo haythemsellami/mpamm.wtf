@@ -114,11 +114,13 @@ pub trait ApiSource: Send + Sync + 'static {
         filter: FillFilter,
     ) -> Result<Vec<Fill>, SourceError>;
 
-    /// Daily volume, oldest first; the last day is today's partial bucket.
+    /// Daily volume, oldest first, a day for each day with trades: today's,
+    /// partial, is last once it has any. Until then (just after midnight)
+    /// the last day is an earlier one.
     fn volume(&self) -> Vec<DailyVolume>;
 
-    /// The quote-update gas series, oldest first; the last day is today's
-    /// partial bucket.
+    /// The quote-update gas series, oldest first, a day for each day with
+    /// gas: today's is last once it has any, as with volume.
     fn gas(&self) -> GasResponse;
 
     /// Leaderboard aggregates over a window of 1, 7 or 30 days.

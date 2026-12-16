@@ -571,8 +571,9 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
 }
 
 function mergeDay(days: DailyVolume[], d: DailyVolume): DailyVolume[] {
-  // the WS only ever carries TODAY's bucket — when a delta for a NEW day
-  // arrives (first tick after UTC midnight), close every older partial flag,
+  // the WS carries the day blocks add to, the newest but for blocks stamped
+  // just before midnight — when a delta for a NEW day arrives (first tick
+  // after UTC midnight), close every older partial flag,
   // or an overnight session renders yesterday dimmed as "(today, partial)".
   const closeOld = (x: DailyVolume) => (x.partial && x.utcDay < d.utcDay ? { ...x, partial: false } : x);
   const i = days.findIndex((x) => x.utcDay === d.utcDay);

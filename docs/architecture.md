@@ -17,7 +17,7 @@ The service shows each venue's quote within one block of the block being propose
 | --- | --- |
 | Quote on screen after its block is proposed | p50 ≤ 200 ms, p90 ≤ 300 ms (one block), for viewers near the host |
 | Trade on screen and counted | When its block is final: about 0.6 s after proposal, plus the pipeline |
-| Gas burn | Exact per transaction, updated at each final block |
+| Gas burn | Exact per transaction, counted at each final block; on the dashboard at most a second later |
 | One slow venue | Never delays or blanks the others |
 | Exactness | Every trade and its USD match the chain, as in the weekly audits |
 | Provider outages | Live data keeps flowing with hosted RPCs down |
@@ -444,8 +444,8 @@ Decided 2026-11-30: keep the v2 protocol. At 3.7 KB/s per Execution tab nothing 
 | quotes (market, size, baseline) | Every venue's rows for one block, with block, block id and proposal time | When every venue has answered, or at the deadline |
 | fill | A final trade, or a resync when stored trades changed | At Finalized; once per repair |
 | depth | A market's depth curves | At most one pass per `depth_min_interval_ms` |
-| volume | The current day's totals, or a resync when closed days changed | On change; once per repair |
-| gas | The current day's quote-update gas, or a resync when a gas revision re-costed closed days | At most once a second; once per revision |
+| volume | A day's totals whenever blocks add to it (today's, or yesterday's for blocks stamped before midnight), or a resync when closed days changed | On change; once per repair |
+| gas | A day's quote-update gas whenever blocks add to it, as with volume, or a resync when a gas revision re-costed closed days | At most once a second; once per revision |
 | state | Head, connection state; the venue registry on the first one only | At most once a second |
 
 ### Delivery rules

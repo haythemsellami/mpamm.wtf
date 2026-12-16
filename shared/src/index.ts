@@ -1014,11 +1014,14 @@ export type StreamMessage =
   | { ch: 'volume'; data: DailyVolume }
   /** CLOSED days' volume changed server-side (a history revision re-derived
    *  them), so a client holding the Volume snapshot reloads it. Frames carry
-   *  only today; this is the one way a closed day reaches an open tab. Sent
-   *  once per revision, never per tick, never replayed as a topic snapshot. */
+   *  only the day blocks add to (today's, or yesterday's for blocks stamped
+   *  before midnight); this is the one way any other day's change reaches an
+   *  open tab. Sent once per revision, never per tick, never replayed as a
+   *  topic snapshot. */
   | { ch: 'volume'; resync: true; data?: undefined }
-  /** The day blocks are adding quote-update gas to (today's bucket), at most
-   *  once a second: the client folds it into the `GET /api/gas` series. */
+  /** A day's quote-update gas whenever blocks add to it (today's, or
+   *  yesterday's for blocks stamped before midnight), at most once a second:
+   *  the client folds it into the `GET /api/gas` series. */
   | { ch: 'gas'; data: GasDay }
   /** CLOSED days' gas changed server-side (a gas revision re-costed them):
    *  a client holding the series reloads `GET /api/gas`. Once per revision. */
