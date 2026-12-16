@@ -734,16 +734,19 @@ fn a_read_snapshot_holds_one_view_across_reads() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The analytics windows read `trades_ts_id` in order: no temporary B-tree
-/// sorts a 30-day window.
+/// The analytics windows read a range of the `ts` index, in time order: the
+/// only temporary B-tree sorts the trades sharing a timestamp by id (`LAST
+/// TERM`), each run as the scan passes it, never a whole 30-day window.
 #[test]
-fn analytics_scans_need_no_sort() {
+fn analytics_scans_sort_only_within_a_timestamp() {
     let s = Store::memory().unwrap();
     for sql in [LEADERBOARD_SCAN, CURVE_SCAN] {
         let mut stmt = s.conn().prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let plan: Vec<String> =
             stmt.query_map(params![0.0, 1.0], |r| r.get(3)).unwrap().collect::<std::result::Result<_, _>>().unwrap();
-        assert!(plan.iter().any(|p| p.contains("trades_ts_id")), "{plan:?}");
-        assert!(!plan.iter().any(|p| p.contains("TEMP B-TREE")), "{plan:?}");
+        let range = |p: &String| p.starts_with("SEARCH trades USING INDEX") && p.contains("(ts>? AND ts<?)");
+        assert!(plan.iter().any(range), "{plan:?}");
+        let mut sorts = plan.iter().filter(|p| p.contains("TEMP B-TREE"));
+        assert!(sorts.all(|p| p == "USE TEMP B-TREE FOR LAST TERM OF ORDER BY"), "{plan:?}");
     }
 }

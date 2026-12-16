@@ -210,8 +210,9 @@ pub struct Store {
 const FILL_COLUMNS: &str = "id, venue_id, market, side, category, usd, base_amount, exec_px, px_approx, tx_hash, \
                             to_label, router, pool, block_number, ts, time_source, markouts_bps";
 /// The leaderboard's window: `trades_oldest_first`'s, in its order (time,
-/// then id: it breaks volume ties), exact prices only. `trades_ts_id`
-/// answers it in order, so no sort runs.
+/// then id: it breaks volume ties), exact prices only. The `ts` index
+/// answers it in time order, so only the trades sharing a timestamp are
+/// sorted, as they stream.
 const LEADERBOARD_SCAN: &str = "SELECT id, ts, venue_id, market, category, pool, to_label, usd, markouts_bps
      FROM trades WHERE ts >= ?1 AND ts < ?2 AND px_approx = 0 ORDER BY ts, id";
 /// The markout curves' window: `trades_with_curves`'s, in its order (runs of
@@ -274,8 +275,6 @@ CREATE INDEX IF NOT EXISTS trades_order
 CREATE INDEX IF NOT EXISTS trades_big_order
   ON trades (ts, block_number, CAST(substr(id, length(rtrim(id, '0123456789')) + 1) AS INTEGER), id)
   WHERE usd >= 10000.0;
--- Time, then id: the analytics windows' order, read without a sort.
-CREATE INDEX IF NOT EXISTS trades_ts_id ON trades (ts, id);
 CREATE INDEX IF NOT EXISTS trades_venue_ts ON trades (venue_id, ts);
 CREATE INDEX IF NOT EXISTS trades_venue_block ON trades (venue_id, block_number);
 CREATE INDEX IF NOT EXISTS trades_day_venue ON trades (utc_day, venue_id);
@@ -321,12 +320,12 @@ CREATE TABLE IF NOT EXISTS archive_marks (
 ) WITHOUT ROWID;
 "#;
 
-/// A 64 MiB page cache per connection where SQLite's default is 2 MiB (the
-/// short windows a rebuild rescans every few seconds can stay in it), and
-/// temporary B-trees in memory, never in a temp file. Every connection can
-/// grow to that: the writer's and each pooled reader's.
+/// Temporary B-trees in memory, never in a temp file (the analytics scans
+/// sort each timestamp's trades by id). The page cache stays at SQLite's
+/// 2 MiB: under WAL a connection drops its cache when it starts a read after
+/// another one committed, and the writer commits every block, so no rebuild
+/// would start with a bigger one warm.
 fn tune(conn: &Connection) -> Result<()> {
-    conn.pragma_update(None, "cache_size", -65_536)?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     Ok(())
 }

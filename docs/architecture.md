@@ -460,7 +460,8 @@ Decided 2026-11-30: keep the v2 protocol. At 3.7 KB/s per Execution tab nothing 
 
 - REST runs on the host and is compressed by the service.
 - The latest quotes come back per venue, with block and age.
-- History (trades, leaderboards, markout curves) is read from SQLite. Volume and gas by day are read once, then kept in memory from each final block exactly as it was stored. Immutable artifacts are cacheable at any CDN.
+- Trades are read from SQLite. Volume and gas by day are read once, then kept in memory from each final block exactly as it was stored. Immutable artifacts are cacheable at any CDN.
+- Leaderboards and markout curves are served from memory, for each window (1, 7 and 30 days). A background warmer rebuilds them from SQLite and encodes each build once: its JSON, gzip and brotli bodies, its ETag and its publication hash. A request never waits on a rebuild; only one before a window's first build waits for that build. Boards rebuild 5, 30 and 60 s after a change under them (the 1-, 7- and 30-day windows), and curves 30, 60 and 120 s after one. Every window rebuilds at least every 60 s (every 120 s for the 30-day curves), since its start moves on, and a history repair rebuilds them all at once. So the 7- and 30-day publications can now be that old, where they used to be at most about 5 s old. A window whose rebuilds fail keeps answering from its last build, and `/api/health` shows each window's age and raises `aggregation_stale` at three of its rolls.
 
 Whether to add edge relays near viewers is still open. If they are added, they pass the same bytes through, because compression already happened once per topic.
 

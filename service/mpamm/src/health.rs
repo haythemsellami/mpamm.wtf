@@ -49,6 +49,9 @@ pub struct HealthBody {
     /// Depth curves: the watched markets, pass times over the last minute,
     /// and the venues that missed passes.
     pub depth: mpamm_quotes::depth::DepthView,
+    /// How old the build each window's leaderboard and curves serve is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aggregation_age_ms: Option<crate::source::AggregationAges>,
     /// History repairs: jobs, the one running, the archive nodes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<crate::history::HistoryView>,
@@ -67,8 +70,8 @@ pub struct HealthBody {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Alert {
     /// `node_behind`, `ring_lag`, `unrepaired_gap`, `no_final_commit`,
-    /// `venue_outage` (with `venue`), `fallback_mode`, `replication_down` or
-    /// `evm_mismatch` (with `venue`).
+    /// `venue_outage` (with `venue`), `fallback_mode`, `replication_down`,
+    /// `aggregation_stale` or `evm_mismatch` (with `venue`).
     pub code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub venue: Option<String>,
@@ -182,8 +185,9 @@ pub fn fallback_serving(f: &crate::fallback::FallbackView, pipeline: &StatsView,
     f.active && last > 0 && now.saturating_sub(last) <= FALLBACK_COMMIT_MS
 }
 
-/// The body, and whether the service is healthy (false answers 503).
-pub fn body(h: &Health) -> (HealthBody, bool) {
+/// The body, and whether the service is healthy (false answers 503), with
+/// the source's aggregation ages when it gives them (they never answer 503).
+pub fn body(h: &Health, aggregations: Option<crate::source::AggregationAges>) -> (HealthBody, bool) {
     let ring = h.ring.view();
     let pipeline = h.pipeline.view();
     let uptime_ms = h.started.elapsed().as_millis() as u64;
@@ -210,6 +214,11 @@ pub fn body(h: &Health) -> (HealthBody, bool) {
         // Fail-open: an alert, never a 503 (quotes and trades don't depend on it).
         alerts.push(Alert { code: "replication_down", venue: None, msg: why });
     }
+    // A window the warmer can't rebuild answers from its last build: an
+    // alert, never a 503, for the same reason.
+    for msg in aggregations.iter().flat_map(|a| a.stale.iter().cloned()) {
+        alerts.push(Alert { code: "aggregation_stale", venue: None, msg });
+    }
     // A venue whose in-process answers differed from the node's in a shadow
     // check: its quotes stay in process, and the difference needs a human.
     for (venue, mismatch) in h.evm.as_ref().map(|e| e.mismatched()).unwrap_or_default() {
@@ -228,6 +237,7 @@ pub fn body(h: &Health) -> (HealthBody, bool) {
             quotes,
             alerts,
             depth,
+            aggregation_age_ms: aggregations,
             history: h.history.as_ref().map(|x| x.view()),
             fallback,
             replication,

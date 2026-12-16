@@ -505,8 +505,11 @@ fn curve(i: usize) -> Vec<f64> {
     (0..14).map(|k| ((i + k) % 9) as f64 * 0.37 - 1.1).collect()
 }
 
-/// A window as the service computed it before it streamed: every trade in
-/// it read in full, then the aggregation over the slice.
+/// A window aggregated from its trades read in full (`trades_oldest_first`,
+/// `trades_with_curves`) through the slice API. The builders are the same
+/// either way, so this checks what the service's streamed reads feed them
+/// (the narrow scans, and the shown swaps read by id in the same read);
+/// the aggregations' own answers are `analytics/tests/parity.rs`'s.
 fn read_in_full(store: &Store, agg: Agg, days: u32, now: f64) -> Vec<u8> {
     let since = now - f64::from(days) * 86_400_000.0;
     match agg {
@@ -657,6 +660,56 @@ async fn the_aggregations_stay_warm_and_follow_the_store() {
     .await;
     assert_eq!(total_fills(&snap(Agg::Leaderboard, 2)), totals[2] + 1);
     same_as_read_in_full(&store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A window the warmer can't rebuild keeps answering from its last build,
+/// and `/api/health` shows it ageing: `aggregation_stale` once it is
+/// `STALE_ROLLS` rolls old (before a first build, once the service is), gone
+/// with the next build that succeeds. Builds fail while the trades table is
+/// renamed away; the 1-day board rolls every 150 ms, the rest hourly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_that_fails_to_rebuild_ages_into_an_alert() {
+    let now = now_ms() as f64;
+    let (dir, store) = stored_history("stale", now);
+    let hourly = Cadence { fresh: Duration::from_secs(3600), roll: Duration::from_secs(3600) };
+    let mut warming = Warming { tick: Duration::from_millis(10), leaderboard: [hourly; 3], curves: [hourly; 3] };
+    warming.leaderboard[0] = Cadence { fresh: Duration::ZERO, roll: Duration::from_millis(150) };
+    let (source, engine) = source_on(&dir.join("mpamm.db"), warming);
+    let router = mpamm_api::router(source.clone());
+    let stale = || -> Vec<String> {
+        let alerts = source.health()["alerts"].as_array().unwrap().clone();
+        alerts.iter().filter(|a| a["code"] == "aggregation_stale").map(|a| a["msg"].as_str().unwrap().into()).collect()
+    };
+    let away = || store.conn().execute_batch("ALTER TABLE trades RENAME TO trades_away").unwrap();
+    let back = || store.conn().execute_batch("ALTER TABLE trades_away RENAME TO trades").unwrap();
+
+    // No build from the start: the board's age counts from the service's.
+    away();
+    let (committed, _) = broadcast::channel(16);
+    source.start(&engine, committed.subscribe());
+    until(|| !stale().is_empty(), "the alert before a first build").await;
+    let msgs = stale();
+    assert!(msgs.len() == 1 && msgs[0].starts_with("aggregation Leaderboard over 1 day(s): no build in "), "{msgs:?}");
+    assert_eq!(source.health()["aggregationAgeMs"]["leaderboard"]["1"], Value::Null);
+    back();
+    until(|| stale().is_empty(), "a first build").await;
+
+    // Built, then failing: the route answers from the last build while its
+    // age passes three rolls; the windows never built show none.
+    away();
+    until(|| !stale().is_empty(), "the alert on an old build").await;
+    let msgs = stale();
+    assert!(msgs.len() == 1 && msgs[0].starts_with("aggregation Leaderboard over 1 day(s): last built "), "{msgs:?}");
+    let ages = source.health()["aggregationAgeMs"].clone();
+    assert!(ages["leaderboard"]["1"].as_u64().unwrap() > 450, "{ages}");
+    assert_eq!((&ages["leaderboard"]["30"], &ages["curves"]["1"]), (&Value::Null, &Value::Null));
+    let served = source.leaderboard_encoded(1).unwrap();
+    let (status, body) = get(&router, "/api/leaderboard?days=1").await;
+    assert_eq!((status, &body["generatedAt"]), (200, &json!(served.generated_at)));
+    back();
+    until(|| stale().is_empty(), "a build again").await;
+    assert!(source.leaderboard_encoded(1).unwrap().generated_at > served.generated_at);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

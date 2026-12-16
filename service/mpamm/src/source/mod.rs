@@ -33,7 +33,7 @@ mod history;
 mod lag;
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
@@ -113,12 +113,20 @@ const fn every(fresh_s: u64, roll_s: u64) -> Cadence {
 
 /// The dashboard polls a leaderboard every 30 s and the curves every 60 s.
 /// The 1-day board, which every open dashboard reads, follows trades within
-/// ~5 s; a 30-day window reads a million trades, so once a minute at most.
+/// 5 s plus up to one warming pass (whatever else is due, then a `tick`); a
+/// 30-day window reads a million trades, so once a minute at most.
 const WARMING: Warming = Warming {
     tick: Duration::from_secs(1),
     leaderboard: [every(5, 60), every(30, 60), every(60, 60)],
     curves: [every(30, 60), every(60, 60), every(120, 120)],
 };
+
+/// A window whose build is this many `roll`s old, or that has none in a
+/// service that old, raises `aggregation_stale` on `/api/health`. Its
+/// rebuilds keep failing (each tried again a `fresh` after the last), and
+/// its routes keep answering from the old build: a `generatedAt` that stops
+/// moving.
+const STALE_ROLLS: u32 = 3;
 
 /// The two aggregations each window keeps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,10 +158,22 @@ struct Seen {
 #[derive(Default)]
 struct Slot {
     snap: Option<Arc<EncodedSnapshot>>,
-    /// When the build that made `snap` started, and what it had seen.
+    /// When the last build to succeed (the one that made `snap`) started,
+    /// and what it had seen: `/api/health` shows how old it is.
     built: Option<(Instant, Seen)>,
     /// When a build last failed: the warmer waits a `fresh` to try again.
     failed: Option<Instant>,
+}
+
+/// How old the build each window serves is, in ms (`null` before its
+/// first), by aggregation and window: `/api/health`'s `aggregationAgeMs`.
+#[derive(Default, Serialize)]
+pub struct AggregationAges {
+    pub leaderboard: BTreeMap<u32, Option<u64>>,
+    pub curves: BTreeMap<u32, Option<u64>>,
+    /// The windows `STALE_ROLLS` rolls old, described: `aggregation_stale`.
+    #[serde(skip)]
+    pub stale: Vec<String>,
 }
 
 /// An aggregation and its encoding: the encoding stays in its window's
@@ -689,12 +709,16 @@ impl ServiceSource {
         window(days).and_then(|w| self.slot(agg, w).lock().snap.clone())
     }
 
-    /// Whether the warmer rebuilds a window now.
-    fn due(&self, agg: Agg, w: usize) -> bool {
-        let c = match agg {
+    fn cadence(&self, agg: Agg, w: usize) -> Cadence {
+        match agg {
             Agg::Leaderboard => self.warming.leaderboard[w],
             Agg::Curves => self.warming.curves[w],
-        };
+        }
+    }
+
+    /// Whether the warmer rebuilds a window now.
+    fn due(&self, agg: Agg, w: usize) -> bool {
+        let c = self.cadence(agg, w);
         let seen = self.seen(agg);
         let slot = self.slot(agg, w).lock();
         if slot.failed.is_some_and(|at| at.elapsed() < c.fresh) {
@@ -703,6 +727,30 @@ impl ServiceSource {
         let Some((at, built)) = slot.built else { return true };
         let age = at.elapsed();
         built.repairs != seen.repairs || age >= c.roll || (built.changes != seen.changes && age >= c.fresh)
+    }
+
+    /// Every window's build age, and the windows `STALE_ROLLS` rolls old
+    /// (in the shape of the warmer's warning, which holds their error).
+    fn aggregation_ages(&self) -> AggregationAges {
+        let mut out = AggregationAges::default();
+        for (agg, w) in WARM_ORDER {
+            let days = LEADERBOARD_WINDOW_DAYS[w];
+            let age = self.slot(agg, w).lock().built.map(|(at, _)| at.elapsed());
+            let ages = match agg {
+                Agg::Leaderboard => &mut out.leaderboard,
+                Agg::Curves => &mut out.curves,
+            };
+            ages.insert(days, age.map(|a| a.as_millis() as u64));
+            let waited = age.unwrap_or_else(|| self.health.started.elapsed());
+            if waited > self.cadence(agg, w).roll * STALE_ROLLS {
+                let s = waited.as_secs();
+                out.stale.push(match age {
+                    Some(_) => format!("aggregation {agg:?} over {days} day(s): last built {s} s ago"),
+                    None => format!("aggregation {agg:?} over {days} day(s): no build in {s} s"),
+                });
+            }
+        }
+        out
     }
 
     /// Builds a window's aggregation and keeps its encoding: one build per
@@ -899,10 +947,11 @@ impl ApiSource for ServiceSource {
     }
 
     fn health(&self) -> serde_json::Value {
-        serde_json::to_value(crate::health::body(&self.health).0).expect("health serializes")
+        let body = crate::health::body(&self.health, Some(self.aggregation_ages())).0;
+        serde_json::to_value(body).expect("health serializes")
     }
 
     fn healthy(&self) -> bool {
-        crate::health::body(&self.health).1
+        crate::health::body(&self.health, None).1
     }
 }
