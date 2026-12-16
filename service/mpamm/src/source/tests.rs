@@ -1094,11 +1094,23 @@ async fn background_answers_reach_the_matrix_the_history_and_topic_snapshots_but
         q.rows.iter().filter(|r| r.venue_id == "matrix").map(|r| (r.market.clone(), r.size_usd)).collect()
     };
     let leg = |m: &str, s: f64| (m.to_string(), s);
+    let (_, health) = get(&router, "/api/health").await;
+    assert!(health.get("quoteFrame").is_none(), "no quoteFrame before the first frame: {health}");
 
     // Nobody watches: the frame is the opening selection alone.
     engine.on_executed(block(20), 0);
     let StreamMessage::Quotes(f) = next(&mut rx, "quotes").await else { unreachable!() };
     assert_eq!((f.block, legs(&f)), (20, vec![leg("MON/USDC", 1000.0)]));
+    // Health serves the newest frame's block and telemetry, as health_body
+    // does: its watched jobs' time, each venue's, and none missed.
+    let (_, health) = get(&router, "/api/health").await;
+    let mut want = serde_json::to_value(f.frame.as_ref().expect("a frame's telemetry")).unwrap();
+    want.as_object_mut().unwrap().insert("block".into(), json!(20));
+    // Read back from text as the body was: serde_json can land a float an ulp off.
+    let want: Value = serde_json::from_str(&want.to_string()).unwrap();
+    assert_eq!(health["quoteFrame"], want);
+    assert!(health["quoteFrame"]["adapterMs"]["matrix"].is_number());
+    assert_eq!(health["quoteFrame"]["missingVenues"], json!([]));
     // Then the background quotes both markets at every size, and its rows
     // join the block's frame in the history.
     let has_background =

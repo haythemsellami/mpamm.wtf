@@ -1022,11 +1022,12 @@ impl ApiSource for ServiceSource {
     }
 
     fn health(&self) -> serde_json::Value {
-        let body = crate::health::body(&self.health, Some(self.aggregation_ages())).0;
+        let frame = mpamm_api::quote_frame(&self.live.lock().quotes);
+        let body = crate::health::body(&self.health, Some(self.aggregation_ages()), frame).0;
         serde_json::to_value(body).expect("health serializes")
     }
 
     fn healthy(&self) -> bool {
-        crate::health::body(&self.health, None).1
+        crate::health::body(&self.health, None, None).1
     }
 }

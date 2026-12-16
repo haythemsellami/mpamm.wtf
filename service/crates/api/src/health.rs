@@ -34,13 +34,20 @@ pub fn health_body(
     if let Some(realtime) = &state.realtime {
         body.insert("realtime".into(), serde_json::to_value(realtime).expect("serializes"));
     }
-    if let Some(frame) = &quotes.frame {
-        let mut f = Map::new();
-        f.insert("block".into(), json!(quotes.block));
-        if let Value::Object(fields) = serde_json::to_value(frame).expect("serializes") {
-            f.extend(fields);
-        }
-        body.insert("quoteFrame".into(), Value::Object(f));
+    if let Some(frame) = quote_frame(quotes) {
+        body.insert("quoteFrame".into(), frame);
     }
     Value::Object(body)
+}
+
+/// Health's `quoteFrame`: the newest frame's block and its telemetry's
+/// fields, `None` before the first frame. Every source's health serves it.
+pub fn quote_frame(quotes: &QuoteSnapshot) -> Option<Value> {
+    let frame = quotes.frame.as_ref()?;
+    let mut f = Map::new();
+    f.insert("block".into(), json!(quotes.block));
+    if let Value::Object(fields) = serde_json::to_value(frame).expect("serializes") {
+        f.extend(fields);
+    }
+    Some(Value::Object(f))
 }

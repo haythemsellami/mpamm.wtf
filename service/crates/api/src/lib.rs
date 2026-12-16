@@ -42,7 +42,7 @@ mod ws;
 
 pub use encoded::EncodedSnapshot;
 pub use gateway::StreamMetrics;
-pub use health::health_body;
+pub use health::{health_body, quote_frame};
 pub use topics::{parse_topics, StreamTopic, MAX_STREAM_TOPICS, STREAM_PATH, STREAM_V2_GZIP, STREAM_V2_JSON};
 
 /// An error from the source; the route answers with its own status and never

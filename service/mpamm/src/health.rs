@@ -46,6 +46,10 @@ pub struct HealthBody {
     /// frame jobs', and in `background` its background jobs' with their
     /// share (k) and its oldest leg.
     pub quotes: std::collections::BTreeMap<String, mpamm_quotes::VenueTiming>,
+    /// The newest frame's block and telemetry (its watched jobs' time, each
+    /// venue's, the venues it missed), absent before the first frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote_frame: Option<serde_json::Value>,
     /// What a monitor pages on, active now (empty when all is well).
     pub alerts: Vec<Alert>,
     /// Depth curves: the watched markets, pass times over the last minute,
@@ -194,8 +198,13 @@ pub fn fallback_serving(f: &crate::fallback::FallbackView, pipeline: &StatsView,
 }
 
 /// The body, and whether the service is healthy (false answers 503), with
-/// the source's aggregation ages when it gives them (they never answer 503).
-pub fn body(h: &Health, aggregations: Option<crate::source::AggregationAges>) -> (HealthBody, bool) {
+/// the source's aggregation ages and newest quote frame when it gives them
+/// (they never answer 503).
+pub fn body(
+    h: &Health,
+    aggregations: Option<crate::source::AggregationAges>,
+    quote_frame: Option<serde_json::Value>,
+) -> (HealthBody, bool) {
     let ring = h.ring.view();
     let pipeline = h.pipeline.view();
     let uptime_ms = h.started.elapsed().as_millis() as u64;
@@ -243,6 +252,7 @@ pub fn body(h: &Health, aggregations: Option<crate::source::AggregationAges>) ->
             pipeline,
             feeds,
             quotes,
+            quote_frame,
             alerts,
             depth,
             aggregation_age_ms: aggregations,
