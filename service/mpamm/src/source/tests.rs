@@ -474,6 +474,69 @@ async fn volume_and_gas_stay_what_the_store_reads_through_days_repairs_and_lag()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A series the source could not read is never served as the history: a
+/// client keeps what it loads, and an empty series would stand in for every
+/// day. The next block reads it again.
+#[tokio::test]
+async fn volume_and_gas_the_source_could_not_read_are_not_served_as_ready() {
+    let dir = std::env::temp_dir().join(format!("mpamm-source-unread-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("mpamm.db");
+    let mut store = Store::open(&db).unwrap();
+    // Any failed read at the start stands in for these.
+    let rename = |store: &Store, from: &str, to: &str| {
+        for table in ["daily_gas", "daily_volume"] {
+            store.conn().execute_batch(&format!("ALTER TABLE {table}{from} RENAME TO {table}{to}")).unwrap();
+        }
+    };
+    rename(&store, "", "_away");
+
+    let registry = Registry::get();
+    let prices = Prices::new(registry, Fees::default());
+    let venues: Vec<Arc<dyn Venue>> = vec![Arc::new(mpamm_venues::poe::Poe::default())];
+    let engine = Engine::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150));
+    let depth =
+        Depth::new(venues.clone(), none(), prices.clone(), registry, Duration::from_millis(150), Duration::ZERO);
+    let health = health(&prices, &engine, &depth);
+    let reads = Arc::new(crate::reads::Reads::new(db.clone(), super::READS));
+    let source = ServiceSource::new(registry, venues, prices, depth, health, reads, crate::notes::NoteBuffer::new());
+    let router = mpamm_api::router(source.clone());
+    let (committed, _) = broadcast::channel(4);
+    source.start(&engine, committed.subscribe());
+    for _ in 0..100 {
+        if source.ready() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for uri in ["/api/gas", "/api/volume", "/api/bootstrap?volume=1"] {
+        let (status, body) = get(&router, uri).await;
+        assert_eq!(status, 503, "{uri}: an unread series served as the history: {body}");
+    }
+    assert_eq!(get(&router, "/api/bootstrap").await.0, 200, "the rest is ready");
+
+    // The tables are back: the next block reads both series.
+    rename(&store, "_away", "");
+    const D1: u64 = 4_070_908_800; // 2099-01-01 00:00:00 UTC: today whenever this runs
+    let b = BlockCommit {
+        number: 1,
+        hash: format!("0x{:064x}", 1),
+        timestamp: D1,
+        trades: vec![fill("poe-0x1-0", D1 as f64 * 1000.0, 2.5, 1)],
+        gas: vec![GasAccrual { venue_id: "poe".into(), mon: 0.25, txs: 1 }],
+        state: vec![],
+    };
+    commit(&mut store, &committed, b);
+    until(|| source.volume_ready() && source.gas_ready(), "the series read again").await;
+    let today = utc_day(D1 as f64 * 1000.0);
+    let volume = serde_json::to_value(store.volume_days(&today).unwrap()).unwrap();
+    assert_eq!(get(&router, "/api/volume").await, (200, volume));
+    let gas = serde_json::to_value(GasResponse::from_days(store.gas_days(&today).unwrap().0)).unwrap();
+    assert_eq!(get(&router, "/api/gas").await, (200, gas));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `n` trades over the last 40 days, of every kind the aggregations tell
 /// apart: venues, markets, pools, takers and categories, missing and full
 /// marks, approximate prices, and two-leg transactions sharing a timestamp.

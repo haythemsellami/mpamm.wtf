@@ -279,6 +279,10 @@ async fn bootstrap(State(app): State<App>, RawQuery(raw): RawQuery) -> Response 
         return warming();
     }
     let q = Query::parse(raw.as_deref());
+    // The Volume tab loads the series here, never from `/api/volume`.
+    if q.single("volume") == Some("1") && !app.source.volume_ready() {
+        return warming();
+    }
     let mut state = app.source.state();
     state.notes = None;
     let quotes = quote_head(&state, app.now());
@@ -562,15 +566,19 @@ async fn markout_curves(State(app): State<App>, RawQuery(raw): RawQuery, headers
 /// From memory, once the source has read it: before that an empty series
 /// would stand in for the history, held by the client until it reloads.
 async fn gas(State(app): State<App>) -> Response {
-    if !app.source.ready() {
+    if !app.source.ready() || !app.source.gas_ready() {
         return warming();
     }
     ok(&app.source.gas())
 }
 
 /// `?from=&to=` (YYYY-MM-DD, compared as strings). `?scope` is accepted and
-/// ignored: both Clober scope columns ride every row.
+/// ignored: both Clober scope columns ride every row. Served once read, as
+/// gas is.
 async fn volume(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
+    if !app.source.ready() || !app.source.volume_ready() {
+        return warming();
+    }
     let q = Query::parse(raw.as_deref());
     let (from, to) = (q.single("from"), q.single("to"));
     let days: Vec<_> = app

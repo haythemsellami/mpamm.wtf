@@ -858,6 +858,16 @@ impl ApiSource for ServiceSource {
         self.ready.load(Ordering::Relaxed)
     }
 
+    /// A failed read clears the day it was read as, and the next block reads
+    /// the series again.
+    fn volume_ready(&self) -> bool {
+        !self.live.lock().daily.volume_today.is_empty()
+    }
+
+    fn gas_ready(&self) -> bool {
+        !self.live.lock().daily.gas_today.is_empty()
+    }
+
     fn quotes(&self) -> QuoteSnapshot {
         self.live.lock().quotes.clone()
     }

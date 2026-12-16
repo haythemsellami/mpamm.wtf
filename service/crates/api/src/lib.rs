@@ -63,9 +63,22 @@ pub trait ApiSource: Send + Sync + 'static {
     fn state(&self) -> MarketState;
 
     /// False until persisted history is available: `/api/bootstrap`,
-    /// `/api/fills`, `/api/gas`, the leaderboard and the curves answer 503
-    /// with `Retry-After: 1` until then.
+    /// `/api/fills`, `/api/volume`, `/api/gas`, the leaderboard and the
+    /// curves answer 503 with `Retry-After: 1` until then.
     fn ready(&self) -> bool {
+        true
+    }
+
+    /// False while the source holds no daily volume it read (not yet, or its
+    /// last read failed): `/api/volume` and `/api/bootstrap?volume=1` answer
+    /// as while warming, since a client keeps the series it loads as the
+    /// history, and an empty or stale one would stand in for it.
+    fn volume_ready(&self) -> bool {
+        true
+    }
+
+    /// [`volume_ready`](Self::volume_ready) for the gas series and `/api/gas`.
+    fn gas_ready(&self) -> bool {
         true
     }
 
