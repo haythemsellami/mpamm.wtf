@@ -10,6 +10,8 @@
 
 mod rpc_stub;
 
+use std::sync::{Arc, Mutex};
+
 use alloy_primitives::{address, Address, U256};
 use alloy_sol_types::{Revert, SolCall, SolError};
 use mpamm_core::{BlockRef, Pricer, QuoteCx, Venue, VenueError};
@@ -96,6 +98,63 @@ impl Pricer for Mids {
     }
     fn pair_mid(&self, market: &str) -> f64 {
         self.0.iter().find(|(m, _)| *m == market).map_or(0.0, |(_, px)| *px)
+    }
+}
+
+/// A job asking only `.0` of the markets, as the engine's frame for it: no
+/// mid for any other.
+struct Share(&'static [&'static str], Mids);
+
+impl Pricer for Share {
+    fn usd_per_token(&self, key: &str) -> f64 {
+        self.1.usd_per_token(key)
+    }
+    fn usd_for_token(&self, key: &str, amount: f64) -> f64 {
+        self.1.usd_for_token(key, amount)
+    }
+    fn pair_mid(&self, market: &str) -> f64 {
+        if self.asks(market) {
+            self.1.pair_mid(market)
+        } else {
+            0.0
+        }
+    }
+    fn asks(&self, market: &str) -> bool {
+        self.0.contains(&market)
+    }
+}
+
+/// What the venues log on this test's thread while the guard lives, as the
+/// service's log has it.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Log {
+    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        let log = Log::default();
+        let subscriber = tracing_subscriber::fmt().with_writer(log.clone()).with_ansi(false).without_time().finish();
+        (log, tracing::subscriber::set_default(subscriber))
+    }
+
+    fn lines(&self) -> Vec<String> {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).lines().map(str::to_string).collect()
+    }
+}
+
+impl std::io::Write for Log {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Log {
+    type Writer = Log;
+    fn make_writer(&self) -> Log {
+        self.clone()
     }
 }
 
@@ -232,7 +291,7 @@ async fn names_a_market_it_could_not_price_instead_of_withholding_the_verdict() 
 async fn clears_once_a_side_is_executable_again() {
     let v = vault(false);
     let dark_vault = node(|book, _| recorded(book)).await;
-    assert_eq!(quote(&dark_vault, &v, &Mids::mon(), &[100.0]).await.unwrap(), []);
+    assert_eq!(quote(&dark_vault, &v, &Mids::mon(), &Registry::get().sizes_usd).await.unwrap(), []);
     assert_eq!(v.outage_on_record().as_deref(), Some("no vault book side fills $100 within ±2000 bps of mid"));
 
     let healthy = node(|book, _| {
@@ -247,6 +306,49 @@ async fn clears_once_a_side_is_executable_again() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].one_sided, Some(true));
     assert_eq!(v.outage_on_record(), None);
+}
+
+/// Each block quotes the watched selections (here MON/USDC at $1,000) and
+/// then a background share (here every market at every size). Over a dark
+/// vault each finds no row, but only the background's asked all of it: the
+/// outage is said once, in the full job's terms, and the heal once.
+#[tokio::test]
+async fn says_a_dark_vault_and_its_heal_once_whatever_mix_of_jobs_runs() {
+    let (log, _guard) = Log::capture();
+    let v = vault_mon_eth();
+    let watched = Share(&["MON/USDC"], Mids::mon());
+    let everything = Mids(vec![("MON/USDC", MID), ("ETH/USDC", 3000.0)]);
+    let every_size = &Registry::get().sizes_usd;
+    let dark_vault = node(|book, _| recorded(book).or_else(|_| answer(0, 0))).await;
+    for _ in 0..3 {
+        assert_eq!(quote(&dark_vault, &v, &watched, &[1000.0]).await.unwrap(), []);
+        assert_eq!(quote(&dark_vault, &v, &everything, every_size).await.unwrap(), []);
+    }
+    let reason = "no vault book side fills $100 within ±2000 bps of mid";
+    assert_eq!(v.outage_on_record().as_deref(), Some(reason));
+    // Nor does a watched frame take another job's market for a cold one.
+    let (_, msg) = dark(frame(&dark_vault, &v, &watched, &[1000.0]).await.1);
+    assert!(!msg.contains("reference cold"), "{msg}");
+
+    // The sell books fill any size at −20 bps: the watched job's row heals.
+    let healthy = node(|book, c| {
+        if book != MON_SELL {
+            return answer(0, 0);
+        }
+        let spent = c.params.baseAmount;
+        answer((from_units(spent, 18) * MID * 0.998 * 1e6) as u128, spent.to::<u128>())
+    })
+    .await;
+    for _ in 0..2 {
+        assert_eq!(quote(&healthy, &v, &watched, &[1000.0]).await.unwrap().len(), 1);
+        assert_eq!(quote(&healthy, &v, &everything, every_size).await.unwrap().len(), every_size.len());
+    }
+    assert_eq!(v.outage_on_record(), None);
+
+    let said: Vec<String> = log.lines().into_iter().filter(|l| l.contains("Clober")).collect();
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(said[0].contains("WARN") && said[0].contains(&format!("Clober quotes unavailable — {reason} (")));
+    assert!(said[1].contains("INFO") && said[1].contains(&format!("Clober quoting again (was \"{reason}\")")));
 }
 
 #[tokio::test]

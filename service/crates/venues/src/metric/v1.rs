@@ -45,7 +45,7 @@ use crate::{
     chain::{call, call_many, quote_many, At},
     generations::{Generation, Span},
     logs,
-    quote_health::{check_outage, leg_reason, OutageLatch},
+    quote_health::{asks_every_size, check_outage, leg_reason, OutageLatch},
     util::{addr_hex, from_addr, from_units, short_hex, to_addr, to_units, token_addr},
 };
 
@@ -525,6 +525,7 @@ impl MetricV1 {
     pub async fn quote_with(
         &self,
         reads: &dyn V1QuoteReads,
+        registry: &Registry,
         pricer: &dyn Pricer,
         block: BlockRef,
         sizes_usd: &[f64],
@@ -574,7 +575,11 @@ impl MetricV1 {
             }
         }
         if calls.is_empty() {
-            self.no_reference_frame(&pools);
+            // Silent for want of a reference only if the job asked every
+            // live pool's market: another job's share has no mid either.
+            if pools.iter().all(|p| pricer.asks(&p.market)) {
+                self.no_reference_frame(&pools);
+            }
             return Ok(Vec::new());
         }
         let res = reads.quote_live(&calls, block).await?;
@@ -591,7 +596,7 @@ impl MetricV1 {
                 None => by_side.push((k, vec![i])),
             }
         }
-        self.side_health(&by_side, &res);
+        self.side_health(&by_side, &res, asks_every_size(registry, sizes_usd));
 
         let mut rows: Vec<QuoteRow> = Vec::new();
         for (l, r) in legs.iter().zip(&res) {
@@ -680,8 +685,15 @@ impl MetricV1 {
         h.no_reference.report("Metric", Some((&format!("no reference for {unreferenced}"), &msg)));
     }
 
-    /// Each market × side: refused when every one of its legs failed.
-    fn side_health(&self, by_side: &[(String, Vec<usize>)], res: &[Result<(U256, U256), VenueError>]) {
+    /// Each market × side: refused when every one of its legs failed, which
+    /// only a job that asked `every_size` can say (a watched selection's
+    /// sizes can fail while smaller ones answer). Any leg answering clears it.
+    fn side_health(
+        &self,
+        by_side: &[(String, Vec<usize>)],
+        res: &[Result<(U256, U256), VenueError>],
+        every_size: bool,
+    ) {
         let mut h = self.health.lock();
         for (k, idx) in by_side {
             let (market, side) = k.split_once('|').expect("market|side");
@@ -696,6 +708,9 @@ impl MetricV1 {
             let latch = &mut h.sides[slot].1;
             if idx.iter().any(|i| res[*i].is_ok()) {
                 latch.report(&name, None);
+                continue;
+            }
+            if !every_size {
                 continue;
             }
             // Today names the leg's custom error (OracleStopLossTriggered, say)
@@ -723,7 +738,7 @@ impl Generation for MetricV1 {
     }
 
     async fn quote(&self, cx: &QuoteCx<'_>, sizes_usd: &[f64]) -> Result<Vec<QuoteRow>, VenueError> {
-        self.quote_with(&ExecReads(cx.exec), cx.pricer, cx.block, sizes_usd).await
+        self.quote_with(&ExecReads(cx.exec), cx.registry, cx.pricer, cx.block, sizes_usd).await
     }
 
     /// The factory is ALWAYS watched, even with no admitted pool: it is how a

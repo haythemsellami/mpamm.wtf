@@ -264,11 +264,19 @@ impl V1QuoteReads for Stub {
 struct Frame {
     mid: f64,
     mids: HashMap<&'static str, f64>,
+    /// A job's share: the only markets it asks (all of them when `None`).
+    share: Option<&'static [&'static str]>,
 }
 
 impl Frame {
     fn mid(mid: f64) -> Self {
-        Self { mid, mids: HashMap::new() }
+        Self { mid, mids: HashMap::new(), share: None }
+    }
+
+    /// A job asking only `markets`, as the engine's frame for it: no mid
+    /// for any other.
+    fn share(markets: &'static [&'static str], mid: f64) -> Self {
+        Self { share: Some(markets), ..Self::mid(mid) }
     }
 }
 
@@ -280,7 +288,13 @@ impl Pricer for Frame {
         1.0
     }
     fn pair_mid(&self, market: &str) -> f64 {
+        if !self.asks(market) {
+            return 0.0;
+        }
         self.mids.get(market).copied().unwrap_or(self.mid)
+    }
+    fn asks(&self, market: &str) -> bool {
+        self.share.is_none_or(|s| s.contains(&market))
     }
     fn token_for_usd(&self, _: &str, _: f64) -> f64 {
         1.0
@@ -297,7 +311,7 @@ fn at(n: u8) -> BlockRef {
 }
 
 async fn quote(v1: &MetricV1, stub: &Stub, frame: &Frame, sizes: &[f64]) -> Result<Vec<QuoteRow>, VenueError> {
-    v1.quote_with(stub, frame, at(7), sizes).await
+    v1.quote_with(stub, reg(), frame, at(7), sizes).await
 }
 
 fn venue() -> (Generations, Arc<MetricV1>) {
@@ -852,7 +866,7 @@ async fn quotes_the_wantx_pool_like_any_other_while_its_pair_has_a_reference() {
 async fn asks_the_quoter_nothing_for_wantx_while_its_reference_is_withheld() {
     let stub = Stub::new(&[WMON_POOL, WANTX_POOL]);
     let (_, v1) = discovered(&stub).await;
-    let frame = Frame { mid: 1.0, mids: HashMap::from([("wANTx/USDC", 0.0)]) };
+    let frame = Frame { mids: HashMap::from([("wANTx/USDC", 0.0)]), ..Frame::mid(1.0) };
     assert_eq!(markets_of(&quote(&v1, &stub, &frame, &[100.0]).await.unwrap()), ["MON/USDC"]);
     let asked: Vec<String> = stub.legs.lock().unwrap().iter().map(|(c, _)| hex(&c.pool)).collect();
     assert_eq!(asked, [WMON_POOL, WMON_POOL]);
@@ -891,7 +905,7 @@ async fn frames(v1: &MetricV1, legs: Legs, mid: f64, n: usize) -> usize {
     let stub = wantx(legs);
     let mut rows = 0;
     for i in 0..n {
-        rows += v1.quote_with(&stub, &Frame::mid(mid), at(i as u8), &[100.0]).await.map_or(0, |r| r.len());
+        rows += v1.quote_with(&stub, reg(), &Frame::mid(mid), at(i as u8), &[100.0]).await.map_or(0, |r| r.len());
     }
     rows
 }
@@ -934,7 +948,7 @@ async fn keeps_it_while_another_cause_blocks_it_every_leg_failing() {
     let v1 = wantx_live().await;
     frames(&v1, Legs::Fill, 0.0, metric::v1::NO_REFERENCE_FRAMES as usize).await;
     assert_eq!(frames(&v1, Legs::Fail, 97.0, 3).await, 0);
-    let err = v1.quote_with(&wantx(Legs::Fail), &Frame::mid(97.0), at(1), &[100.0]).await.unwrap_err();
+    let err = v1.quote_with(&wantx(Legs::Fail), reg(), &Frame::mid(97.0), at(1), &[100.0]).await.unwrap_err();
     assert!(err.to_string().contains("Metric quotes unavailable — all 2 legs failed"), "{err}");
     assert_eq!(v1.no_reference_outage().as_deref(), Some(NO_REFERENCE));
     assert_eq!(frames(&v1, Legs::Fill, 97.0, 1).await, 1);
@@ -949,6 +963,21 @@ async fn keeps_it_while_every_leg_answers_with_nothing() {
     assert_eq!(frames(&v1, Legs::Empty, 97.0, 3).await, 0);
     assert_eq!(v1.no_reference_outage().as_deref(), Some(NO_REFERENCE));
     assert_eq!(frames(&v1, Legs::Fill, 97.0, 1).await, 1);
+    assert_eq!(v1.no_reference_outage(), None);
+}
+
+/// The watched selections' job need not ask wANTx/USDC: it has no mid for
+/// it, and that is no frame without a reference, however long the
+/// background's jobs go without a row (here every leg fails).
+#[tokio::test]
+async fn a_job_that_does_not_ask_its_market_says_nothing_about_its_reference() {
+    let v1 = wantx_live().await;
+    let watched = Frame::share(&["MON/USDC"], 97.0);
+    for i in 0..2 * metric::v1::NO_REFERENCE_FRAMES as u8 {
+        assert_eq!(v1.quote_with(&wantx(Legs::Fill), reg(), &watched, at(i), &[1000.0]).await, Ok(vec![]));
+        let background = v1.quote_with(&wantx(Legs::Fail), reg(), &Frame::mid(97.0), at(i), &reg().sizes_usd).await;
+        assert!(background.is_err());
+    }
     assert_eq!(v1.no_reference_outage(), None);
 }
 
@@ -986,13 +1015,42 @@ async fn keeps_the_real_side_one_sided_while_the_other_is_refused() {
 async fn names_the_refused_side_once_then_clears_it_when_it_quotes_again() {
     let blocked = buys_blocked();
     let (_, v1) = discovered(&blocked).await;
-    quote(&v1, &blocked, &Frame::mid(1.0), &[100.0]).await.unwrap();
+    let every = &reg().sizes_usd;
+    quote(&v1, &blocked, &Frame::mid(1.0), every).await.unwrap();
     let want = vec![("MON/USDC|buy".to_string(), REVERTED.to_string())];
     assert_eq!(v1.side_outages(), want);
-    quote(&v1, &blocked, &Frame::mid(1.0), &[100.0]).await.unwrap();
+    quote(&v1, &blocked, &Frame::mid(1.0), every).await.unwrap();
     assert_eq!(v1.side_outages(), want);
-    quote(&v1, &wmon_funded(), &Frame::mid(1.0), &[100.0]).await.unwrap();
+    // A watched selection's job (one size) clears it too: a row is a row.
+    quote(&v1, &wmon_funded(), &Frame::mid(1.0), &[1000.0]).await.unwrap();
     assert!(v1.side_outages().is_empty());
+}
+
+/// The watched selections' job asks a few sizes: here its $1,000 buys fail
+/// while the background's $100 one answers. Only a job that asked every
+/// size can say a side is refused, so the two phases never flip it.
+#[tokio::test]
+async fn a_side_refused_at_a_watched_size_alone_is_not_refused() {
+    let stub = Stub {
+        quote: Box::new(|c| {
+            if c.zero_for_one {
+                Ok((c.amount_in, c.amount_in / e12()))
+            } else if c.amount_in <= U256::from(100_000_000u64) {
+                Ok((c.amount_in, c.amount_in * e12()))
+            } else {
+                Err(VenueError::Chain(REVERTED.into()))
+            }
+        }),
+        ..wmon_funded()
+    };
+    let (_, v1) = discovered(&stub).await;
+    for _ in 0..3 {
+        let watched = quote(&v1, &stub, &Frame::mid(1.0), &[1000.0]).await.unwrap();
+        assert_eq!(watched.iter().map(|r| r.one_sided).collect::<Vec<_>>(), [Some(true)]);
+        assert!(v1.side_outages().is_empty());
+        quote(&v1, &stub, &Frame::mid(1.0), &reg().sizes_usd).await.unwrap();
+        assert!(v1.side_outages().is_empty());
+    }
 }
 
 // ── v0 (retired generation) ─────────────────────────────────────────────────

@@ -8,9 +8,13 @@
 //! behaviour (a drained side, a cold reference): its legs are skipped.
 //!
 //! Notes are log lines here: an `OutageLatch` says an outage once per
-//! episode and announces the heal.
+//! episode and announces the heal. A job can ask part of a venue's matrix
+//! (a watched selection, a background share, a depth pass): only one that
+//! asked all of what an outage speaks for may raise it (`asks_every_size`,
+//! `Pricer::asks`), and any job's row ends it.
 
 use mpamm_core::VenueError;
+use mpamm_registry::Registry;
 
 /// A failed leg's reason: its error without the variant's prefix.
 pub fn leg_reason(e: &VenueError) -> String {
@@ -67,6 +71,15 @@ pub fn check_outage<T>(venue_name: &str, results: &[Result<T, VenueError>]) -> R
             results.len()
         ))),
     }
+}
+
+/// Whether a job asked the registry's sizes, all of them and no other. An
+/// outage of a market or a side speaks for every size: a job that asked
+/// fewer (a watched selection) or others (a depth pass's grid) may end one
+/// with a row, never raise one, or the reason would follow whichever job ran
+/// last (its smallest size, its legs' errors).
+pub fn asks_every_size(registry: &Registry, sizes_usd: &[f64]) -> bool {
+    sizes_usd.len() == registry.sizes_usd.len() && registry.sizes_usd.iter().all(|s| sizes_usd.contains(s))
 }
 
 /// One outage on the record: said once per reason (a changed reason is a new

@@ -853,11 +853,13 @@ impl Default for Clober {
 /// What one quote frame says about the vault (today's `outage`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// No leg could be priced: cold references say nothing about the books.
+    /// No leg could be priced: cold references, and markets the job doesn't
+    /// ask, say nothing about the books.
     Unknown,
     /// Rows came back.
     Quoting,
-    /// Legs were asked and no row survived.
+    /// Legs were asked and no row survived: the vault is dark if the job
+    /// asked all of it.
     Dark { reason: String, msg: String },
 }
 
@@ -1177,8 +1179,12 @@ impl Clober {
         Ok(())
     }
 
-    /// Quotes every vault market and puts the frame's verdict on the record:
-    /// a dark vault is said once per reason and its heal announced.
+    /// Quotes the vault markets the job asks and puts the frame's verdict on
+    /// the record: a dark vault is said once per reason and its heal
+    /// announced. Any job's row is the heal, but only a job that asked the
+    /// whole vault can say it is dark: the watched selections' job and a
+    /// background share each find no row in their part of it, and would
+    /// name their own smallest size, so the reason would change with each.
     pub async fn quote_with(
         &self,
         exec: &dyn CallExecutor,
@@ -1188,11 +1194,13 @@ impl Clober {
         sizes_usd: &[f64],
     ) -> Result<Vec<QuoteRow>, VenueError> {
         let (rows, verdict) = self.quote_frame(exec, registry, pricer, block, sizes_usd).await?;
+        let whole = quote_health::asks_every_size(registry, sizes_usd)
+            && self.clober_markets(registry).iter().all(|m| pricer.asks(&m.market));
         let mut latch = self.outage.lock();
         match &verdict {
-            Verdict::Unknown => {}
             Verdict::Quoting => latch.report(&meta().name, None),
-            Verdict::Dark { reason, msg } => latch.report(&meta().name, Some((reason, msg))),
+            Verdict::Dark { reason, msg } if whole => latch.report(&meta().name, Some((reason, msg))),
+            Verdict::Dark { .. } | Verdict::Unknown => {}
         }
         Ok(rows)
     }
@@ -1237,6 +1245,10 @@ impl Clober {
         // Cold references: no legs, so nothing learned about these books.
         let mut unpriced = Vec::new();
         for (i, m) in markets.iter().enumerate() {
+            // Another job's market, not a cold one.
+            if !pricer.asks(&m.market) {
+                continue;
+            }
             // The bps anchor is the pair-terms reference mid: book quotes are
             // in the pair's stable terms, never a raw USDT price.
             let mid = pricer.pair_mid(&m.market);

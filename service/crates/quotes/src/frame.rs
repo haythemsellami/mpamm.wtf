@@ -39,8 +39,8 @@ impl FramePricer {
 
     /// Only these markets keep a reference mid (today's depth frame). A
     /// venue skips a market it has no mid for, so a job given this frame
-    /// builds calls for these markets and nothing else; asset prices (sizing)
-    /// are kept for every asset.
+    /// builds calls for these markets and nothing else, and `asks` names
+    /// them; asset prices (sizing) are kept for every asset.
     pub fn only_markets(mut self, markets: &[String]) -> Self {
         let keep: HashSet<&String> = markets.iter().collect();
         self.pair_mids.retain(|m, _| keep.contains(m));
@@ -72,5 +72,11 @@ impl Pricer for FramePricer {
 
     fn pair_mid(&self, market: &str) -> f64 {
         self.pair_mids.get(market).copied().unwrap_or(0.0)
+    }
+
+    /// A captured frame lists every pair, a cold one at 0; `only_markets`
+    /// keeps the job's.
+    fn asks(&self, market: &str) -> bool {
+        self.pair_mids.contains_key(market)
     }
 }

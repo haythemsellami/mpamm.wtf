@@ -194,6 +194,13 @@ fn the_frame_prices_only_the_markets_it_was_asked_for() {
     let f = FramePricer::fixed(reg, mids, assets).only_markets(&[MON.to_string()]);
     assert_eq!((f.pair_mid(MON), f.pair_mid(BTC)), (0.03, 0.0));
     assert_eq!(f.usd_per_token("WMON"), 0.03, "sizing keeps every asset");
+    // BTC/USDC is another job's market, not a cold one.
+    assert_eq!((f.asks(MON), f.asks(BTC)), (true, false));
+    // Before any feed speaks, a captured frame still asks every pair.
+    let cold = FramePricer::capture(&Prices::new(reg, Fees::default()), reg);
+    assert!(reg.pairs.iter().all(|p| cold.asks(&p.symbol)));
+    assert_eq!(cold.pair_mid(MON), 0.0);
+    assert!(cold.only_markets(&[MON.to_string()]).asks(MON), "asked, with a cold reference");
 }
 
 #[tokio::test(start_paused = true)]

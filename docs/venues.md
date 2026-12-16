@@ -32,6 +32,12 @@ One file (or directory) under `service/crates/venues/src/`, implementing
 - `VenueError::Decode`: the block as a whole failed; it holds and is retried.
 - Never swallow an error that would silently undercount trades; never fail a block
   for one malformed log.
+- A quote job can ask part of the venue's markets and sizes (a watched selection, a
+  background share, a depth pass). Its pricer has no mid for the markets it doesn't
+  ask, and `pricer.asks(market)` tells those apart from a cold reference. Only a job
+  that asked all of what an outage latch speaks for (every market it covers, and
+  `quote_health::asks_every_size`) may raise the outage; any job's row ends it.
+  Otherwise each phase would name its own reason and the latch would flip every block.
 
 ## State
 

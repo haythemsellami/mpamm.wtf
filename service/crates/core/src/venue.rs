@@ -52,6 +52,15 @@ pub trait Pricer: Send + Sync {
     /// unavailable.
     fn pair_mid(&self, market: &str) -> f64;
 
+    /// Whether the quote job asks the market. A job can ask a share of the
+    /// markets (a watched selection, a background share, a depth pass) and
+    /// has no mid for the others, while a market it asks may have none
+    /// either (a cold reference): only this tells the two apart. Every
+    /// market, unless the pricer is a job's share.
+    fn asks(&self, _market: &str) -> bool {
+        true
+    }
+
     /// Token amount (whole units) worth `usd`: quote sizing. 0 when unpriced.
     fn token_for_usd(&self, token_key: &str, usd: f64) -> f64 {
         let px = self.usd_per_token(token_key);
