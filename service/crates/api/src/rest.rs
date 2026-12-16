@@ -36,6 +36,8 @@ const COMPRESS_THRESHOLD: u16 = 1024;
 pub(crate) const COMPRESS_LEVEL: i32 = 4;
 /// `/api/fills` answers at most this many fills.
 const MAX_FILLS: f64 = 50_000.0;
+/// The widest window a filtered `/api/fills` page reads, in days.
+const MAX_FILTERED_DAYS: f64 = 7.0;
 
 #[derive(Clone)]
 pub(crate) struct App {
@@ -380,7 +382,6 @@ async fn fills(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
         return warming();
     }
     let q = Query::parse(raw.as_deref());
-    let since_ms = q.positive("days").map(|days| app.now() - days * 86_400_000.0);
     let limit = q.positive("limit").unwrap_or(1000.0).floor().min(MAX_FILLS) as usize;
     // As today: a repeated `before` (an array) is a bad cursor too.
     let before = match q.first("before") {
@@ -394,6 +395,12 @@ async fn fills(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
         Ok(filter) => filter,
         Err(msg) => return error(StatusCode::BAD_REQUEST, msg),
     };
+    // A filter can match nothing for days, and walking every match ever
+    // stored ties up a read the tape and the warmer share: a filtered page
+    // reads a day unless asked, a week at most.
+    let days = q.positive("days");
+    let days = if filter.is_empty() { days } else { Some(days.map_or(1.0, |d| d.min(MAX_FILTERED_DAYS))) };
+    let since_ms = days.map(|days| app.now() - days * 86_400_000.0);
     match app.source.fills(since_ms, limit, before, filter).await {
         Ok(fills) => ok(&fills),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "fills unavailable"),

@@ -508,6 +508,29 @@ async fn fills_filter_by_venue_side_and_size() {
     assert_eq!(*s.source.calls.last_filter.lock(), None, "a bad filter never reaches the source");
 }
 
+/// A filter can match nothing for days, so a filtered page reads one window:
+/// a day unless asked, a week at most. Unfiltered, the window stays the
+/// caller's, or none.
+#[tokio::test]
+async fn a_filtered_fills_page_reads_a_day_unless_asked_and_a_week_at_most() {
+    let s = server(FakeSource::new(sample_state()));
+    let (now, day) = (NOW as f64, 86_400_000.0);
+    for (q, since) in [
+        ("minUsd=500000", Some(now - day)),
+        ("venue=poe&before=1799999999000%3A9%3Apoe-0xa-0", Some(now - day)),
+        ("side=sell&days=0.5", Some(now - day / 2.0)),
+        ("venue=nope&minUsd=10000&days=7", Some(now - 7.0 * day)),
+        ("minUsd=1e300&days=30", Some(now - 7.0 * day)),
+        ("", None),
+        ("days=30", Some(now - 30.0 * day)),
+        ("venue=&side=&minUsd=0", None),
+    ] {
+        let (status, _) = get_json(&s.router, &format!("/api/fills?{q}")).await;
+        assert_eq!(status, 200, "{q}");
+        assert_eq!((*s.source.calls.last_fills.lock()).map(|(since, _)| since), Some(since), "{q}");
+    }
+}
+
 // ── leaderboard, publication, analytics, curves ───────────────────────────
 
 #[tokio::test]
