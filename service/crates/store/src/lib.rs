@@ -1006,9 +1006,11 @@ fn trades_query(
     }
     let big = filter.min_usd.is_some_and(|usd| usd >= BIG_TRADE_USD);
     if let Some(venue) = &filter.venue {
-        // With a size floor, the venue index would walk every trade a busy
-        // venue made in the window and sort them all; `+` keeps it out of
-        // the plan, so the page walks `trades_big_order` instead.
+        // The venue index walks the venue's trades newest first, sorting only
+        // trades that share a timestamp. With a size floor that walk reads
+        // trade after trade until enough clear the floor: for a whale floor,
+        // most of a busy venue's window. `+` keeps it out of the plan, so the
+        // page walks `trades_big_order` instead.
         sql.push_str(if big { " AND +venue_id = ?" } else { " AND venue_id = ?" });
         args.push(venue.clone().into());
     }

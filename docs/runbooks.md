@@ -12,7 +12,7 @@ been exercised on the host.
 | Settings | `/var/lib/mpamm/mpamm.toml` (`[service]`, installed by `deploy.sh` from `service/deploy/mpamm.toml`); secrets only in the unit's environment files, never printed or copied: `mpamm.env` (root-only, DevOps': the archive URLs) and `mpamm.local.env` (owned by `mpamm`, ours: edit it with `sudo -u mpamm nano /var/lib/mpamm/mpamm.local.env`, so no secret lands in a shell history or a process list, then restart). The second is loaded last, so its value wins for a name in both. One `NAME=value` a line: no `export`, no `$VAR` expansion |
 | Database | `/var/lib/mpamm/data/mpamm.db` (SQLite, WAL); its copy off the host in object storage (*Replication and restore*) |
 | Health | `curl -s 127.0.0.1:8787/api/health`: `status`, `alerts`, ring, pipeline, feeds, per-venue quote timings |
-| Notes | `curl -s 127.0.0.1:8787/api/markets \| jq .state.notes`: every warning the service logged, URLs removed |
+| Notes | `curl -s '127.0.0.1:8787/api/markets?quotes=0&fills=0&volume=0' \| jq .state.notes`: every warning the service logged, URLs removed. `quotes=0` skips the quote snapshot, so it answers even before the first complete quote frame, when bare `/api/markets` is a 503 |
 | Log | the unit's journal (`journalctl -u mpamm`); by hand, the file the process writes |
 
 Access on the host is limited to running commands as `mpamm` and

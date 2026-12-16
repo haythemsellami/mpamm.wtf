@@ -84,7 +84,7 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   block (lag, quote timings, the archive pool, fallback mode) are on `/api/health`:
 
   ```bash
-  curl -s localhost:8787/api/markets | jq '.state.notes[] | select(.level=="warn")'
+  curl -s 'localhost:8787/api/markets?quotes=0&fills=0&volume=0' | jq '.state.notes[] | select(.level=="warn")'
   curl -s localhost:8787/api/health  | jq '{status, alerts, lagBlocks, pipeline}'
   ```
 - **The stream is the biggest cost centre: frame size is a budget.** It fans out to every

@@ -312,8 +312,9 @@ fn a_size_floor_pages_the_big_trade_index_even_for_one_venue() {
     let (sql, args) = trades_query(0.0, f64::MAX, 250, None, &filter(Some("poe"), None, None));
     assert!(plan(&s, &sql, args).contains("USING INDEX trades_venue_ts "));
     // Both halves of the size floor's query are load-bearing: without the
-    // `+`, the venue index wins (every trade of a busy venue, sorted);
-    // without the floor's own term, a higher floor misses the partial index.
+    // `+`, the venue index wins (it reads the venue's trades until enough
+    // clear the floor); without the floor's own term, a higher floor misses
+    // the partial index.
     let (sql, args) = trades_query(0.0, f64::MAX, 250, None, &filter(Some("thogamm"), None, Some(100_000.0)));
     assert!(plan(&s, &sql.replace("+venue_id", "venue_id"), args.clone()).contains("USING INDEX trades_venue_ts "));
     let without_floor = sql.replace(&format!(" AND {BIG_TRADE}"), "");
