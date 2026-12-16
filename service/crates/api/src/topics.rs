@@ -57,7 +57,10 @@ pub fn js_number(v: f64) -> String {
 }
 
 /// Today's `parseTopics`: `None` when anything is invalid (the caller closes
-/// with 1008), otherwise the distinct topics in key order.
+/// with 1008), otherwise the distinct topics in key order. Unlike it, a
+/// channel this build doesn't know is skipped, not invalid: after a rollback,
+/// open tabs still run the newer dashboard, and a closed socket would have
+/// them reconnect, and reload what they show, every second until reloaded.
 pub fn parse_topics(input: &Value, registry: &Registry) -> Option<Vec<StreamTopic>> {
     let items = input.as_array()?;
     if items.len() > MAX_STREAM_TOPICS {
@@ -86,7 +89,7 @@ pub fn parse_topics(input: &Value, registry: &Registry) -> Option<Vec<StreamTopi
                     StreamTopic::Quotes { market: market.to_string(), size_usd, baseline }
                 }
             }
-            _ => return None,
+            _ => continue,
         };
         unique.insert(topic.key(), topic);
     }
@@ -129,7 +132,7 @@ mod tests {
             json!([{ "channel": "quotes", "market": "MON/USDC", "sizeUsd": 1000, "baseline": 0 }]),
             json!([{ "channel": "quotes", "market": "DOGE/USDC", "sizeUsd": 1000, "baseline": false }]),
             json!([{ "channel": "depth" }]),
-            json!([{ "channel": "notes" }]),
+            json!([{ "channel": 5 }]),
             json!(["state"]),
             json!({ "channel": "state" }),
             json!(null),
@@ -140,5 +143,15 @@ mod tests {
         assert!(parse(Value::Array(many)).is_none());
         let limit: Vec<Value> = (0..MAX_STREAM_TOPICS).map(|_| json!({ "channel": "state" })).collect();
         assert_eq!(parse(Value::Array(limit)).unwrap(), ["state"]);
+    }
+
+    /// Tabs left open across a rollback run a newer dashboard, which may name
+    /// a channel this build lacks: the rest of their set stands, so they
+    /// don't reconnect every second. Nothing is opened for the unknown one.
+    #[test]
+    fn skips_a_channel_it_does_not_know() {
+        let newer = json!([{ "channel": "volume" }, { "channel": "notes" }, { "channel": "gas" }]);
+        assert_eq!(parse(newer).unwrap(), ["gas", "volume"]);
+        assert_eq!(parse(json!([{ "channel": "notes" }])).unwrap(), Vec::<String>::new());
     }
 }

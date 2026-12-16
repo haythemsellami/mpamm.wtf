@@ -59,6 +59,12 @@ build deployed (down ~2 s, since the files are staged before the restart), rolle
 (9 s) and deployed again, each start resuming at the cursor + 1 from the ring. A rollback
 restores the settings files deployed with the previous binary as well.
 
+Rolling back past `202b645` (live gas on the Volume tab) loops every Volume tab left open:
+the older stream rejects the `gas` topic the tab asks for and closes its socket (1008), and
+the tab reconnects about every second, reloading `/api/bootstrap` and `/api/gas` each time,
+until the page is reloaded. A build whose `parse_topics` skips channels it doesn't know
+drops only the unknown topic, so rolling back to one is safe.
+
 Every venue must discover before the first block (fail-closed), so a protocol upgrade that
 breaks a venue's discovery stays hidden while the service runs (rediscovery only merges)
 and stops the next start. The journal shows it as `discover <venue>: …; retrying in Ns`,
