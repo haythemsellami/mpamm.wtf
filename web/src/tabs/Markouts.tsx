@@ -155,6 +155,13 @@ export function MarkoutsTab() {
   const all = useMemo(() => (keep ? filteredTape(live, older, keep, d.mkPaused) : mergeTape(live, older)), [live, older, keep, d.mkPaused]);
   const rows = all.slice(0, tapeLimit);
   const exhausted = olderState === 'end' || older.length >= OLDER_MAX;
+  // a filter with no match in its 24 h says so; a paused tape may only be
+  // holding its matches back (newer than the pause), so it says nothing
+  const nothing = !!filter && !all.length && !older.length && olderState === 'end' && (
+    <div style={{ padding: '14px', fontSize: 10.5, color: C.dim3, borderBottom: `1px solid ${C.hair}` }}>
+      No fills match in the last 24 h. Clear the filter to page older history.
+    </div>
+  );
 
   // reveal one more page; fetch the next keyset page past the oldest loaded
   // fill (of the filter's matches, when one is on) when the rows run out.
@@ -237,6 +244,7 @@ export function MarkoutsTab() {
           /* card tape (pamm.wtf pattern): one card per fill — side/pair/size,
              protocol + attribution, time/tx, then the aged markout strip. */
           <div style={{ maxHeight: 560, overflowY: 'auto' }}>
+            {nothing}
             {rows.map((f) => {
               const age = (Date.now() - f.ts) / 1000;
               return (
@@ -286,6 +294,7 @@ export function MarkoutsTab() {
         </div>
 
         <div style={{ maxHeight: 454, overflowY: 'auto' }}>
+          {nothing}
           {rows.map((f) => {
             const dp = venueNameUpper(f);
             const age = (Date.now() - f.ts) / 1000;

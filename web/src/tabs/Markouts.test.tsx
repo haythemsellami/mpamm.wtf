@@ -124,6 +124,29 @@ describe('SWAP_TAPE paging', () => {
     ]);
   });
 
+  it('says when a filter matches nothing in 24 h, but not while its page loads or a paused tape holds matches back', async () => {
+    const none = deferred<Fill[]>();
+    vi.mocked(api.fetchFills).mockReturnValueOnce(none.promise).mockResolvedValueOnce([fill(10_070, 600_000)]);
+    const empty = 'No fills match in the last 24 h. Clear the filter to page older history.';
+    await act(async () => render());
+    await click('≥500K');
+    expect(shown()).toEqual([]);
+    expect(container.textContent).not.toContain(empty);
+    await act(async () => none.resolve([]));
+    expect(container.textContent).toContain(empty);
+    expect(button('END OF 24H').disabled).toBe(true);
+    await click('ANY');
+    expect(container.textContent).not.toContain(empty);
+    expect(shown()).toEqual(down(10_060, 10_011));
+    // paused before a whale traded: its match waits for the resume
+    await click('⏸ PAUSE');
+    await click('≥500K');
+    expect(shown()).toEqual([]);
+    expect(container.textContent).not.toContain(empty);
+    await click('▶ RESUME');
+    expect(shown()).toEqual([10_070]);
+  });
+
   it('retries a failed first page from below the live matches', async () => {
     vi.mocked(api.fetchFills).mockRejectedValueOnce(new Error('/api/fills 500'));
     vi.mocked(api.fetchFillsBefore).mockResolvedValueOnce(poePage(10_000));
