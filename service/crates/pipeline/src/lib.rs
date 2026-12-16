@@ -25,7 +25,7 @@ use mpamm_pricing::Prices;
 use mpamm_registry::Registry;
 use mpamm_ring::{Block, MissingReason, WatchSet};
 use mpamm_store::{writer::Writer, BlockCommit, GasAccrual, StoreError};
-use mpamm_types::{Fill, TimeSource};
+use mpamm_types::{fill_log_index, Fill, TimeSource};
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc};
 
@@ -255,7 +255,11 @@ impl Pipeline {
             mpamm_core::Origin::Ring => self.stats.from_ring.fetch_add(1, Ordering::Relaxed),
             mpamm_core::Origin::Rpc(_) => self.stats.from_rpc.fetch_add(1, Ordering::Relaxed),
         };
-        let trades: Vec<Fill> = fills.into_iter().filter(|f| inserted.inserted.contains(&f.id)).collect();
+        let mut trades: Vec<Fill> = fills.into_iter().filter(|f| inserted.inserted.contains(&f.id)).collect();
+        // Venues decode one after another, so a block's trades come out venue
+        // by venue. The tape and every client take them in chain order (log
+        // index, then id): a client's buffer evicts its first row as its oldest.
+        trades.sort_by(|a, b| fill_log_index(&a.id).cmp(&fill_log_index(&b.id)).then_with(|| a.id.cmp(&b.id)));
         self.prices.observe(&trades);
         self.stats.trades.fetch_add(trades.len() as u64, Ordering::Relaxed);
         self.stats.cursor.store(number, Ordering::Relaxed);

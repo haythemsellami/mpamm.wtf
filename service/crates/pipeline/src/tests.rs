@@ -6,7 +6,7 @@ use std::{
 
 use axum::{routing::post, Json, Router};
 use mpamm_chain::Rpc;
-use mpamm_core::{FinalBlock, Origin};
+use mpamm_core::{FinalBlock, FinalLog, Origin};
 use mpamm_ring::{hex, BlockStart, Config, Event, Log, Output, TopicFilter, Tracker, TxnHeader, TxnOutput};
 use mpamm_store::{Store, FINAL_CURSOR};
 use mpamm_types::{FillCategory, Side, TimeSource, VenueMeta};
@@ -74,28 +74,57 @@ impl Venue for TestVenue {
         if *self.grow_at.lock().unwrap() == Some(b.number) {
             self.grown.store(true, Ordering::Relaxed);
         }
-        Ok(b.logs
-            .iter()
-            .map(|l| Fill {
-                id: format!("test-0x{}-{}", hex(&l.tx_hash), l.log_index),
-                venue_id: "test".into(),
-                market: "MON/USDC".into(),
-                side: Side::Buy,
-                category: FillCategory::Direct,
-                usd: 1.0,
-                base_amount: 30.0,
-                exec_px: 1.0 / 30.0,
-                px_approx: false,
-                tx_hash: format!("0x{}", hex(&l.tx_hash)),
-                to: "x".into(),
-                router: None,
-                pool: "p".into(),
-                block_number: b.number,
-                ts: b.time_ms(),
-                markouts_bps: vec![None; 5],
-                time_source: Some(if b.proposal_ns.is_some() { TimeSource::Proposal } else { TimeSource::Block }),
-            })
-            .collect())
+        Ok(b.logs.iter().map(|l| trade("test", b, l)).collect())
+    }
+}
+
+/// The $1 trade a test venue makes of a watched log.
+fn trade(venue: &str, b: &FinalBlock, l: &FinalLog) -> Fill {
+    Fill {
+        id: format!("{venue}-0x{}-{}", hex(&l.tx_hash), l.log_index),
+        venue_id: venue.into(),
+        market: "MON/USDC".into(),
+        side: Side::Buy,
+        category: FillCategory::Direct,
+        usd: 1.0,
+        base_amount: 30.0,
+        exec_px: 1.0 / 30.0,
+        px_approx: false,
+        tx_hash: format!("0x{}", hex(&l.tx_hash)),
+        to: "x".into(),
+        router: None,
+        pool: "p".into(),
+        block_number: b.number,
+        ts: b.time_ms(),
+        markouts_bps: vec![None; 5],
+        time_source: Some(if b.proposal_ns.is_some() { TimeSource::Proposal } else { TimeSource::Block }),
+    }
+}
+
+/// A venue that trades the watched logs whose block-level index it picks.
+struct Picks(&'static str, fn(u32) -> bool);
+
+#[async_trait::async_trait]
+impl Venue for Picks {
+    fn id(&self) -> &str {
+        self.0
+    }
+    async fn discover(&self, _cx: &mpamm_core::ChainCx<'_>) -> Result<(), VenueError> {
+        Ok(())
+    }
+    fn meta(&self) -> Vec<VenueMeta> {
+        vec![]
+    }
+    fn watch(&self) -> Result<WatchSet, VenueError> {
+        let mut w = WatchSet::default();
+        w.logs.insert(VENUE, TopicFilter::Topics([SWAP].into()));
+        Ok(w)
+    }
+    fn gas_sources(&self) -> Result<Option<mpamm_core::GasSources>, VenueError> {
+        Ok(None)
+    }
+    fn decode(&self, _cx: &DecodeCx<'_>, b: &FinalBlock) -> Result<Vec<Fill>, VenueError> {
+        Ok(b.logs.iter().filter(|l| (self.1)(l.log_index)).map(|l| trade(self.0, b, l)).collect())
     }
 }
 
@@ -216,7 +245,6 @@ struct Harness {
 }
 
 async fn harness(fail_first: u32) -> Harness {
-    let addr = node(Arc::new(AtomicU32::new(fail_first))).await;
     let venue = Arc::new(TestVenue {
         fail: StdMutex::new(HashMap::new()),
         grow_at: StdMutex::new(None),
@@ -225,7 +253,14 @@ async fn harness(fail_first: u32) -> Harness {
         decoded: std::sync::atomic::AtomicBool::new(false),
         quote_gas: std::sync::atomic::AtomicBool::new(false),
     });
-    let venues: Vec<Arc<dyn Venue>> = vec![venue.clone()];
+    let (pipeline, rx) = pipeline_of(fail_first, vec![venue.clone()]).await;
+    Harness { pipeline, venue, rx }
+}
+
+/// A pipeline over `venues`, against a node that fails its first
+/// `fail_first` requests.
+async fn pipeline_of(fail_first: u32, venues: Vec<Arc<dyn Venue>>) -> (Pipeline, broadcast::Receiver<Committed>) {
+    let addr = node(Arc::new(AtomicU32::new(fail_first))).await;
     let watch = watch_of(&venues).unwrap();
     let (tx, rx) = broadcast::channel(64);
     let pipeline = Pipeline {
@@ -249,7 +284,7 @@ async fn harness(fail_first: u32) -> Harness {
         retry_max: Duration::from_millis(40),
         stop: Default::default(),
     };
-    Harness { pipeline, venue, rx }
+    (pipeline, rx)
 }
 
 #[tokio::test]
@@ -281,6 +316,37 @@ async fn commits_ring_and_repaired_blocks_in_order() {
 
     let got: Vec<(u64, usize)> = (0..3).map(|_| h.rx.try_recv().unwrap()).map(|c| (c.number, c.trades.len())).collect();
     assert_eq!(got, [(100, 2), (101, 1), (102, 0)]);
+}
+
+/// Venues decode one after another, so a block's trades come out venue by
+/// venue: they are announced in chain order, as the tape and every client
+/// keep them.
+#[tokio::test]
+async fn a_block_announces_its_trades_in_log_order_not_venue_order() {
+    // "odd" decodes first, and trades log 4 too: logs past 9 are ordered as
+    // numbers, not as ids, and the two trades of log 4 fall to their ids.
+    let venues: Vec<Arc<dyn Venue>> =
+        vec![Arc::new(Picks("odd", |i| i % 2 == 1 || i == 4)), Arc::new(Picks("even", |i| i % 2 == 0))];
+    let (pipeline, mut rx) = pipeline_of(0, venues).await;
+    pipeline.process(Input::Final(ring_block(100, 12))).await;
+    let got: Vec<(String, i64)> =
+        rx.try_recv().unwrap().trades.iter().map(|f| (f.venue_id.clone(), fill_log_index(&f.id))).collect();
+    let want = [
+        ("even", 0),
+        ("odd", 1),
+        ("even", 2),
+        ("odd", 3),
+        ("even", 4),
+        ("odd", 4),
+        ("odd", 5),
+        ("even", 6),
+        ("odd", 7),
+        ("even", 8),
+        ("odd", 9),
+        ("even", 10),
+        ("odd", 11),
+    ];
+    assert_eq!(got, want.map(|(v, i)| (v.to_string(), i)));
 }
 
 /// The service adds each announced block to the volume and gas it holds, so
