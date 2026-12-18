@@ -78,7 +78,7 @@ const filterQuery = (filter?: FillFilter): string =>
  *  fills silently truncated the wide windows at any sane fetch cap). */
 export async function fetchFills(days = 1, limit = 250, filter?: FillFilter): Promise<Fill[]> {
   const r = await fetch(`/api/fills?days=${days}&limit=${limit}${filterQuery(filter)}`);
-  if (!r.ok) throw new Error(`/api/fills ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(`/api/fills ${r.status}`), { retryAfterMs: Number(r.headers?.get('Retry-After')) * 1000 || undefined });
   return r.json();
 }
 

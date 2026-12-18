@@ -13,7 +13,8 @@ function store<T>(init: T) {
   };
 }
 
-const DEFAULTS = { nbbo: true }; // best bid / best ask lines across the selected venues (reference excluded)
+// nbbo: best bid / best ask lines across the selected venues (reference excluded); markers, volume: swap dots and volume bars (both load the fills feed); stepMs: volume bucket
+const DEFAULTS = { nbbo: true, markers: false, volume: false, stepMs: 500 };
 export type ChartPrefs = typeof DEFAULTS;
 const prefs = store<ChartPrefs>(DEFAULTS);
 export const useChartPrefs = prefs.use;
@@ -23,6 +24,6 @@ export const resetChartPrefs = (): void => prefs.set(DEFAULTS);
 /** The hovered time (frame timeline, snapped to half an epoch so the crosshair tags and the legends show the same sample and re-render
  *  only when a value can change); null = latest. */
 const hover = store<number | null>(null);
-export const snapTs = (t: number): number => Math.round(t / (EPOCH_MS / 2)) * (EPOCH_MS / 2);
+export const snapTs = (t: number): number => Math.floor(t / (EPOCH_MS / 2)) * (EPOCH_MS / 2); // floor: a bucket edge (every volume step is a multiple) stays in its bar
 export const setHoverTs = (t: number | null): void => { if (t !== hover.get()) hover.set(t); }; // callers snap (once)
 export const useHoverTs = hover.use;
