@@ -6,10 +6,13 @@ import type { QuoteSnapshot, VenueMeta } from '@shared';
 import type { QuotePoint } from '../lib/quote-series';
 import { STALE_AFTER_MS } from '../lib/freshness';
 import { QuoteCanvas } from './QuoteCanvas';
+import { chartFills } from '../lib/chart-fills';
 import { resetChartPrefs, setChartPrefs } from '../lib/chart-prefs';
 
 const { dashboard, runCalls } = vi.hoisted(() => ({ dashboard: {} as Record<string, unknown>, runCalls: { n: 0 } }));
 vi.mock('../store', () => ({ useDashboard: () => dashboard }));
+// the shared fills feed is covered in chart-fills.test.tsx; no network here
+vi.mock('../lib/chart-fills', async (importOriginal) => ({ ...(await importOriginal<typeof import('../lib/chart-fills')>()), useChartFills: () => {} }));
 // counts run building, which must happen per data frame, not per paint
 vi.mock('../lib/quote-series', async (importOriginal) => {
   const mod = await importOriginal<typeof import('../lib/quote-series')>();
@@ -393,10 +396,10 @@ describe('QuoteCanvas controls', () => {
 
   it('has no pause control, and adds Reset view last once a ctrl-wheel zoom changes the view', () => {
     act(() => root.render(<QuoteCanvas />));
-    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask']);
+    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask', 'Swaps (executed swap dots)']);
     wheel({ ctrlKey: true, deltaY: -200, clientX: 500, clientY: 100 });
     // appended, so it never moves a button under the pointer
-    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask', 'Reset view']);
+    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask', 'Swaps (executed swap dots)', 'Reset view']);
     expect(byLabel('Reset view')!.hasAttribute('aria-pressed')).toBe(false); // an action, not a toggle
   });
 
@@ -781,5 +784,37 @@ describe('QuoteCanvas pop-out', () => {
     const row = container.querySelector('button[aria-label="Pop out"]')!.parentElement!.parentElement as HTMLElement;
     expect(row.style.justifyContent).toBe('space-between');
     expect(row.contains(byLabel('Zoom out'))).toBe(true);
+  });
+});
+
+describe('QuoteCanvas swap markers', () => {
+  const swap = { id: 's1', ts: 99_500, usd: 250, market: 'MON/USDC', venueId: 'a', side: 'buy', execPx: 101.6, txHash: '0xabcdef0123456789' } as never;
+  afterEach(() => { resetChartPrefs(); chartFills.clear(); });
+
+  it('draws swaps only while the toggle is on', () => {
+    dashboard.venuesById = { a: venue };
+    chartFills.add([swap]);
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    const dots = () => calls.filter(([k, a]) => k === 'arc' && (a[2] as number) > 1.5).length;
+    expect(dots()).toBe(0);
+    act(() => setChartPrefs({ markers: true }));
+    calls = []; frame();
+    expect(dots()).toBe(1);
+  });
+
+  it('puts a buy on the venue ask line, whatever the exec price', () => {
+    dashboard.venuesById = { a: venue };
+    setChartPrefs({ markers: true });
+    const dotY = (execPx: number) => {
+      chartFills.clear();
+      chartFills.add([{ ...(swap as object), ts: 99_500, execPx } as never]);
+      act(() => root.render(<QuoteCanvas />));
+      calls = []; frame();
+      const dots = calls.filter(([k, a]) => k === 'arc' && (a[2] as number) > 1.5);
+      expect(dots).toHaveLength(1);
+      return dots[0][1][1] as number;
+    };
+    expect(dotY(101.6)).toBe(dotY(100.1)); // anchored to the quote line (101.5), not to the fill price
   });
 });
