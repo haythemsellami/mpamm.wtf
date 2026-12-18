@@ -6,10 +6,14 @@ import type { QuoteSnapshot, VenueMeta } from '@shared';
 import type { QuotePoint } from '../lib/quote-series';
 import { STALE_AFTER_MS } from '../lib/freshness';
 import { QuoteCanvas } from './QuoteCanvas';
-import { resetChartPrefs, setChartPrefs } from '../lib/chart-prefs';
+import { chartFills } from '../lib/chart-fills';
+import { resetChartPrefs, setChartPrefs, setHoverTs } from '../lib/chart-prefs';
+import { fmtUsd } from '../lib/format';
 
 const { dashboard, runCalls } = vi.hoisted(() => ({ dashboard: {} as Record<string, unknown>, runCalls: { n: 0 } }));
 vi.mock('../store', () => ({ useDashboard: () => dashboard }));
+// the shared fills feed is covered in chart-fills.test.tsx; no network here
+vi.mock('../lib/chart-fills', async (importOriginal) => ({ ...(await importOriginal<typeof import('../lib/chart-fills')>()), useChartFills: () => {} }));
 // counts run building, which must happen per data frame, not per paint
 vi.mock('../lib/quote-series', async (importOriginal) => {
   const mod = await importOriginal<typeof import('../lib/quote-series')>();
@@ -391,12 +395,24 @@ describe('QuoteCanvas controls', () => {
   /** the toolbar's left group, in order */
   const leftLabels = () => [...byLabel('Zoom out')!.parentElement!.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
 
+  it('toggles the volume bars from the toolbar, and the step buttons follow it', () => {
+    act(() => root.render(<QuoteCanvas />));
+    const volume = () => container.querySelector<HTMLButtonElement>('button[aria-label="Volume bars"]')!;
+    expect(volume().getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector('button[aria-label^="Volume step"]')).toBeNull();
+    act(() => volume().click());
+    expect(volume().getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('button[aria-label^="Volume step"]')).not.toBeNull();
+    act(() => volume().click());
+    expect(container.querySelector('button[aria-label^="Volume step"]')).toBeNull();
+  });
+
   it('has no pause control, and adds Reset view last once a ctrl-wheel zoom changes the view', () => {
     act(() => root.render(<QuoteCanvas />));
-    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask']);
+    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask', 'Swaps (executed swap dots)', 'Volume bars']);
     wheel({ ctrlKey: true, deltaY: -200, clientX: 500, clientY: 100 });
     // appended, so it never moves a button under the pointer
-    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask', 'Reset view']);
+    expect(leftLabels()).toEqual(['Zoom out', 'Zoom in', 'Best bid and ask', 'Swaps (executed swap dots)', 'Volume bars', 'Reset view']);
     expect(byLabel('Reset view')!.hasAttribute('aria-pressed')).toBe(false); // an action, not a toggle
   });
 
@@ -721,7 +737,7 @@ describe('QuoteCanvas best quotes', () => {
 
 describe('QuoteCanvas pop-out', () => {
   beforeEach(() => { Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true }); });
-  afterEach(() => { delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled; });
+  afterEach(() => { resetChartPrefs(); chartFills.clear(); delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled; });
   it('shows no pop-out button in the pop-out window (fill), where full screen is still offered', () => {
     const labels = () => [...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
     act(() => root.render(<QuoteCanvas fill />));
@@ -768,6 +784,31 @@ describe('QuoteCanvas pop-out', () => {
     expect(container.textContent).toContain('Ref CEX');
   });
 
+  it('adds VOL and SWAPS to the pop-out legend while those views are on', () => {
+    const usd = 123.45;
+    chartFills.add([
+      { id: 'f1', ts: 99_000, usd, market: 'MON/USDC', venueId: 'a', side: 'buy', execPx: 1 } as never,
+      { id: 'f2', ts: 99_100, usd: 999, market: 'ETH/USDC', venueId: 'a', side: 'buy', execPx: 1 } as never,
+    ]);
+    setChartPrefs({ volume: true, markers: true });
+    act(() => root.render(<QuoteCanvas fill />));
+    const row = () => {
+      const name = [...container.querySelectorAll('span')].find((e) => e.textContent === 'Venue A')!;
+      return [...name.parentElement!.parentElement!.querySelectorAll('span')].map((e) => e.textContent);
+    };
+    // MON/USDC fill in the visible window (step 500ms, not hovered); the ETH/USDC fill must not leak in
+    expect(row().slice(-2)).toEqual([fmtUsd(usd), '1']);
+    expect(row()).not.toContain(fmtUsd(999));
+    act(() => setHoverTs(90_000)); // a bucket with no fill
+    expect(row().slice(-2)).toEqual(['$0.00', '0']);
+    act(() => setHoverTs(null));
+    expect(row().slice(-2)).toEqual([fmtUsd(usd), '1']);
+    setChartPrefs({ volume: false, markers: false });
+    act(() => root.render(<QuoteCanvas fill />));
+    const cells = [...container.querySelectorAll('span')].map((e) => e.textContent);
+    expect(cells).not.toContain('VOL'); expect(cells).not.toContain('SWAPS');
+  });
+
   it('opens the pop-out in a named window that later clicks can reuse (no noopener)', () => {
     const open = vi.fn(); vi.stubGlobal('open', open);
     act(() => root.render(<QuoteCanvas />));
@@ -781,5 +822,96 @@ describe('QuoteCanvas pop-out', () => {
     const row = container.querySelector('button[aria-label="Pop out"]')!.parentElement!.parentElement as HTMLElement;
     expect(row.style.justifyContent).toBe('space-between');
     expect(row.contains(byLabel('Zoom out'))).toBe(true);
+  });
+});
+
+describe('QuoteCanvas swap markers', () => {
+  const swap = { id: 's1', ts: 99_500, usd: 250, market: 'MON/USDC', venueId: 'a', side: 'buy', execPx: 101.6, txHash: '0xabcdef0123456789' } as never;
+  afterEach(() => { resetChartPrefs(); chartFills.clear(); });
+
+  it('draws swaps only while the toggle is on', () => {
+    dashboard.venuesById = { a: venue };
+    chartFills.add([swap]);
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    const dots = () => calls.filter(([k, a]) => k === 'arc' && (a[2] as number) > 1.5).length;
+    expect(dots()).toBe(0);
+    act(() => setChartPrefs({ markers: true }));
+    calls = []; frame();
+    expect(dots()).toBe(1);
+  });
+
+  it('puts a buy on the venue ask line, whatever the exec price', () => {
+    dashboard.venuesById = { a: venue };
+    setChartPrefs({ markers: true });
+    const dotY = (execPx: number) => {
+      chartFills.clear();
+      chartFills.add([{ ...(swap as object), ts: 99_500, execPx } as never]);
+      act(() => root.render(<QuoteCanvas />));
+      calls = []; frame();
+      const dots = calls.filter(([k, a]) => k === 'arc' && (a[2] as number) > 1.5);
+      expect(dots).toHaveLength(1);
+      return dots[0][1][1] as number;
+    };
+    expect(dotY(101.6)).toBe(dotY(100.1)); // anchored to the quote line (101.5), not to the fill price
+  });
+});
+
+describe('QuoteCanvas volume bars', () => {
+  afterEach(() => { resetChartPrefs(); chartFills.clear(); });
+  const bars = () => calls.filter(([k, a]) => k === 'fillRect' && (a[1] as number) >= 360 - 22 - 64 && (a[3] as number) > 1); // inside the band (h − padB − VOL_H), not its baseline
+
+  it('draws one bar per busy bucket on the shared time axis, none for quiet ones', () => {
+    dashboard.venuesById = { a: venue };
+    setChartPrefs({ volume: true });
+    const f = (id: string, ts: number, usd: number) => ({ id, ts, usd, market: 'MON/USDC', venueId: 'a', side: 'buy', execPx: 101, txHash: '0x1' }) as never;
+    chartFills.add([f('1', 99_100, 100), f('2', 99_300, 300), f('3', 98_000, 50)]); // buckets 99 000 (400) and 98 000 (50)
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    expect(bars()).toHaveLength(2);
+    const [tall] = bars().filter(([, a]) => (a[3] as number) > 40);
+    expect(tall).toBeDefined(); // the 400 bucket fills ~the whole band
+  });
+
+  it('counts only visible fills: a fill after the view end draws no bar, one inside does', () => {
+    dashboard.venuesById = { a: venue };
+    setChartPrefs({ volume: true, stepMs: 60_000 });
+    chartFills.add([
+      { id: '1', ts: 119_000, usd: 100, market: 'MON/USDC', venueId: 'a', side: 'buy', execPx: 101, txHash: '0x1' } as never, // after the view end (~99 800): ignored
+      { id: '2', ts: 99_000, usd: 100, market: 'MON/USDC', venueId: 'a', side: 'buy', execPx: 101, txHash: '0x1' } as never, // inside the view, in the 60 000 bucket
+    ]);
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    expect(bars()).toHaveLength(1);
+    expect(bars()[0][1][2] as number).toBeGreaterThan(600); // the minute bucket spans to the clipped right edge
+    // the after-end fill shares this bucket, so only the peak label discriminates: $100 (inside only), not $200 (both)
+    expect(calls.some(([k, a]) => k === 'fillText' && a[0] === fmtUsd(100))).toBe(true);
+    expect(calls.some(([k, a]) => k === 'fillText' && a[0] === fmtUsd(200))).toBe(false);
+  });
+
+  it('keeps the crosshair over the volume band (best bid/ask tags on): vertical only, no clear on the next paint', () => {
+    setChartPrefs({ volume: true });
+    act(() => root.render(<QuoteCanvas />));
+    frame();
+    const el = container.querySelector('canvas')!.parentElement!;
+    act(() => { el.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 500, clientY: 300, pointerType: 'mouse' })); }); // band: 266..338
+    calls = []; frame(); calls = []; frame();
+    expect(calls.some(([k, a]) => k === 'setLineDash' && (a[0] as number[]).length > 0)).toBe(true);
+    expect(calls.some(([k, a]) => k === 'lineTo' && a[1] === 300 && a[0] !== 500)).toBe(false); // no horizontal line at the hover across the price plot (grid ys stay above the band)
+    expect(calls.some(([k, a]) => k === 'fillText' && /^-[\d.]+s$/.test(a[0] as string) && (a[2] as number) > 338)).toBe(true); // chip on the time axis, under the band
+  });
+
+  it('labels no peak for a window without fills', () => {
+    setChartPrefs({ volume: true });
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    expect(bars()).toHaveLength(0);
+    expect(calls.filter(([k, a]) => k === 'fillText' && /^\$/.test(a[0] as string)).map(([, a]) => a[0])).toEqual(['$0']);
+  });
+
+  it('draws nothing when the volume bars are off (the default)', () => {
+    act(() => root.render(<QuoteCanvas />));
+    calls = []; frame();
+    expect(bars()).toHaveLength(0);
   });
 });

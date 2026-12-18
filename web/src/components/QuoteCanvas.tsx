@@ -1,13 +1,16 @@
 import { recordCanvasDraw } from '../lib/frame-timing';
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { QUOTE_CHART_WINDOW_MS, type QuoteRow, type VenueMeta } from '@shared';
+import { QUOTE_CHART_WINDOW_MS, type Fill, type QuoteRow, type VenueMeta } from '@shared';
 import { useDashboard } from '../store';
 import { hexA, venueColor, CH, type Theme } from '../theme';
-import { bestBidAsk, bpsAt, continuousQuoteRuns, type BestPoint, heldAt, holdEnd, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, windowOf, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
+import { bestBidAsk, bpsAt, continuousQuoteRuns, type BestPoint, heldAt, holdEnd, upperBound, offScaleLimitBps, quoteDistanceBps, quoteFrameTime, windowOf, type QuotePoint, type QuoteSeries } from '../lib/quote-series';
 import { QuoteClock, SpanTracker, dashCell, dashesOf, type Span } from '../lib/quote-viewport';
 import { panTime, panValue, scaleValue, timeWindow, wheelFactor, zoomTime, type QuoteView } from '../lib/quote-view';
 import { STALE_AFTER_MS } from '../lib/freshness';
 import { setChartPrefs, setHoverTs, snapTs, useChartPrefs, useHoverTs } from '../lib/chart-prefs';
+import { VOLUME_STEPS, bucketVolume, chartFills, setFillWindow, useChartFills } from '../lib/chart-fills';
+import { FillCells } from './FillCells';
+import { fmtUsd } from '../lib/format';
 import { clamp01 } from '../lib/math';
 import { chartViewUrl } from '../lib/chart-view-route';
 
@@ -19,6 +22,7 @@ const DEFAULT_VIEW: QuoteView = { win: QUOTE_WINDOW_MS, offset: 0, y: null };
  *  MIN_SHIFT_PX longer, paints less often still, and a zoomed one, which moves faster, at the cap. */
 const FRAME_MS = 33, IDLE_MS = 50;
 const MIN_SHIFT_PX = 0.5;
+const VOL_H = 64, VOL_GAP = 8; // the volume band under the price plot, and the gap above it
 const DASHED = [3, 3], NO_DASH: number[] = [], DASHES: number[] = [], BEST_SIDES = ['ask', 'bid'] as const;
 /** backing-store pixel budget: fill cost scales with it, so a very large hi-DPI canvas trades DPR for frame time. */
 const MAX_BACKING_PX = 4e6;
@@ -281,11 +285,13 @@ function line(ctx: CanvasRenderingContext2D, g: Geo, runs: readonly Run[], side:
 export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
   const d = useDashboard();
   const prefs = useChartPrefs();
+  useChartFills(prefs.markers || prefs.volume);
+  const fills = useRef({ marks: [] as { f: Fill; pt?: QuotePoint; side: 'ask' | 'bid'; v: VenueMeta }[], volume: [] as ReturnType<typeof bucketVolume>, peak: 0, maxUsd: 1 });
   const ref = useRef<HTMLCanvasElement | null>(null);
   const paintRef = useRef<(fresh: boolean) => void>(() => {});
   const clock = useMemo(() => new QuoteClock(), []);
   const sceneRef = useRef<Scene | null>(null);
-  const buildRef = useRef<() => void>(() => {});
+  const buildRef = useRef<() => void>(() => {}), fillsRef = useRef<() => void>(() => {});
   const spans = useMemo(() => new SpanTracker(), []);
   const bestMemo = useRef<BestMemo>({ key: '', pts: [] });
   // `dirty`: a paint is owed for new data; `pending`: a rebuild is owed (view change); `owed`: a repaint is owed;
@@ -325,7 +331,7 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     if (!scene) return;
 
     const padL = 10, padT = 30, padB = 22; // the top strip holds the controls
-    const bot = h - padB; // bottom of the price plot
+    const volH = prefs.volume ? VOL_H : 0, bot = h - padB - (volH ? volH + VOL_GAP : 0); // bottom of the price plot
     const ch = CH[d.theme]; // theme-aware canvas chrome colors (can't use var())
     const refV = d.referenceFor(d.pair), refColor = refV ? venueColor(refV, d.theme) : ch.label;
 
@@ -426,18 +432,50 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     ctx.lineWidth = 2.2;
     for (const side of BEST_SIDES) for (const run of scene.best[side]) { ctx.strokeStyle = inkOf(run.venueId, d.venuesById, d.theme, ch.fg); strokeRun(ctx, g, run, side); }
     line(ctx, g, scene.mid, 'mid', refColor, 1.6);
+    const { marks, volume, peak, maxUsd } = fills.current;
+    ctx.strokeStyle = full || fill ? ch.bg : ch.panel; ctx.lineWidth = 1; // the dots are ringed in the chart background so overlaps stay separate
+    for (const { f, pt, side, v } of marks) {
+      if (f.ts < startTs || f.ts > endTs) continue;
+      const y = pt?.[side] != null ? sideY(g, pt, side) : yOf(g, f.execPx);
+      // radius: 3.5% of the plot's short side at the biggest swap, area ~ usd, never under 2.5 px (the same look small and full screen)
+      ctx.fillStyle = venueColor(v, d.theme); ctx.beginPath(); ctx.arc(xOf(g, f.ts), y, Math.max(2.5, 0.035 * Math.min(plotW, bot - padT) * Math.sqrt(f.usd / maxUsd)), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
     ctx.restore();
 
+    if (volH) {
+      const top = bot + VOL_GAP, base = h - padB;
+      ctx.save();
+      ctx.beginPath(); ctx.rect(padL, top, plotW, volH); ctx.clip();
+      ctx.fillStyle = ch.grid; ctx.fillRect(padL, base - 1, plotW, 1);
+      for (const b of volume) {
+        if (!b.total) continue;
+        const x0 = xOf(g, b.t), x1 = xOf(g, b.t + prefs.stepMs), bw = Math.max(1, x1 - x0 - (x1 - x0 > 3 ? 1 : 0));
+        let y = base;
+        for (const v of active) { // stacked in venue order, each in its colour
+          const hh = (b.by[v.id] ?? 0) / peak * (volH - 2);
+          if (!hh) continue;
+          ctx.fillStyle = venueColor(v, d.theme); ctx.fillRect(x0, y - hh, bw, hh);
+          y -= hh;
+        }
+      }
+      ctx.restore();
+      ctx.fillStyle = ch.label; ctx.textAlign = 'left';
+      if (peak > 0) ctx.fillText(fmtUsd(peak), w - padR + 6, top + 9);
+      ctx.fillText('$0', w - padR + 6, base);
+    }
+
     const cr = cross.current, cx = cr ? xOf(g, cr.ts) : 0; // the line rides its sample as the chart scrolls
-    const hov = cr && cx >= padL && cx <= padL + plotW && cr.y >= padT && cr.y <= bot ? cr : null;
+    const hov = cr && cx >= padL && cx <= padL + plotW && cr.y >= padT && cr.y <= h - padB ? cr : null; // the volume band reads the hover too
     if (hov) {
       ctx.strokeStyle = ch.label; ctx.lineWidth = 1; ctx.setLineDash(DASHED);
-      ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, bot); ctx.moveTo(padL, hov.y); ctx.lineTo(w - padR, hov.y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, h - padB);
+      if (hov.y <= bot) { ctx.moveTo(padL, hov.y); ctx.lineTo(w - padR, hov.y); }
+      ctx.stroke();
       ctx.setLineDash(NO_DASH);
       const label = agoLabel((liveEnd - hov.ts) / 1000, WIN), lw = ctx.measureText(label).width + 8;
       const lx = Math.max(padL, Math.min(cx - lw / 2, w - padR - lw));
-      ctx.fillStyle = ch.label; ctx.fillRect(lx, bot + 3, lw, 14);
-      ctx.fillStyle = ch.panel; ctx.textAlign = 'center'; ctx.fillText(label, lx + lw / 2, bot + 13);
+      ctx.fillStyle = ch.label; ctx.fillRect(lx, h - padB + 3, lw, 14); // on the time axis, under the volume band
+      ctx.fillStyle = ch.panel; ctx.textAlign = 'center'; ctx.fillText(label, lx + lw / 2, h - padB + 13);
     } else if (cr) { cross.current = null; setHoverTs(null); } // its sample scrolled out: the legends go back to live
     // axis tags: the reference mid price and the best bid/ask as bps off it, at the hovered sample, else the newest drawn time
     // (NOW, or the right edge of a view panned back); only where their level is drawn, so none past NOW or once the stream stalls
@@ -498,6 +536,21 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
   const owe = () => { motion.current.owed = true; schedule(); };
   const cexRef = d.referenceFor(d.pair);
   const active: VenueMeta[] = [...d.displayVenues, ...d.baselines, ...(cexRef ? [cexRef] : [])].filter((v) => d.venueToggles[v.id]); // the chart's venues, drawn and keyed
+  // the swap dots and volume bars: a new fill refreshes just them, not the scene. A dot sits on its venue's line on the side it hit.
+  const refreshFills = (t: { win: number; end: number }) => {
+    setFillWindow(t.end - t.win, t.end);
+    const ids = active.map((v) => v.id), step = prefs.stepMs;
+    const shown = prefs.markers || prefs.volume ? chartFills.list(d.pair, t.end - t.win, t.end).filter((f) => ids.includes(f.venueId)) : [];
+    const volume = prefs.volume ? bucketVolume(shown, t.end - t.win, t.end, step) : [];
+    fills.current = {
+      maxUsd: prefs.markers ? shown.reduce((m, f) => Math.max(m, f.usd), 1) : 1,
+      volume, peak: volume.reduce((m, b) => Math.max(m, b.total), 0),
+      marks: !prefs.markers ? [] : shown.flatMap((f) => {
+        const v = d.venuesById[f.venueId], pts = d.series[f.venueId]?.points;
+        return v && pts ? [{ f, pt: pts[upperBound(pts, f.ts) - 1], side: f.side === 'buy' ? 'ask' as const : 'bid' as const, v }] : [];
+      }),
+    };
+  };
   // rebuilt every render so they close over the latest theme / quotes
   buildRef.current = () => {
     const now = Date.now();
@@ -507,8 +560,10 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     const t = timeView(now);
     // NOW on screen: nothing newer than the window exists to clip, so every incoming quote and edge label is drawn
     sceneRef.current = buildScene(active, d.series, d.quotes?.rows ?? [], d.pair, d.size, t.end - t.win, t.offset < 0 ? t.end : Infinity, prefs.nbbo, bestMemo.current, !!d.referenceFor(d.pair));
+    refreshFills(t);
     motion.current.builtAt = now;
   };
+  fillsRef.current = () => { refreshFills(timeView(Date.now())); owe(); };
   paintRef.current = (fresh) => {
     draw();
     if (fresh) recordCanvasDraw(d.quotes);
@@ -554,6 +609,7 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     };
   }, []);
 
+  useEffect(() => chartFills.subscribe(() => fillsRef.current()), []);
   const repaint = () => {
     const m = motion.current;
     m.dirty = true;
@@ -593,7 +649,7 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     const el = wrap.current;
     if (!el) return;
     const pts = new Map<number, { x: number; y: number }>();
-    let zone: Zone = 'plot', pinch = 0, cursor = '';
+    let zone: Zone = 'plot', pinch = 0, cursor = '', priceDrag = false;
     const setCursor = (c: string) => { if (c !== cursor) el.style.cursor = cursor = c; };
     const at = (e: { clientX: number; clientY: number }) => {
       const r = el.getBoundingClientRect(), g = geo.current;
@@ -611,7 +667,7 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
       clearCross();
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       try { el.setPointerCapture(e.pointerId); } catch { /* synthetic pointers have no capture */ }
-      if (pts.size === 1) zone = zoneAt(e);
+      if (pts.size === 1) { zone = zoneAt(e); priceDrag = at(e).y <= geo.current.bot; }
       if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); }
       setCursor(cursorFor(zone));
     };
@@ -621,8 +677,8 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
         if (e.pointerType !== 'mouse') return;
         setCursor(cursorFor(zoneAt(e)));
         const { x, y, g } = at(e);
-        if (x < g.padL || x > g.padL + g.plotW || y < g.padT || y > g.bot) {
-          // off the plot: never set a cross the next paint would clear
+        if (x < g.padL || x > g.padL + g.plotW || y < g.padT || y > g.h - g.padB) {
+          // off the plot (the volume band still reads the hover): never set a cross the next paint would clear
           clearCross();
           return;
         }
@@ -648,7 +704,7 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
       const v = view.current, y = v.y ?? g.y;
       if (zone === 'yaxis') { if (dy) setView({ ...v, y: scaleValue(y, dy / g.plotH) }); }
       else if (zone === 'xaxis') zoomBy(Math.exp(-dx / g.plotW * 3), fracX(e.clientX));
-      else setView({ ...(dx ? panTime(v, dx / g.plotW, bounds()) : v), y: dy ? panValue(y, dy / g.plotH) : v.y });
+      else setView({ ...(dx ? panTime(v, dx / g.plotW, bounds()) : v), y: dy && priceDrag ? panValue(y, dy / g.plotH) : v.y });
     };
     const up = (e: PointerEvent) => { pts.delete(e.pointerId); pinch = 0; setCursor(cursorFor(zone)); };
     const wheel = (e: WheelEvent) => {
@@ -680,15 +736,18 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
     border: '1px solid var(--pill-border)', background: on ? 'var(--overlay)' : 'color-mix(in srgb, var(--bg) 82%, transparent)', color: on ? 'var(--text)' : 'var(--faint)',
   });
   const tall = full || fill;
-  type Btn = [label: string, path: string, onClick: () => void, on?: boolean, color?: string];
-  const icon = ([label, path, onClick, on, color]: Btn) => (
-    <button key={label} type="button" aria-label={label} title={label} aria-pressed={on} onClick={onClick} style={{ ...pill(!!on), display: 'flex', padding: '4px 5px', ...(color && { color }) }}>
-      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={path} /></svg>
+  type Btn = [label: string, path: string, onClick: () => void, on?: boolean, color?: string, name?: string];
+  const icon = ([label, path, onClick, on, color, name]: Btn) => (
+    <button key={label} type="button" aria-label={name ?? (path ? label : undefined)} title={name ?? (path ? label : undefined)} aria-pressed={on} onClick={onClick} style={{ ...pill(!!on), display: 'flex', ...(path && { padding: '4px 5px' }), ...(color && { color }) }}>
+      {path ? <svg width="12" height="12" viewBox="0 0 16 16" fill={color ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={path} /></svg> : label}
     </button>
   );
   const left: Btn[] = [
     ['Zoom out', 'M3 8h10', () => zoomBy(1 / 1.5)], ['Zoom in', 'M3 8h10M8 3v10', () => zoomBy(1.5)],
     ['Best bid and ask', 'M2 5h12M2 11h12', () => setChartPrefs({ nbbo: !prefs.nbbo }), prefs.nbbo],
+    ['Swaps', '', () => setChartPrefs({ markers: !prefs.markers }), prefs.markers, undefined, 'Swaps (executed swap dots)'],
+    ['Volume', '', () => setChartPrefs({ volume: !prefs.volume }), prefs.volume, undefined, 'Volume bars'],
+    ...(prefs.volume ? VOLUME_STEPS.map(([ms, label]) => [label, '', () => setChartPrefs({ stepMs: ms }), prefs.stepMs === ms, undefined, `Volume step ${label}`] as Btn) : []),
     // last, so it comes and goes without moving a button under the pointer
     ...(changed ? [['Reset view', 'M2.5 8a5.5 5.5 0 1 0 1.6-3.9L2.5 5.5M2.5 2.5v3h3', resetView, undefined, 'var(--amber)'] as Btn] : []),
   ];
@@ -699,7 +758,7 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
   return (
     <div ref={box} style={full ? { background: 'var(--bg)' } : undefined}>
       <div ref={wrap} style={{ position: 'relative', touchAction: 'pan-y', userSelect: 'none', cursor: 'grab' }}>
-        <canvas ref={ref} data-quote="1" style={{ display: 'block', width: '100%', height: tall ? '100dvh' : 360 }} />
+        <canvas ref={ref} data-quote="1" style={{ display: 'block', width: '100%', height: tall ? '100dvh' : 360 + (prefs.volume ? VOL_H + VOL_GAP : 0) }} />
         <div style={{ position: 'absolute', left: 14, top: 4, right: 70, display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', minWidth: 0 }}
             title="Drag to pan · wheel or pinch to zoom time · drag the price axis to rescale · double-click to reset the view (on the price axis, to refit prices)">
@@ -708,15 +767,16 @@ export function QuoteCanvas({ fill = false }: { fill?: boolean } = {}) {
           </div>
           <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>{right.map(icon)}</div>
         </div>
-        {tall ? <ChartLegend venues={active} series={d.series} theme={d.theme} clock={clock} /> : null}
+        {tall ? <ChartLegend venues={active} series={d.series} theme={d.theme} clock={clock} market={d.pair} /> : null}
       </div>
     </div>
   );
 }
 
-/** The colour key of the full-screen and pop-out chart: each venue's bps against the mid at the hovered time, else the latest. */
-function ChartLegend({ venues, series, theme, clock }: { venues: readonly VenueMeta[]; series: Record<string, QuoteSeries>; theme: 'light' | 'dark'; clock: QuoteClock }) {
-  const ts = useHoverTs(); // subscribed here: a mouse move re-renders only this table
+/** The colour key of the full-screen and pop-out chart: each venue's bps against the mid (and executed volume / swaps, as in the
+ *  Execution legend) at the hovered time, else the latest. */
+function ChartLegend({ venues, series, theme, clock, market }: { venues: readonly VenueMeta[]; series: Record<string, QuoteSeries>; theme: 'light' | 'dark'; clock: QuoteClock; market: string }) {
+  const prefs = useChartPrefs(), ts = useHoverTs(); // subscribed here: a mouse move re-renders only this table; fill totals subscribe only while a fills view is on (FillCells below)
   const newest = Math.max(0, ...venues.map((v) => series[v.id]?.points.at(-1)?.ts ?? 0));
   const [, setAged] = useState(0);
   useEffect(() => { // a stopped stream renders no frame: re-render once the newest point ages out
@@ -727,15 +787,16 @@ function ChartLegend({ venues, series, theme, clock }: { venues: readonly VenueM
   // frame timeline, as the chart's edge
   const rows = venues.map((v) => ({ v, b: bpsAt(series[v.id]?.points, ts ?? clock.endAt(Date.now())) })).sort((a, b) => (a.b?.spread ?? Infinity) - (b.b?.spread ?? Infinity));
   const n = (x: number | null | undefined) => (x == null ? '—' : x.toFixed(1));
-  const head = ['VENUE', 'SPREAD', 'BID', 'ASK'];
+  const head = ['VENUE', 'SPREAD', 'BID', 'ASK', ...(prefs.volume ? ['VOL'] : []), ...(prefs.markers ? ['SWAPS'] : [])];
   return (
     <div style={{ position: 'absolute', left: 14, top: 34, display: 'grid', gridTemplateColumns: `repeat(${head.length}, auto)`, gap: '1px 10px', padding: '4px 8px', fontSize: 10, lineHeight: 1.5,
-      background: 'color-mix(in srgb, var(--bg) 78%, transparent)', border: '1px solid var(--pill-border)', borderRadius: 4, pointerEvents: 'none' }}>
+      background: 'color-mix(in srgb, var(--bg) 78%, transparent)', border: '1px solid var(--pill-border)', borderRadius: 4, pointerEvents: 'none', fontVariantNumeric: 'tabular-nums' }}>
       {head.map((h, i) => <span key={h} style={{ color: 'var(--faint)', textAlign: i ? 'right' : undefined }}>{h}</span>)}
       {rows.map(({ v, b }) => (
         <Fragment key={v.id}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}><i style={{ width: 8, height: 8, borderRadius: 2, background: venueColor(v, theme) }} />{v.name}</span>
           {[b?.spread, b?.bid, b?.ask].map((x, i) => <span key={i} style={{ textAlign: 'right' }}>{n(x)}</span>)}
+          {prefs.volume || prefs.markers ? <FillCells id={v.id} market={market} stepMs={prefs.stepMs} vol={prefs.volume} swaps={prefs.markers} role={v.role} as="span" style={{ textAlign: 'right' }} /> : null}
         </Fragment>
       ))}
     </div>
