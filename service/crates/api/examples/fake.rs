@@ -470,7 +470,9 @@ async fn main() -> std::io::Result<()> {
                 let state = StreamState::hello(&source.state());
                 source.push(StreamMessage::State(Box::new(state)));
             }
-            // Every 600 ms, the service's shipped depth_min_interval_ms.
+            // Every other tick, 600 ms: on ~300 ms blocks the service's
+            // shipped 500 ms depth_min_interval_ms passes about every other
+            // block.
             if n.is_multiple_of(2) {
                 for market in MARKETS {
                     let snapshot = depth(&mut rng, market, mid(&mids, market), block, now);

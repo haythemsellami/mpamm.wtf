@@ -62,7 +62,10 @@ pub struct Cli {
     /// Each venue's deadline per job, in either phase of a block (ms).
     #[arg(long)]
     pub quote_deadline_ms: Option<u64>,
-    /// Least time between two depth passes (ms); 0 follows every block.
+    /// The interval each depth pass starts (ms): a block executed inside it
+    /// waits, and past it a pass waits for the next block; 0 follows every
+    /// block. Between 500 and 1,000 a longer interval doesn't lower the rate
+    /// much (900 passes more often than 600); 1,000 passes once a second.
     #[arg(long)]
     pub depth_min_interval_ms: Option<u64>,
     /// Where the exchanges' archives are cached (markouts after the fact).
@@ -310,5 +313,6 @@ mod tests {
         assert_eq!(f.service.litestream, Some(PathBuf::from("/var/lib/mpamm/bin/litestream")));
         assert_eq!(f.service.reader_cpu, Some(0));
         assert_eq!((f.service.evm_threads, f.service.evm_shadow_sample), (Some(6), Some(0.0)));
+        assert_eq!(f.service.depth_min_interval_ms, Some(500), "about every other block (docs/architecture.md)");
     }
 }

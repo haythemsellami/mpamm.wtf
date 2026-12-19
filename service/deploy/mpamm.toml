@@ -14,15 +14,26 @@ cpu = 0
 reader_cpu = 0
 # The dashboard served beside the API (web/dist, copied to the host).
 web_dist = "/var/lib/mpamm/web/dist"
-# A depth pass every 600 ms at most, about every other block. Snapshots go out
-# with each bps to a hundredth, 54% of a full-precision snapshot's stream bytes
-# on a 6-curve market, so a viewer's depth costs no more a second than one
-# pass a second did (0.90 times: 1.91 KB/s where 2.11). 500 ms would cost more
-# (1.09 times), and on a market with fewer curves more still. Passes run on the
-# EVM's depth thread (one of evm_threads), beside the quote threads, so neither
-# waits for the other: a pass takes 5 to 25 ms, every watched market shares
-# it, and the quote deadline caps each venue's part of it at 150 ms.
-depth_min_interval_ms = 600
+# Each depth pass starts a 500 ms interval: a block executed inside it
+# waits, and past it a pass waits for the next block and starts as it
+# executes, so its AMM state is as fresh as the CEX frame it takes. If none
+# executes before a second after the pass before, the newest block from
+# inside the interval goes out then, and the next block passes as it
+# executes. 500 is between one block and two: in 630 s of MON/USDC block
+# executions recorded on 2026-12-19, two blocks spanned 380 to 827 ms
+# (median 603), so depth passed about every other block, 1.57 times a
+# second (2 at most on average, up to 3 within one second). Values between
+# 500 and 1,000 don't lower the rate much, since a held block that goes out
+# at the deadline frees the next: 600 passed 1.33 times a second, 700 1.25,
+# 800 1.30 and 900 1.52. 1,000 does: it passes exactly as a 1 s timer did,
+# once a second. Snapshots go out with each bps to a hundredth, 54% of a
+# full-precision snapshot's stream bytes on a 6-curve MON/USDC market, so a
+# viewer's depth costs less a second than one pass a second did (0.85
+# times: 1.79 KB/s where 2.11). Passes run on the EVM's depth thread (one
+# of evm_threads), beside the quote threads, so neither waits for the
+# other: a pass takes 5 to 25 ms, every watched market shares it, and the
+# quote deadline caps each venue's part of it at 150 ms.
+depth_min_interval_ms = 500
 # The archive pool, first choice first. The environment file names the two
 # hosted archives the other way round from the order chosen on 2026-11-28: the
 # first choice is the one a few ms away that takes 8 requests in flight; the

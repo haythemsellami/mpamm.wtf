@@ -301,19 +301,34 @@ pub trait CallExecutor: Send + Sync {
 
 ### Depth curves
 
-Depth curves follow each head, at most one pass per `depth_min_interval_ms` (600 ms as shipped, about every other block), and coalesce while a pass runs, executing through the same `CallExecutor` as quotes (`monad-evm2` on `StateMirror`). In fallback mode no head arrives, so curves keep their last pass until the ring returns.
+Depth curves follow each head and coalesce while a pass runs, executing through the same `CallExecutor` as quotes (`monad-evm2` on `StateMirror`). `depth_min_interval_ms` (500 ms as shipped) is the interval a pass starts: a block executed inside it waits, and past it a pass waits for the next block. In fallback mode no head arrives, so curves keep their last pass until the ring returns.
 
+- **A pass starts as its block executes**, as a quote frame does, so the AMM state it quotes is as fresh as the CEX frame it captures; a 1 s timer quoted a block 167 ms older than its frame on average (p95 343 ms). Replayed through the real scheduler on 630 s of MON/USDC block executions recorded on the beta (2,092 blocks, 2026-12-19, each timed as the quote engine started on it, which is when depth hears of it), 500 ms passed 1.57 times a second, 638 ms apart on average and 976 ms at most, every pass as its block executed. 500 is between one block and two: blocks executed 302 ms apart at the median (p99 490 ms), and two spanned 380 to 827 ms (median 603), so a pass waits for a third block only when two come within 500 ms, as 12% of passes did. At 600, 52% did (1.33 passes a second). Longer intervals hardly lower the rate, because more blocks are held and a held block that goes out at the deadline frees the next (below): 700 passed 1.25 times a second, 800 1.30 and 900 1.52. Only 1,000 gets to one a second, with exactly the 1 s timer's passes.
+- **A held block goes out a second after the pass before, and the next block passes as it executes.** A block executed during the interval waits for a newer one until then (`MAX_PASS_GAP`, as long as a 1 s timer left between passes), so passes are at most a second apart while blocks come, and a stalled chain's last block still gets its pass. Counted from the pass before, a held block goes out only when no block executes between the interval's end and the deadline, which never happened in the recording (its longest gap was 530 ms, 13 over 500). Counted from the held block instead, a long gap after a short one sends the held block out just before the next block executes, which then falls inside the interval that late pass started and is held in turn. The pass at the deadline starts no interval for the same reason: had it started one, a gap near 900 ms after each short one would put the next block inside it, and 78% of passes would quote a held block, a second apart. Freed, the next block can pass just after the held one, so up to 3 passes start within a second; the cadence still averages 2 a second at most, a 500 ms timer's rate. From a second up, the interval's end is the deadline and starts the next interval: a 1 s interval publishes exactly a 1 s timer's passes. Through the real scheduler, the age of the curve on screen (mean / p95, ms) and the share of passes that quoted a held block:
+
+  | Block executions | 1 s timer | Deadline from the held block, 500 ms | From the pass before, 1 s | The same, next block free (shipped) |
+  | --- | --- | --- | --- | --- |
+  | Recorded | 682 / 1,169 | 343 / 669, 0.7% held | 340 / 660, none | 340 / 660, none |
+  | Recorded, each block's proposal-to-execution delay tripled | 708 / 1,232 | 460 / 1,031, 18% | 387 / 802, 3% | 375 / 764, 3% |
+  | Gaps alternating 300 and 600 ms | 715 / 1,264 | 965 / 1,369, all | 465 / 870, none | 465 / 870, none |
+  | Gaps of 200, 200 and 550 ms | 690 / 1,230 | 990 / 1,417, all | 490 / 917, none | 490 / 917, none |
+  | Gaps alternating 150 and 900 ms | 887 / 1,567 | 512 / 965, 33% | 1,045 / 1,686, 78% | 533 / 961, 50% |
+  | Gaps of 100, 950 and 950 ms | 540 / 990 to 965 / 1,815 | 624 / 1,265, 40% | 965 / 1,815, 50% | 514 / 948, 33% |
+
+  On that 2 s cycle the timer's figure depends on where in the cycle it starts, a second being half the cycle: two of the three starts give 540 / 990. The other schedulers' don't. Shipped, passes ran 1.57 a second on the recording and 1.48 with its delays tripled, and at most 2 and 3 started within any one second. A model of the scheduler, which matched the real one pass for pass on every row above, tried 354 patterns of block gaps: under the shipped rule the curve on screen was never 10 ms older on average than under the 1 s timer or under the rule without the free block, and it was 328 ms younger than under the timer, averaged over the patterns.
+
+- **Two kinds of pass don't wait.** A replaced tip goes at once. So does a market nobody was watching, on a pass of its own that leaves the watched markets' cadence as it was; viewers start these, so at most one runs an interval, and on a stalled chain one more a second at the deadline. A held block's pass at the deadline ends its interval as it starts but keeps its deadline as far off as any pass's: with a viewer opening a market every 25 ms on a stalled chain, passes ran 3.0, 2.35 and 2.15 times a second at intervals of 500, 750 and 900 ms, where a deadline moved back with the interval let them recur every second less an interval (4.0, 5.35 and 11.15).
 - **Wire precision.** A snapshot goes out with each bps rounded to a hundredth and `refMid` to 8 significant digits, in the same schema. A full-precision bps is 17 digits that gzip can't shrink, and rounding moves no point a fifth of a pixel, even where the chart is widest (1,300 px across its ±18 bp, 36 px a bp). `build_snapshot` and `depth-at` keep full precision.
-- **What a viewer pays.** Each pass goes to every viewer of its market. Measured on 2026-12-19 through the gateway (envelope and gzip as sent), from MON/USDC passes recorded on the beta: at 600 ms, every shape below costs a viewer no more than one full-precision pass a second did. At 500 ms, 6 curves would cost 1.09 times as much and 4 curves 1.18 times.
+- **What a viewer pays.** Each pass goes to every viewer of its market. Measured on 2026-12-19 through the gateway (envelope and gzip as sent), from MON/USDC passes recorded on the beta: at 1.57 passes a second, every shape below costs a viewer less than one full-precision pass a second did, and 1.48 with the recording's delays tripled cost less still. Gaps the recording never showed can raise the rate to a 500 ms timer's at most, two passes a second on average, which costs 1.09 times as much on 6 curves and 1.18 times on 4 (gaps alternating 150 and 900 ms: 1.91 a second, 1.03 and 1.12 times). A second in which 3 passes start sends a viewer 3 frames, 3.4 KB on 6 curves.
 
-  | MON/USDC snapshot | Frame, full precision → rounded | Per viewer, 1 s full precision | Per viewer, 600 ms rounded |
+  | MON/USDC snapshot | Frame, full precision → rounded | Per viewer, 1 s full precision | Per viewer, 1.57 passes a second, rounded |
   | --- | --- | --- | --- |
-  | 4 curves, 60 points (the beta's, 151 passes) | 1,624 → 958 B | 1.62 KB/s | 1.60 KB/s (0.98×) |
-  | 6 curves, 86 points (the same passes, two curves added) | 2,105 → 1,143 B | 2.11 KB/s | 1.91 KB/s (0.90×) |
-  | 6 curves of all 25 sizes | 4,157 → 1,837 B | 4.16 KB/s | 3.06 KB/s (0.74×) |
+  | 4 curves, 60 points (the beta's, 151 passes) | 1,624 → 958 B | 1.62 KB/s | 1.50 KB/s (0.92×) |
+  | 6 curves, 86 points (the same passes, two curves added) | 2,105 → 1,143 B | 2.11 KB/s | 1.79 KB/s (0.85×) |
+  | 6 curves of all 25 sizes | 4,157 → 1,837 B | 4.16 KB/s | 2.88 KB/s (0.69×) |
 
-- **Every pass is published, unchanged curves too.** A viewer ages its snapshot by `ts`: the chart marks it stale 1.5 s after it, and the size hint and the stream hub's replay drop it after 5 s. Skipping a pass whose curves repeat leaves the viewer's copy aging, so a skip would have to be followed by a publish within about a second, which leaves nothing to skip at 600 ms. Curves rarely repeat anyway: on MON/USDC every venue's quote was the same as the block before's in 8% of 246 blocks.
-- **The depth thread.** One pass covers every watched market and passes never overlap. Each venue's part of a pass ends at the quote deadline (150 ms), and a warm MON/USDC pass takes 5 to 25 ms, so the thread is idle most of each interval. Depth batches stay on the depth thread whatever their length (only quote batches hand calls to the bulk threads), so the quote frames never wait on them.
+- **Every pass is published, unchanged curves too.** A viewer ages its snapshot by `ts`: the chart marks it stale 1.5 s after it, and the size hint and the stream hub's replay drop it after 5 s. Skipping a pass whose curves repeat leaves the viewer's copy aging, so a skip would have to be followed by a publish within about a second, which leaves nothing to skip with passes 638 ms apart on average. Curves rarely repeat anyway: on MON/USDC every venue's quote was the same as the block before's in 8% of 246 blocks.
+- **The depth thread.** One pass covers every watched market and passes never overlap. Each venue's part of a pass ends at the quote deadline (150 ms), and a warm MON/USDC pass takes 5 to 25 ms, so the thread is idle most of each interval, and over 90% of a second in which 3 passes start; viewers can add at most one pass an interval (a market nobody was watching), and on a stalled chain one more a second. Depth batches stay on the depth thread whatever their length (only quote batches hand calls to the bulk threads), so the quote frames never wait on them.
 
 ## Venue modules
 
@@ -432,7 +447,7 @@ Trades from before the migrated 31-day window exist only as daily totals. Their 
 
 ## Stream and REST
 
-The service speaks the v2 stream protocol (`mpamm.v2.gzip` / `mpamm.v2.json`). Each topic's message is encoded and gzipped once and the same bytes go to every viewer. One Execution tab (state plus one quotes topic) costs 3.7 KB/s, recorded on 2026-11-29; `crates/api/tests/stream.rs` holds that recording to its byte budget. Its depth chart's topic comes on top: 1.6 to 1.9 KB/s on MON/USDC at the shipped 600 ms (*Depth curves*).
+The service speaks the v2 stream protocol (`mpamm.v2.gzip` / `mpamm.v2.json`). Each topic's message is encoded and gzipped once and the same bytes go to every viewer. One Execution tab (state plus one quotes topic) costs 3.7 KB/s, recorded on 2026-11-29; `crates/api/tests/stream.rs` holds that recording to its byte budget. Its depth chart's topic comes on top: 1.5 to 1.8 KB/s on MON/USDC at 1.57 passes a second, as shipped (*Depth curves*).
 
 ### Considered, not adopted: a compact protocol
 
@@ -461,7 +476,7 @@ Decided 2026-11-30: keep the v2 protocol. At 3.7 KB/s per Execution tab nothing 
 | --- | --- | --- |
 | quotes (market, size, baseline) | Every venue's rows for one block, with block, block id and proposal time; while subscribed, the selection is watched (*Quote engine*) | When every venue's watched job has answered, or at the deadline |
 | fill | A final trade, or a resync when stored trades changed | At Finalized; once per repair |
-| depth | A market's depth curves | At most one pass per `depth_min_interval_ms` |
+| depth | A market's depth curves | On the first block past each `depth_min_interval_ms`, at most a second after the last while blocks come (about every other block, as shipped) |
 | volume | A day's totals whenever blocks add to it (today's, or yesterday's for blocks stamped before midnight), or a resync when closed days changed | On change; once per repair |
 | gas | A day's quote-update gas whenever blocks add to it, as with volume, or a resync when a gas revision re-costed closed days | At most once a second; once per revision |
 | state | Head, connection state; the venue registry on the first one only | At most once a second |

@@ -13,14 +13,7 @@
 //! - Cadence. A pass follows each executed block; blocks arriving while one
 //!   runs coalesce into the newest, and every demanded market shares a pass.
 //!   An optional minimum interval between pass starts caps the rate
-//!   (`depth_min_interval_ms`; production runs 600 ms, which the wire
-//!   precision below pays for: a viewer gets no more bytes a second than
-//!   one full-precision snapshot a second cost).
-//! - Wire precision. A snapshot is published with its bps to a hundredth and
-//!   its mid to 8 significant digits. A full-precision bps is 17 digits that
-//!   gzip can't shrink; rounded, a 6-curve pass's stream frame is 54% of the
-//!   bytes, and no point moves a fifth of a pixel, even where the chart is
-//!   widest (36 px a bp). `build_snapshot` and `pass` keep full precision.
+//!   (`depth_min_interval_ms`).
 //! - Every pass is published, unchanged curves too: a viewer ages its
 //!   snapshot by `ts` (the chart marks it stale at 1.5 s), so a skipped pass
 //!   would age the curve it left in place. Skipping would save little anyway:
@@ -34,9 +27,28 @@
 //! - A pass whose block was replaced while it ran publishes nothing.
 //! - Each snapshot is serialized once; every viewer gets the same string.
 //!
-//! Unlike the TS service's isolated worker, the venues are the quote engine's own
-//! instances (one discovery, two independent callers of `quote()`); the only
-//! state a venue keeps across quotes is log latches (Metric's outage notes).
+//! Unlike it:
+//! - Past the interval, a pass waits for the next block and starts as it
+//!   executes, so its AMM state is as fresh as the CEX frame it captures, as
+//!   a quote frame's is; a 1 s timer quoted a block 167 ms older than its
+//!   frame on average. A block that executed during the interval goes out
+//!   anyway a second after the pass before (`MAX_PASS_GAP`), and the next
+//!   block then passes as it executes. A replaced tip doesn't wait, nor do
+//!   markets nobody was watching, which go on their own, at most once an
+//!   interval. Production runs 500 ms: about every other ~300 ms block, 1.57
+//!   passes a second (MON/USDC, 2026-12-19), and never more than 2 a second
+//!   on average, a 500 ms timer's rate, though 3 can start within a second.
+//! - Wire precision. A snapshot is published with its bps to a hundredth and
+//!   its mid to 8 significant digits. A full-precision bps is 17 digits that
+//!   gzip can't shrink; rounded, a 6-curve MON/USDC pass's gzipped stream
+//!   frame is 54% of the bytes, so a viewer of 1.57 passes a second gets
+//!   fewer bytes a second than one full-precision pass a second cost. No
+//!   point moves a fifth of a pixel, even where the chart is widest (36 px a
+//!   bp). `build_snapshot` and `pass` keep full precision.
+//! - The venues are the quote engine's own instances, not an isolated
+//!   worker's (one discovery, two independent callers of `quote()`); the
+//!   only state a venue keeps across quotes is log latches (Metric's outage
+//!   notes).
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -146,11 +158,17 @@ fn sides_of(r: &QuoteRow, notional: f64) -> Option<DepthPoint> {
 /// digits (5e-8, a tenth of that), so a price rebuilt as
 /// mid × (1 + bps / 1e4) is as exact as its bps.
 fn wire_precision(s: &mut DepthSnapshot) {
-    s.ref_mid = format!("{:.7e}", s.ref_mid).parse().unwrap_or(s.ref_mid);
+    // + 0.0 here and below: a -0.0 goes out as "-0.0".
+    s.ref_mid = format!("{:.7e}", s.ref_mid).parse().unwrap_or(s.ref_mid) + 0.0;
     for p in s.venues.iter_mut().flat_map(|c| c.points.iter_mut()) {
         for bps in [&mut p.bid_bps, &mut p.ask_bps].into_iter().flatten() {
-            // + 0.0: a bps in (-0.005, 0) rounds to -0.0, which goes out as "-0.0".
-            *bps = (*bps * 100.0).round() / 100.0 + 0.0;
+            // Below 1e13 a bps in hundredths has at most 15 digits, which an
+            // f64 holds and prints as written. Larger ones (a broken pool's)
+            // keep their digits: past f64::MAX / 100 the × 100 would overflow
+            // to infinity, which goes out as null.
+            if bps.abs() < 1e13 {
+                *bps = (*bps * 100.0).round() / 100.0 + 0.0;
+            }
         }
     }
 }
@@ -186,12 +204,57 @@ struct Next {
     execs: Vec<Arc<dyn CallExecutor>>,
 }
 
-/// The newest executed block, and how often the tip was replaced or rolled
-/// back (a pass straddling a replacement is dropped; `revision` lets clients
-/// take a lower block after one).
+/// What the scheduler does next.
+enum Step {
+    /// Nothing to compute: wait for a block or a viewer.
+    Idle,
+    /// A pass is due then, unless a block or a viewer comes first.
+    Wait(tokio::time::Instant),
+    Pass(Next),
+}
+
+/// The scheduler's memory between passes.
+#[derive(Default)]
+struct Schedule {
+    /// market → the block hash it was last computed at.
+    served: HashMap<String, [u8; 32]>,
+    /// The cadence's last pass: when its interval ends (a block executed
+    /// before then is held), when a held block goes out anyway, and the head
+    /// revision it read.
+    last: Option<(tokio::time::Instant, tokio::time::Instant, u64)>,
+    /// When markets nobody was watching last got a pass of their own.
+    first: Option<tokio::time::Instant>,
+}
+
+/// The longest time between two passes while blocks come, as with a 1 s
+/// timer: a block executed during the interval waits for a newer one until
+/// this long after the pass before (the interval's end, if later), then
+/// goes out, so a stalled chain's last block still gets its pass.
+///
+/// Counted from the pass before, not from the held block: a held block then
+/// goes out only if no block executes between the interval's end and this
+/// deadline. Counted from the held block, a long gap after a short one would
+/// send it out just before the next block executed, which would then fall
+/// inside the interval that late pass started and be held in turn: gaps
+/// alternating 300 and 600 ms would hold every pass.
+///
+/// A held block that goes out at this deadline, past the interval's end,
+/// starts no interval: the next block passes as it executes. Had it started
+/// one, a long gap after each short one would put the next block inside it,
+/// to be held in turn: on gaps alternating 150 and 900 ms, 78% of passes
+/// quoted a held block, a second apart, older on screen than a 1 s timer's.
+/// Free, up to 3 passes start within a second (the held block's, the next
+/// block's and the first past that one's interval), still 2 a second at most
+/// on average. From a second up, the interval's end is the deadline, and the
+/// pass it releases starts the next interval, as a timer's did.
+const MAX_PASS_GAP: Duration = Duration::from_secs(1);
+
+/// The newest executed block and when it executed, and how often the tip
+/// was replaced or rolled back (a pass straddling a replacement is dropped;
+/// `revision` lets clients take a lower block after one).
 #[derive(Debug, Default)]
 struct Head {
-    latest: Option<BlockRef>,
+    latest: Option<(BlockRef, tokio::time::Instant)>,
     revision: u64,
 }
 
@@ -248,7 +311,8 @@ pub struct Depth {
     registry: &'static Registry,
     grid: Arc<[f64]>,
     deadline: Duration,
-    /// Least time between two pass starts (zero: follow every block).
+    /// The interval each pass starts, inside which a block waits (zero:
+    /// follow every block).
     min_interval: Duration,
     /// Per registered market, the latest snapshot (serialized); its
     /// receivers are the market's demand.
@@ -260,8 +324,8 @@ pub struct Depth {
 
 impl Depth {
     /// `venues` in registry order (the curves' order); `deadline` per venue
-    /// and pass (today's depth uses the quote deadline); `min_interval`
-    /// between pass starts (zero follows every block).
+    /// and pass (today's depth uses the quote deadline); `min_interval` the
+    /// interval each pass starts (zero follows every block).
     pub fn new(
         venues: Vec<Arc<dyn Venue>>,
         routes: Arc<Routes>,
@@ -320,7 +384,7 @@ impl Depth {
     pub fn on_executed(&self, block: BlockRef) {
         {
             let mut h = self.head.lock();
-            if let Some(prev) = h.latest {
+            if let Some((prev, _)) = h.latest {
                 if prev.hash == block.hash {
                     return;
                 }
@@ -328,7 +392,9 @@ impl Depth {
                     h.revision += 1;
                 }
             }
-            h.latest = Some(block);
+            // Stamped under the lock, so a block a pass's read of the head
+            // missed is stamped after that pass started.
+            h.latest = Some((block, tokio::time::Instant::now()));
         }
         self.wake.notify_one();
     }
@@ -337,44 +403,76 @@ impl Depth {
     /// demanded market not yet computed at that head. Runs for the life of
     /// the service.
     pub async fn run(self: Arc<Self>) {
-        // market → the block hash it was last computed at.
-        let mut served: HashMap<String, [u8; 32]> = HashMap::new();
-        let mut started: Option<tokio::time::Instant> = None;
+        let mut schedule = Schedule::default();
         loop {
-            self.wake.notified().await;
-            loop {
-                // Blocks arriving while a pass waits out the interval coalesce too.
-                if let Some(t) = started {
-                    tokio::time::sleep_until(t + self.min_interval).await;
+            let next = match self.next_pass(&mut schedule, tokio::time::Instant::now()) {
+                Step::Pass(next) => next,
+                Step::Idle => {
+                    self.wake.notified().await;
+                    continue;
                 }
-                let Some(next) = self.next_pass(&mut served) else { break };
-                started = Some(tokio::time::Instant::now());
-                let markets = &next.markets;
-                let frame = Arc::new(FramePricer::capture(&self.prices, self.registry).only_markets(markets));
-                let wanted = |m: &str| markets.iter().any(|x| x == m);
-                let reference = self.prices.reference().quote(&self.grid, Some(&wanted), &self.prices.fees, now_ms());
-                let pass = self.pass_on(markets, next.block, frame, reference, next.execs).await;
-                self.publish(pass, next.block, next.revision);
-            }
+                Step::Wait(due) => {
+                    let _ = tokio::time::timeout_at(due, self.wake.notified()).await;
+                    continue;
+                }
+            };
+            let markets = &next.markets;
+            let frame = Arc::new(FramePricer::capture(&self.prices, self.registry).only_markets(markets));
+            let wanted = |m: &str| markets.iter().any(|x| x == m);
+            let reference = self.prices.reference().quote(&self.grid, Some(&wanted), &self.prices.fees, now_ms());
+            let pass = self.pass_on(markets, next.block, frame, reference, next.execs).await;
+            self.publish(pass, next.block, next.revision);
         }
     }
 
-    fn next_pass(&self, served: &mut HashMap<String, [u8; 32]>) -> Option<Next> {
+    /// The pass due at `now` (the scheduler's clock, read before the head),
+    /// or how long to wait for it (module doc: past the interval).
+    fn next_pass(&self, s: &mut Schedule, now: tokio::time::Instant) -> Step {
         // Each venue's executor is taken with the head it reads.
-        let (block, revision, execs) = {
+        let ((block, executed), revision, execs) = {
             let h = self.head.lock();
-            (h.latest?, h.revision, self.executors())
+            let Some(latest) = h.latest else { return Step::Idle };
+            (latest, h.revision, self.executors())
         };
         let demanded = self.demanded();
-        served.retain(|m, _| demanded.contains(m));
-        let markets: Vec<String> = demanded.into_iter().filter(|m| served.get(m) != Some(&block.hash)).collect();
+        s.served.retain(|m, _| demanded.contains(m));
+        let mut markets: Vec<String> = demanded.into_iter().filter(|m| s.served.get(m) != Some(&block.hash)).collect();
         if markets.is_empty() {
-            return None;
+            return Step::Idle;
+        }
+        // While the tip stands, a block executed before the interval is up
+        // waits for one executed after it, until MAX_PASS_GAP after the pass
+        // before or the interval's end, whichever is later.
+        let (due, freed) = match s.last.filter(|&(_, _, read)| read == revision) {
+            Some((end, deadline, _)) if executed < end => (deadline, self.min_interval < MAX_PASS_GAP),
+            _ => (now, false),
+        };
+        if due > now {
+            // Markets nobody was watching have no recent curve: they go now on
+            // their own, at most once an interval (viewers start these), and
+            // leave the cadence as it is.
+            markets.retain(|m| !s.served.contains_key(m));
+            if markets.is_empty() {
+                return Step::Wait(due);
+            }
+            let free = s.first.map_or(now, |t| t + self.min_interval);
+            if free > now {
+                return Step::Wait(due.min(free));
+            }
+            s.first = Some(now);
+        } else {
+            // Released at MAX_PASS_GAP, past the interval's end, a held block
+            // starts no interval: its own ends as it starts, so the next
+            // block passes as it executes. Its deadline is as far off as any
+            // pass's, so markets a viewer opens on its block still go once
+            // an interval on their own and at most once a second besides.
+            let end = if freed { now } else { now + self.min_interval };
+            s.last = Some((end, now + self.min_interval.max(MAX_PASS_GAP), revision));
         }
         for m in &markets {
-            served.insert(m.clone(), block.hash);
+            s.served.insert(m.clone(), block.hash);
         }
-        Some(Next { block, revision, markets, execs })
+        Step::Pass(Next { block, revision, markets, execs })
     }
 
     /// Where each venue's reads run now, in `venues` order.
