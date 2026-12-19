@@ -1,7 +1,7 @@
 import { subscribeTopics } from './subscriptions';
 import type { StreamTopic } from '@shared';
-import { fillCursor, type FillCursor } from '@shared';
-import type { MarketsResponse, StreamMessage, DepthSnapshot, Fill, QuoteSnapshot, QuoteStatsResponse, LeaderboardResponse, GasResponse, MarkoutCurvesResponse } from '@shared';
+import { COMPACT_QUOTE_SCALE, fillCursor, type FillCursor } from '@shared';
+import type { MarketsResponse, StreamMessage, DepthSnapshot, Fill, QuoteSnapshot, QuoteStatsResponse, LeaderboardResponse, GasResponse, MarkoutCurvesResponse, CompactQuoteFrame, CompactQuoteHistory } from '@shared';
 
 export async function fetchMarkets(volume = false): Promise<MarketsResponse> {
   const r = await fetch(`/api/bootstrap${volume ? '?volume=1' : ''}`);
@@ -10,11 +10,35 @@ export async function fetchMarkets(volume = false): Promise<MarketsResponse> {
 }
 
 /** The last ~60s of real quote ticks for one (market, size) — seeds the
- *  Execution chart so it shows real history instead of a flat pre-fill. */
+ *  Execution chart so it shows real history instead of a flat pre-fill. Asked
+ *  for compact (a few KB where the full frames are ~0.5 MB) and rebuilt into
+ *  the frames the chart reads; a server from before the compact form answers
+ *  the full frames, which are used as they are. */
 export async function fetchQuoteHistory(market: string, size: number): Promise<QuoteSnapshot[]> {
-  const r = await fetch(`/api/quotes/history?market=${encodeURIComponent(market)}&size=${size}`);
+  const r = await fetch(`/api/quotes/history?market=${encodeURIComponent(market)}&size=${size}&format=compact`);
   if (!r.ok) throw new Error(`/api/quotes/history ${r.status}`);
-  return r.json();
+  const body = await r.json() as QuoteSnapshot[] | CompactQuoteHistory;
+  return Array.isArray(body) ? body : body.frames.map((frame) => decodeQuoteFrame(frame, market, size));
+}
+
+/** A compact frame as the chart reads a full one: its block, time and revision,
+ *  and each row's prices with their bps against the row's mid. The rest of a
+ *  row is not on the wire: spreadBps is ask − bid where both sides quote, and
+ *  monUsd, filledFull and feeBps are placeholders the chart never reads. */
+function decodeQuoteFrame({ block, ts, revision, mid, rows }: CompactQuoteFrame, market: string, sizeUsd: number): QuoteSnapshot {
+  // The server keeps offsets above −COMPACT_QUOTE_SCALE (a price of zero);
+  // anything that still decodes to no price reads as unquoted, never NaN.
+  const px = (offset: number | null) => (offset === null || mid === null || !(mid > 0) ? 0 : mid * (1 + offset / COMPACT_QUOTE_SCALE));
+  return {
+    block, ts, revision, monUsd: 0,
+    rows: rows.map(([venueId, bid, ask, own = 0]) => {
+      const bidPx = px(bid), askPx = px(ask), rowMid = px(own);
+      const bps = (p: number) => (p > 0 && rowMid > 0 ? (p / rowMid - 1) * 1e4 : 0);
+      const bidBps = bps(bidPx), askBps = bps(askPx);
+      const spreadBps = bidPx > 0 && askPx > 0 ? askBps - bidBps : 0;
+      return { venueId, market, sizeUsd, bidPx, askPx, bidBps, askBps, spreadBps, filledFull: true, feeBps: 0, ts };
+    }),
+  };
 }
 
 /** Shared, timestamp-windowed aggregates; no raw five-minute samples cross the wire. */

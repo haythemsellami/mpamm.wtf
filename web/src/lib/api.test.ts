@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HIDDEN_GRACE_MS, connectDashboardStream, fetchFills, fetchFillsBefore, fetchLeaderboard, whileVisible } from './api';
+import type { CompactQuoteHistory, QuoteRow, QuoteSnapshot } from '@shared';
+import { HIDDEN_GRACE_MS, connectDashboardStream, fetchFills, fetchFillsBefore, fetchLeaderboard, fetchQuoteHistory, whileVisible } from './api';
+import { appendQuoteSnapshot, type QuoteSeries } from './quote-series';
 import { subscribeTopics } from './subscriptions';
 
 vi.mock('./subscriptions', () => ({ subscribeTopics: vi.fn() }));
@@ -109,6 +111,79 @@ describe('/api/fills', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 400 })));
     await expect(fetchFills(1, 250, { minUsd: 1 })).rejects.toThrow('/api/fills 400');
     await expect(fetchFillsBefore(cursor, 250, 1, { side: 'buy' })).rejects.toThrow('/api/fills 400');
+  });
+});
+
+describe('/api/quotes/history', () => {
+  const MID = 0.02;
+  const at = (bps: number, mid = MID) => mid * (1 + bps / 1e4);
+  const row = (venueId: string, bidBps: number | null, askBps: number | null, mid = MID): QuoteRow => ({
+    venueId, market: 'MON/USDC', sizeUsd: 1000, bidBps: bidBps ?? 0, askBps: askBps ?? 0,
+    bidPx: bidBps === null ? 0 : at(bidBps, mid), askPx: askBps === null ? 0 : at(askBps, mid),
+    spreadBps: 0, filledFull: false, oneSided: bidBps === null || askBps === null, feeBps: 9, cexAskBps: 1, ts: 1,
+  });
+  // The full frames the server holds, and the compact form of them it sends.
+  // Ancestors of a replacement keep the revision they were quoted under.
+  const full: QuoteSnapshot[] = [
+    { block: 10, ts: 999, revision: 0, monUsd: 0.03, rows: [
+      row('poe', -23.3078, 6.1521),
+      row('hanji', null, 0), // one-sided, its ask exactly at the mid
+      row('crystal', -10, 10, at(50)), // quoted against a mid of its own
+    ], frame: { emittedAt: 1000.5 } as QuoteSnapshot['frame'] },
+    { block: 11, ts: 1400, revision: 0, monUsd: 0.03, rows: [] },
+    { block: 12, ts: 1800, revision: 1, monUsd: 0.03, rows: [row('poe', -20, 5), row('hanji', 0, null)] },
+  ];
+  const compact: CompactQuoteHistory = { frames: [
+    { block: 10, ts: 1000.5, revision: 0, mid: MID, rows: [['poe', -233078, 61521], ['hanji', null, 0], ['crystal', 399500, 600500, 500000]] },
+    { block: 11, ts: 1400, revision: 0, mid: null, rows: [] },
+    { block: 12, ts: 1800, revision: 1, mid: MID, rows: [['poe', -200000, 50000], ['hanji', 0, null]] },
+  ] };
+  const venues = ['poe', 'hanji', 'crystal'];
+  const chart = (frames: QuoteSnapshot[]) => {
+    const series: Record<string, QuoteSeries> = {};
+    for (const q of frames) appendQuoteSnapshot(series, venues, q, 'MON/USDC', 1000);
+    return series;
+  };
+
+  it('asks for the compact form and draws what the full frames draw', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => compact })));
+    const got = await fetchQuoteHistory('MON/USDC', 1000);
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual(['/api/quotes/history?market=MON%2FUSDC&size=1000&format=compact']);
+    expect(got.map((q) => [q.block, q.revision])).toEqual([[10, 0], [11, 0], [12, 1]]);
+    const want = chart(full), drawn = chart(got);
+    // within a ten-thousandth of a bp: px to 1e-8 of itself, the mids to float noise
+    const close = (a: number | null, b: number | null, rel: number) =>
+      (a === null ? b === null : b !== null && Math.abs(a / b - 1) <= rel);
+    for (const venue of venues) {
+      expect(drawn[venue].points.map((p) => [p.block, p.ts])).toEqual(want[venue].points.map((p) => [p.block, p.ts]));
+      drawn[venue].points.forEach((p, i) => {
+        const w = want[venue].points[i];
+        expect([close(p.bid, w.bid, 1e-8), close(p.ask, w.ask, 1e-8), close(p.mid, w.mid, 1e-12)], `${venue} @${p.block}`).toEqual([true, true, true]);
+      });
+    }
+    expect(drawn.hanji.points[0]).toMatchObject({ bid: null, ask: MID, mid: MID });
+    expect(drawn.hanji.points[2]).toMatchObject({ bid: MID, ask: null, mid: MID });
+  });
+
+  it('never decodes a price, bps or mid to NaN or Infinity', async () => {
+    // a row's own mid at −1e8 (a price of zero), a frame's mid below zero: neither is ever sent
+    const odd: CompactQuoteHistory = { frames: [
+      { block: 1, ts: 1, mid: MID, rows: [['poe', 100, 200, -1e8]] },
+      { block: 2, ts: 2, mid: -MID, rows: [['poe', 100, 200]] },
+    ] };
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => odd })));
+    const got = await fetchQuoteHistory('MON/USDC', 1000);
+    for (const r of got.flatMap((q) => q.rows)) expect([r.bidPx, r.askPx, r.bidBps, r.askBps, r.spreadBps].every(Number.isFinite)).toBe(true);
+    expect(got[0].rows[0]).toMatchObject({ bidPx: at(0.01), askPx: at(0.02), bidBps: 0, askBps: 0 });
+    expect(got[1].rows[0]).toMatchObject({ bidPx: 0, askPx: 0 });
+    const points = chart(got).poe.points;
+    expect(points.every((p) => [p.bid, p.ask, p.mid].every((x) => x === null || Number.isFinite(x)))).toBe(true);
+    expect(points[1]).toMatchObject({ bid: null, ask: null, mid: null });
+  });
+
+  it('uses the full frames of a server from before the compact form as they are', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => full })));
+    expect(await fetchQuoteHistory('MON/USDC', 1000)).toBe(full);
   });
 });
 

@@ -337,7 +337,9 @@ async fn quotes(State(app): State<App>) -> Response {
 }
 
 /// The last ~60 s of quote frames for one market and size: seeds the
-/// Execution chart so it never fabricates flat history.
+/// Execution chart so it never fabricates flat history. The full frames by
+/// default, which open tabs of an older dashboard read; `?format=compact`
+/// only what the chart draws (`CompactQuoteHistory`), a few KB.
 async fn quote_history(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
     let q = Query::parse(raw.as_deref());
     let market = q.single("market").unwrap_or_default();
@@ -345,6 +347,9 @@ async fn quote_history(State(app): State<App>, RawQuery(raw): RawQuery) -> Respo
     let Some(size) = size.filter(|_| !market.is_empty()) else {
         return error(StatusCode::BAD_REQUEST, "market and size query params required");
     };
+    if q.single("format") == Some("compact") {
+        return ok(&app.source.compact_quote_history(market, size));
+    }
     ok(&app.source.quote_history(market, size))
 }
 

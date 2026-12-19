@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use mpamm_registry::Registry;
-use mpamm_types::{QuoteRow, QuoteSnapshot, QuoteStatsResponse, QuoteStatsRow};
+use mpamm_types::{CompactQuoteFrame, CompactQuoteHistory, QuoteRow, QuoteSnapshot, QuoteStatsResponse, QuoteStatsRow};
 
 use super::lag;
 
@@ -59,19 +59,6 @@ pub struct ExecutionHistory {
 
 fn frame_ts(q: &QuoteSnapshot) -> f64 {
     q.frame.as_ref().map_or(q.ts, |f| f.emitted_at)
-}
-
-/// The pair-terms mid a reference row's bps are quoted against: either
-/// side recovers it.
-fn reference_mid(row: &QuoteRow) -> Option<f64> {
-    let mid = if row.bid_px > 0.0 {
-        row.bid_px / (1.0 + row.bid_bps / 1e4)
-    } else if row.ask_px > 0.0 {
-        row.ask_px / (1.0 + row.ask_bps / 1e4)
-    } else {
-        return None;
-    };
-    (mid.is_finite() && mid > 0.0).then_some(mid)
 }
 
 impl ExecutionHistory {
@@ -173,7 +160,7 @@ impl ExecutionHistory {
             // The market's exchange row carries the mid every row's bps are
             // quoted against, usable for spreads or not: LAG's reference.
             let mid = if self.registry.ref_cex_of(pair).is_some_and(|c| c.id() == row.venue_id) {
-                reference_mid(row)
+                row.reference_mid()
             } else {
                 usable.then_some(0.5 * (row.bid_px + row.ask_px))
             };
@@ -201,16 +188,39 @@ impl ExecutionHistory {
     }
 
     /// The last minute's frames, each holding only this selection's rows.
+    /// Copied field by field: a frame holds every selection's rows (the
+    /// exchanges' for every market, the background's), hundreds of them.
     pub fn history(&mut self, market: &str, size: f64, now: f64) -> Vec<QuoteSnapshot> {
         self.prune(now);
         self.quotes
             .iter()
             .filter(|q| frame_ts(q) <= now)
             .map(|q| QuoteSnapshot {
+                block_hash: q.block_hash.clone(),
+                revision: q.revision,
+                proposal_ts: q.proposal_ts,
+                block: q.block,
+                mon_usd: q.mon_usd,
+                ts: q.ts,
                 rows: q.rows.iter().filter(|r| r.market == market && r.size_usd == size).cloned().collect(),
-                ..q.clone()
+                frame: q.frame.clone(),
             })
             .collect()
+    }
+
+    /// `history` as the chart reads it, read from the frames in place.
+    pub fn compact_history(&mut self, market: &str, size: f64, now: f64) -> CompactQuoteHistory {
+        self.prune(now);
+        let frames = self
+            .quotes
+            .iter()
+            .filter(|q| frame_ts(q) <= now)
+            .map(|q| {
+                let rows = q.rows.iter().filter(|r| r.market == market && r.size_usd == size);
+                CompactQuoteFrame::from_rows(q.block, frame_ts(q), q.revision, rows)
+            })
+            .collect();
+        CompactQuoteHistory { frames }
     }
 
     /// Each venue's spread distribution over the last five minutes: the

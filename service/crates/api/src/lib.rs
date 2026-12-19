@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use mpamm_types::{
-    DailyVolume, Fill, FillCursor, FillFilter, GasResponse, LeaderboardResponse, MarketState, MarkoutCurvesResponse,
-    QuoteSnapshot, QuoteStatsResponse, StreamMessage, VenueMeta,
+    CompactQuoteHistory, DailyVolume, Fill, FillCursor, FillFilter, GasResponse, LeaderboardResponse, MarketState,
+    MarkoutCurvesResponse, QuoteSnapshot, QuoteStatsResponse, StreamMessage, VenueMeta,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -102,6 +102,14 @@ pub trait ApiSource: Send + Sync + 'static {
     /// The last ~60 s of quote frames for one market and size, oldest first,
     /// each holding only that selection's rows.
     fn quote_history(&self, market: &str, size_usd: f64) -> Vec<QuoteSnapshot>;
+
+    /// `quote_history` as the Execution chart reads it
+    /// (`/api/quotes/history?format=compact`). A source that keeps every
+    /// selection's rows in one frame builds it from them in place
+    /// (`CompactQuoteFrame::from_rows`), copying no other selection's rows.
+    fn compact_quote_history(&self, market: &str, size_usd: f64) -> CompactQuoteHistory {
+        CompactQuoteHistory::new(&self.quote_history(market, size_usd))
+    }
 
     /// Rolling spread statistics for one registered market and size.
     fn quote_stats(&self, market: &str, size_usd: f64) -> QuoteStatsResponse;

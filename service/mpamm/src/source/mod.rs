@@ -57,9 +57,9 @@ use mpamm_registry::Registry;
 use mpamm_ring::live::now_ms;
 use mpamm_store::Store;
 use mpamm_types::{
-    utc_day, DailyVolume, DataSourceMode, Fill, FillCursor, FillFilter, GasResponse, LeaderboardResponse, MarketState,
-    MarkoutCurvesResponse, QuoteRow, QuoteSnapshot, QuoteStatsResponse, RpcStatus, Side, StreamMessage, StreamState,
-    TailStatus, VenueMeta, LEADERBOARD_WINDOW_DAYS,
+    utc_day, CompactQuoteHistory, DailyVolume, DataSourceMode, Fill, FillCursor, FillFilter, GasResponse,
+    LeaderboardResponse, MarketState, MarkoutCurvesResponse, QuoteRow, QuoteSnapshot, QuoteStatsResponse, RpcStatus,
+    Side, StreamMessage, StreamState, TailStatus, VenueMeta, LEADERBOARD_WINDOW_DAYS,
 };
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -939,6 +939,10 @@ impl ApiSource for ServiceSource {
 
     fn quote_history(&self, market: &str, size_usd: f64) -> Vec<QuoteSnapshot> {
         self.live.lock().history.history(market, size_usd, now_ms() as f64)
+    }
+
+    fn compact_quote_history(&self, market: &str, size_usd: f64) -> CompactQuoteHistory {
+        self.live.lock().history.compact_history(market, size_usd, now_ms() as f64)
     }
 
     fn quote_stats(&self, market: &str, size_usd: f64) -> QuoteStatsResponse {

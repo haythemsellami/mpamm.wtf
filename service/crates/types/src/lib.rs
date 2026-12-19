@@ -247,6 +247,27 @@ pub struct QuoteRow {
     pub ts: f64,
 }
 
+impl QuoteRow {
+    /// The pair-terms mid the row's bps are quoted against: either quoted
+    /// side recovers it, the bid's first as the dashboard's chart reads it.
+    /// A bid more than half below the mid recovers it badly (`1 + bps / 1e4`
+    /// cancels toward zero, and divides by it at a depleted pool's −10,000
+    /// bps), so there the ask's comes first.
+    pub fn reference_mid(&self) -> Option<f64> {
+        let recover = |px: f64, bps: f64| {
+            let mid = px / (1.0 + bps / 1e4);
+            (px > 0.0 && px.is_finite() && mid.is_finite() && mid > 0.0).then_some(mid)
+        };
+        let bid = || recover(self.bid_px, self.bid_bps);
+        let ask = || recover(self.ask_px, self.ask_bps);
+        if self.bid_bps < -5_000.0 {
+            ask().or_else(bid)
+        } else {
+            bid().or_else(ask)
+        }
+    }
+}
+
 /// One venue's slice of a day.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct VenueDaily {

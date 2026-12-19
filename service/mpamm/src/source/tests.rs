@@ -1132,6 +1132,13 @@ async fn background_answers_reach_the_matrix_the_history_and_topic_snapshots_but
         })
         .collect();
     assert_eq!(points, [(20, 8.0)]);
+    // The compact history reads the frame, every selection's rows in it, in
+    // place: the full history's frames, compacted.
+    for (market, size) in [("BTC/USDC", 100.0), ("MON/USDC", 1000.0)] {
+        let compact = source.compact_quote_history(market, size);
+        assert!(compact.frames.iter().any(|f| f.rows.iter().any(|r| r.venue_id == "matrix")), "{market}");
+        assert_eq!(compact, CompactQuoteHistory::new(&source.quote_history(market, size)), "{market}");
+    }
     let (_, stats) = get(&router, "/api/quotes/stats?market=BTC%2FUSDC&size=100").await;
     let mine = stats["rows"].as_array().unwrap().iter().find(|r| r["venueId"] == "matrix").expect("its spread counts");
     assert_eq!((mine["n"].as_u64(), mine["p50"].as_f64()), (Some(1), Some(8.0)));

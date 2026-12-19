@@ -89,7 +89,7 @@ async fn health_serves_the_quote_pace_and_the_stream_counters() {
     );
 }
 
-use mpamm_types::QuoteSnapshot;
+use mpamm_types::{QuoteRow, QuoteSnapshot};
 
 // ── /api/bootstrap, /api/markets, /api/venues, /api/quotes ────────────────
 
@@ -251,6 +251,125 @@ async fn quote_history_needs_a_market_and_a_size() {
     assert_eq!(status, 200);
     assert_eq!(body.as_array().unwrap().iter().map(|q| q["block"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2]);
     assert_eq!(body[0]["rows"].as_array().unwrap().len(), 1);
+}
+
+/// A MON/USDC $1,000 row quoted `bid` and `ask` bps (None: unquoted) against
+/// `mid`.
+fn quoted(venue: &str, mid: f64, bid: Option<f64>, ask: Option<f64>) -> QuoteRow {
+    let px = |bps: Option<f64>| bps.map_or(0.0, |bps| mid * (1.0 + bps / 1e4));
+    QuoteRow {
+        bid_bps: bid.unwrap_or(0.0),
+        ask_bps: ask.unwrap_or(0.0),
+        bid_px: px(bid),
+        ask_px: px(ask),
+        ..row(venue, "MON/USDC", 1000.0)
+    }
+}
+
+#[tokio::test]
+async fn compact_quote_history_carries_what_the_chart_draws() {
+    // A power of two: the rows quoted against it recover it exactly.
+    const MID: f64 = 0.015625;
+    let s = server(FakeSource::new(sample_state()));
+    s.source.with(|d| {
+        d.history = vec![
+            QuoteSnapshot {
+                revision: Some(3),
+                ts: 1000.5,
+                ..quotes(
+                    10,
+                    vec![
+                        quoted("poe", MID, Some(-23.3078), Some(6.1521)),
+                        // one-sided, its ask exactly at the mid
+                        quoted("hanji", MID, None, Some(0.0)),
+                        // the same reference, two ulps away through its bps
+                        quoted("bybit", f64::from_bits(MID.to_bits() + 2), Some(-1.5), Some(1.5)),
+                        quoted("crystal", MID * 1.005, Some(-10.0), Some(10.0)),
+                    ],
+                )
+            },
+            QuoteSnapshot { ts: 1400.0, ..quotes(11, vec![]) },
+            QuoteSnapshot {
+                revision: Some(4),
+                ts: 1800.0,
+                ..quotes(12, vec![quoted("poe", MID, Some(-20.0), Some(5.0))])
+            },
+        ];
+    });
+    let (status, body) = get_json(&s.router, "/api/quotes/history?market=MON%2FUSDC&size=1000&format=compact").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body,
+        json!({ "frames": [
+            { "block": 10, "ts": 1000.5, "revision": 3, "mid": MID, "rows": [
+                ["poe", -233_078, 61_521], ["hanji", null, 0], ["bybit", -15_000, 15_000],
+                ["crystal", 399_500, 600_500, 500_000],
+            ] },
+            { "block": 11, "ts": 1400.0, "mid": null, "rows": [] },
+            { "block": 12, "ts": 1800.0, "revision": 4, "mid": MID, "rows": [["poe", -200_000, 50_000]] },
+        ] })
+    );
+    // Any other format, or one asked twice, is the full frames.
+    for format in ["", "&format=", "&format=full", "&format=COMPACT", "&format=compact&format=compact"] {
+        let (status, body) =
+            get_json(&s.router, &format!("/api/quotes/history?market=MON%2FUSDC&size=1000{format}")).await;
+        assert_eq!(status, 200);
+        let blocks: Vec<_> = body.as_array().expect(format).iter().map(|q| q["block"].clone()).collect();
+        assert_eq!((blocks, body[0]["rows"][0]["bidPx"].is_number()), (vec![json!(10), json!(11), json!(12)], true));
+    }
+}
+
+/// Brotli bytes the recorded Execution tab's minute of quote history may cost
+/// compact: 2.9 KB, measured 2026-12-19, where the same 199 frames in full are
+/// 34 KB before the telemetry the service keeps on each. The ceiling is ~12 KB,
+/// what a fresh connection's first congestion window carries in one round
+/// trip; the rest of it is room for more venues and busier minutes.
+const COMPACT_HISTORY_BUDGET: usize = 4_000;
+
+/// The recorded Execution tab's quote frames (`fixtures/execution-tab.json.gz`:
+/// the shadow run with all 11 venues, MON/USDC at $1,000) served as a quote
+/// history, compact: within its budget, every quoted side within 1e-8 of its
+/// price, every unquoted one null, and no row off its frame's mid. A field
+/// added to the compact form shows up here as bytes.
+#[tokio::test]
+async fn a_recorded_compact_quote_history_stays_within_its_byte_budget() {
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(&include_bytes!("fixtures/execution-tab.json.gz")[..])
+        .read_to_string(&mut text)
+        .unwrap();
+    let rec: Value = serde_json::from_str(&text).unwrap();
+    let frames: Vec<QuoteSnapshot> = rec["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["frame"]["message"]["ch"] == "quotes")
+        .map(|f| serde_json::from_value(f["frame"]["message"]["data"].clone()).unwrap())
+        .collect();
+    let s = server(FakeSource::new(sample_state()));
+    s.source.with(|d| d.history = frames.clone());
+    let uri = "/api/quotes/history?market=MON%2FUSDC&size=1000&format=compact";
+    let br = get(&s.router, uri, &[("accept-encoding", "br")]).await;
+    assert_eq!(br.header("content-encoding"), Some("br"));
+    assert!(br.body.len() <= COMPACT_HISTORY_BUDGET, "{} B over the {COMPACT_HISTORY_BUDGET} B budget", br.body.len());
+
+    let (_, body) = get_json(&s.router, uri).await;
+    let compact = body["frames"].as_array().unwrap();
+    assert_eq!(compact.len(), frames.len());
+    for (q, c) in frames.iter().zip(compact) {
+        assert_eq!((&c["block"], &c["ts"]), (&json!(q.block), &json!(q.ts)));
+        assert_eq!(c.get("revision").and_then(Value::as_u64), q.revision, "@{}", q.block);
+        let mid = c["mid"].as_f64().unwrap();
+        assert_eq!(c["rows"].as_array().unwrap().len(), q.rows.len());
+        for (r, c) in q.rows.iter().zip(c["rows"].as_array().unwrap()) {
+            assert_eq!(c.as_array().unwrap().len(), 3, "{} @{}: on its frame's mid", r.venue_id, q.block);
+            for (px, offset) in [(r.bid_px, &c[1]), (r.ask_px, &c[2])] {
+                match offset.as_i64() {
+                    Some(n) => assert!((mid * (1.0 + n as f64 / 1e8) / px - 1.0).abs() <= 1e-8, "{px} @{}", q.block),
+                    None => assert!(offset.is_null() && px <= 0.0, "{px} @{}", q.block),
+                }
+            }
+        }
+    }
 }
 
 #[tokio::test]

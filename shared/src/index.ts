@@ -429,6 +429,32 @@ export interface QuoteSnapshot {
   frame?: QuoteFrameTelemetry;
 }
 
+/** A compact quote history's prices per unit of relative price: offsets are
+ *  `(px / mid − 1) × 1e8`, in ten-thousandths of a bp. */
+export const COMPACT_QUOTE_SCALE = 1e8;
+
+/** `GET /api/quotes/history?format=compact`: one selection's frames as the
+ *  Execution chart reads them, and nothing else (the full frames are ~2.5 KB
+ *  each: block hash, frame telemetry, every row's flags, fee and vs-CEX bps). */
+export interface CompactQuoteHistory {
+  frames: CompactQuoteFrame[];
+}
+
+export interface CompactQuoteFrame {
+  block: number;
+  /** The chart's time: the frame's emission (`frame.emittedAt`). */
+  ts: number;
+  revision?: number;
+  /** The pair-terms mid every row's bps are quoted against; null while no row quotes a side. */
+  mid: number | null;
+  rows: CompactQuoteRow[];
+}
+
+/** Each side's offset from the frame's mid (`COMPACT_QUOTE_SCALE`), null for a
+ *  side the venue doesn't quote; `mid` only for a row quoted against a mid of
+ *  its own. */
+export type CompactQuoteRow = [venueId: string, bid: number | null, ask: number | null, mid?: number];
+
 export const QUOTE_CHART_WINDOW_MS = 60_000;
 export const QUOTE_STATS_WINDOW_MS = 300_000;
 export const QUOTE_STATS_REFRESH_MS = 5_000;

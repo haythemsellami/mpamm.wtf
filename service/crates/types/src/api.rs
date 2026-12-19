@@ -6,7 +6,7 @@
 
 use indexmap::IndexMap;
 use serde::de::Error as _;
-use serde::ser::SerializeStruct;
+use serde::ser::{SerializeSeq, SerializeStruct};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{DailyVolume, Fill, GasDay, QuoteRow, VenueMeta};
@@ -145,6 +145,115 @@ impl QuoteSnapshot {
             frame: None,
         }
     }
+}
+
+/// A compact quote history's prices per unit of relative price: offsets are
+/// `(px / mid − 1) × 1e8`, in ten-thousandths of a bp.
+pub const COMPACT_QUOTE_SCALE: f64 = 1e8;
+
+/// `GET /api/quotes/history?format=compact`: one selection's frames as the
+/// Execution chart reads them, and nothing else. The full frames repeat the
+/// block hash, the frame telemetry, every row's market, size, flags, fee and
+/// vs-exchange bps, and 17-digit floats, about 2.5 KB a frame; what the chart
+/// draws is each frame's block, time and revision and each row's bid and ask
+/// against the frame's reference mid.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CompactQuoteHistory {
+    pub frames: Vec<CompactQuoteFrame>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CompactQuoteFrame {
+    pub block: u64,
+    /// The chart's time: the frame's emission.
+    pub ts: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// The pair-terms mid of the frame's first row that quotes a side: one
+    /// reference is frozen per block, so it is every row's. None while no
+    /// row quotes.
+    pub mid: Option<f64>,
+    pub rows: Vec<CompactQuoteRow>,
+}
+
+/// `[venueId, bid, ask]`: each side's offset from the frame's mid
+/// (`COMPACT_QUOTE_SCALE`), null for a side the venue doesn't quote. A row
+/// quoted against a mid of its own carries that mid's offset fourth.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompactQuoteRow {
+    pub venue_id: String,
+    pub bid: Option<i64>,
+    pub ask: Option<i64>,
+    pub mid: Option<i64>,
+}
+
+impl Serialize for CompactQuoteRow {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let mut row = s.serialize_seq(Some(3 + usize::from(self.mid.is_some())))?;
+        row.serialize_element(&self.venue_id)?;
+        row.serialize_element(&self.bid)?;
+        row.serialize_element(&self.ask)?;
+        if let Some(mid) = self.mid {
+            row.serialize_element(&mid)?;
+        }
+        row.end()
+    }
+}
+
+impl CompactQuoteHistory {
+    /// Frames already holding only the selection's rows.
+    pub fn new(frames: &[QuoteSnapshot]) -> Self {
+        let frames = frames
+            .iter()
+            .map(|q| {
+                let ts = q.frame.as_ref().map_or(q.ts, |f| f.emitted_at);
+                CompactQuoteFrame::from_rows(q.block, ts, q.revision, q.rows.iter())
+            })
+            .collect();
+        CompactQuoteHistory { frames }
+    }
+}
+
+impl CompactQuoteFrame {
+    /// A frame from the selection's rows, borrowed from wherever the frame
+    /// is kept. Its mid is the first row's that recovers it well (a bid
+    /// within half of the mid, or an ask), else any row's; a row whose own
+    /// mid rounds to it (the same reference, an ulp or two apart through its
+    /// bps) carries none of its own.
+    pub fn from_rows<'a>(
+        block: u64,
+        ts: f64,
+        revision: Option<u64>,
+        rows: impl Iterator<Item = &'a QuoteRow> + Clone,
+    ) -> Self {
+        let mid = rows
+            .clone()
+            .filter(|r| r.bid_bps >= -5_000.0 || r.ask_px > 0.0)
+            .find_map(QuoteRow::reference_mid)
+            .or_else(|| rows.clone().find_map(QuoteRow::reference_mid));
+        let offset = |px: f64| mid.and_then(|mid| compact_offset(px, mid));
+        let rows = rows
+            .map(|r| CompactQuoteRow {
+                venue_id: r.venue_id.clone(),
+                bid: offset(r.bid_px),
+                ask: offset(r.ask_px),
+                mid: r.reference_mid().and_then(offset).filter(|&o| o != 0),
+            })
+            .collect();
+        CompactQuoteFrame { block, ts, revision, mid, rows }
+    }
+}
+
+/// A quoted price's offset from `mid`; None for an unquoted side. Clamped so
+/// that it decodes to a quoted side, above `-COMPACT_QUOTE_SCALE` (a price
+/// of zero: a depleted pool's bid comes close), and to an exact integer in
+/// the dashboard, at most `Number.MAX_SAFE_INTEGER` (an uncapped ask).
+fn compact_offset(px: f64, mid: f64) -> Option<i64> {
+    if !(px > 0.0 && px.is_finite()) {
+        return None;
+    }
+    let offset = ((px / mid - 1.0) * COMPACT_QUOTE_SCALE).round();
+    (!offset.is_nan()).then(|| offset.clamp(1.0 - COMPACT_QUOTE_SCALE, 9_007_199_254_740_991.0) as i64)
 }
 
 /// Equal-weight statistics of one venue's executable spreads.
@@ -581,6 +690,101 @@ mod tests {
         assert!(lean.get("frame").is_none());
         assert_eq!(lean["ts"], json!(100.0));
         round_trip::<QuoteSnapshot>(json!({ "block": 1, "monUsd": 0.02, "ts": 1, "rows": [] }));
+    }
+
+    /// A MON/USDC $1,000 row quoting `bid_px` and `ask_px` (0: unquoted),
+    /// its bps against `mid` as the venues compute them.
+    fn quoted(mid: f64, bid_px: f64, ask_px: f64) -> QuoteRow {
+        let bps = |px: f64| if px > 0.0 { (px / mid - 1.0) * 1e4 } else { 0.0 };
+        QuoteRow {
+            venue_id: "poe".into(),
+            market: "MON/USDC".into(),
+            size_usd: 1000.0,
+            bid_bps: bps(bid_px),
+            ask_bps: bps(ask_px),
+            bid_px,
+            ask_px,
+            spread_bps: 0.0,
+            filled_full: true,
+            one_sided: None,
+            fee_bps: 0.0,
+            cex_ask_bps: None,
+            cex_bid_bps: None,
+            ts: 0.0,
+        }
+    }
+
+    fn within(got: Option<f64>, want: f64, rel: f64) -> bool {
+        got.is_some_and(|got| (got / want - 1.0).abs() <= rel)
+    }
+
+    #[test]
+    fn a_deep_discount_bid_leaves_the_mid_to_the_ask() {
+        let mid = 0.0087;
+        // A depleted pool's bid, under an ulp of the mid: −10,000 bps, and
+        // `1 + bps / 1e4` is zero.
+        let depleted = quoted(mid, mid * 1e-18, mid * 1.002);
+        assert_eq!(depleted.bid_bps, -10_000.0);
+        assert!(within(depleted.reference_mid(), mid, 1e-15));
+        assert_eq!(quoted(mid, mid * 1e-18, 0.0).reference_mid(), None, "nothing else recovers it");
+        // Near it, `1 + bps / 1e4` keeps a digit: the bid's mid is off, the ask's is not.
+        let deep = quoted(mid, mid * 1e-15, mid * 1.002);
+        assert!(!within(Some(deep.bid_px / (1.0 + deep.bid_bps / 1e4)), mid, 1e-6));
+        assert!(within(deep.reference_mid(), mid, 1e-15));
+        // An ordinary bid comes first, as the chart reads it: here its ask
+        // was quoted against a reference a millionth above.
+        let ordinary = QuoteRow { ask_bps: (1.002 / 1.000_001 - 1.0) * 1e4, ..quoted(mid, mid * 0.998, mid * 1.002) };
+        assert!(within(ordinary.reference_mid(), mid, 1e-12));
+    }
+
+    #[test]
+    fn compact_frames_keep_the_chart_time_and_every_revision() {
+        let frame = |block: u64, revision: Option<u64>| QuoteSnapshot {
+            block_hash: Some("0xab".into()),
+            revision,
+            proposal_ts: Some(900.0),
+            block,
+            mon_usd: 0.03,
+            ts: 999.0,
+            rows: vec![],
+            frame: None,
+        };
+        let telemetry: QuoteFrameTelemetry = serde_json::from_value(json!({
+            "headSource": "ws", "headObservedAt": 900, "quoteStartedAt": 901, "quoteCompletedAt": 999, "emittedAt": 1000.5,
+            "durationMs": 98, "adapterMs": {}, "missingVenues": [], "coalescedBlocks": 0
+        }))
+        .unwrap();
+        // An ancestor's frames keep the revision they were quoted under.
+        let frames = [
+            QuoteSnapshot { frame: Some(telemetry), ..frame(10, Some(0)) },
+            frame(11, Some(0)),
+            frame(12, Some(1)),
+            frame(13, None),
+        ];
+        assert_eq!(
+            serde_json::to_value(CompactQuoteHistory::new(&frames)).unwrap(),
+            json!({ "frames": [
+                { "block": 10, "ts": 1000.5, "revision": 0, "mid": null, "rows": [] },
+                { "block": 11, "ts": 999.0, "revision": 0, "mid": null, "rows": [] },
+                { "block": 12, "ts": 999.0, "revision": 1, "mid": null, "rows": [] },
+                { "block": 13, "ts": 999.0, "mid": null, "rows": [] },
+            ] })
+        );
+    }
+
+    #[test]
+    fn compact_offsets_decode_to_quoted_sides_and_exact_integers() {
+        let mid = 0.0087;
+        let rows = [
+            // a depleted pool's bid alone: rounded, its offset is −1e8, a price of zero
+            quoted(mid, mid * 1e-15, 0.0),
+            // an uncapped ask, beyond a JavaScript number's exact integers
+            quoted(mid, mid * 0.998, mid * 1e9),
+        ];
+        let f = CompactQuoteFrame::from_rows(7, 1.0, None, rows.iter());
+        assert_eq!(f.mid, rows[1].reference_mid(), "the mid of the row that recovers it well");
+        assert_eq!((f.rows[0].bid, f.rows[0].ask), (Some(-99_999_999), None));
+        assert_eq!((f.rows[1].bid, f.rows[1].ask, f.rows[1].mid), (Some(-200_000), Some(9_007_199_254_740_991), None));
     }
 
     #[test]

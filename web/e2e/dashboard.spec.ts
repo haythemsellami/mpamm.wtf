@@ -198,7 +198,7 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   await page.getByRole('button', { name: /EXECUTION$/ }).click();
   const replay = await (await replayResponse).json();
   const stats = await (await statsResponse).json();
-  const duringAbsence = replay.filter((q: { block: number }) => q.block > firstBlock && q.block <= firstBlock + 8);
+  const duringAbsence = replay.frames.filter((q: { block: number }) => q.block > firstBlock && q.block <= firstBlock + 8);
   expect(duringAbsence.map((q: { block: number }) => q.block)).toEqual(Array.from({ length: 8 }, (_, i) => firstBlock + i + 1));
   expect(stats.windowMs).toBe(300_000);
   const reference = stats.rows.find((row: { venueId: string }) => row.venueId === 'bybit');
