@@ -40,11 +40,19 @@ setting. What the proxy must do:
   over plain HTTP. The service sends `X-Accel-Buffering: no` and `Cache-Control: no-cache,
   no-transform`, and a `: keepalive` comment every 15 s.
 - **Leave REST and the dashboard's files as the service sends them.** The service
-  compresses them itself (Brotli or gzip at quality 4: REST answers from 1 KB, the
-  dashboard's files except images, never the SSE route). REST answers carry a weak `ETag`
-  and, where a route needs one, their own `Cache-Control`; the dashboard's files carry
-  `Last-Modified` only. The stream compresses its own frames, once per topic
-  (`mpamm.v2.gzip`).
+  compresses them itself: REST answers from 1 KB with Brotli or gzip at quality 4 (never
+  the SSE route), and the dashboard's files from the Brotli 11 and gzip 9 copies that
+  `npm run build` writes beside them (`.br`, `.gz`), or at quality 4 for a text file
+  without one, from 256 B. Images, video and audio are never compressed: they are
+  compressed already, and a video keeps its `Accept-Ranges`. REST answers carry a weak
+  `ETag` and, where a route needs one, their own `Cache-Control`. The dashboard's
+  content-hashed files (`/assets/*`) carry `Cache-Control: public, max-age=31536000,
+  immutable`, so browsers and any cache in front keep them for a year, and any other path
+  under `/assets` is a `404`. Everything else of the dashboard (`index.html`, which also
+  answers the app's own routes, and the root files such as `favicon.svg`, `og.png` and
+  the tour's videos) carries `Cache-Control: no-cache` with its `Last-Modified`, so it is
+  revalidated (a `304` while unchanged). The stream compresses its own frames, once per
+  topic (`mpamm.v2.gzip`).
 - **Add HSTS.** The service sends no `Strict-Transport-Security`; `mpamm.wtf` already sends
   `max-age=31536000; includeSubDomains`, so the proxy must send the same before the name
   moves.

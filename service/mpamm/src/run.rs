@@ -496,16 +496,11 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         let mut app = mpamm_api::router(source.clone());
         if let Some(dist) = &s.web_dist {
             // The dashboard, same-origin with its API (unknown paths are the
-            // app's own routes). Only the files are compressed here: the API
-            // compresses its own answers (Brotli 4 from 1 KB, never the SSE
-            // route), and a layer over the whole app compressed the ones it
-            // leaves as they are at the default level (Brotli 11).
-            let files = tower_http::compression::Compression::new(
-                tower_http::services::ServeDir::new(dist)
-                    .fallback(tower_http::services::ServeFile::new(dist.join("index.html"))),
-            )
-            .quality(tower_http::compression::CompressionLevel::Precise(4));
-            app = app.fallback_service(files);
+            // app's own routes). It compresses its own files, as the API does
+            // its answers (Brotli 4 from 1 KB, never the SSE route): a layer
+            // over the whole app compressed the ones the API leaves as they
+            // are at the default level (Brotli 11).
+            app = app.fallback_service(mpamm_api::dashboard(dist));
             tracing::info!("serving the dashboard from {}", dist.display());
         }
         let listener = match tokio::net::TcpListener::bind(s.http).await {

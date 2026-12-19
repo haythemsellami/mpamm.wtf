@@ -14,6 +14,9 @@
 //!   stream, and the venue registry rides only the first state message: the
 //!   stream fans out to every open tab several times a second, so every byte
 //!   in a frame is multiplied by that.
+//! - The built dashboard ([`dashboard`]): Vite's content-hashed files cached
+//!   for a year, everything else revalidated, text sent as the build's
+//!   Brotli and gzip copies.
 //!
 //! The service plugs its data in through [`ApiSource`]; [`testing::FakeSource`]
 //! drives the tests and the `fake` example.
@@ -28,6 +31,7 @@ use mpamm_types::{
 };
 use tokio::sync::{broadcast, watch};
 
+mod dashboard;
 mod encoded;
 mod etag;
 mod gateway;
@@ -40,6 +44,7 @@ pub mod testing;
 pub mod topics;
 mod ws;
 
+pub use dashboard::dashboard;
 pub use encoded::EncodedSnapshot;
 pub use gateway::StreamMetrics;
 pub use health::{health_body, quote_frame};

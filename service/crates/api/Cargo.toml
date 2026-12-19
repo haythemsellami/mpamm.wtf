@@ -19,12 +19,14 @@ form_urlencoded = "1"
 futures-util = { workspace = true }
 hex = "0.4"
 indexmap = { workspace = true }
+# The table ServeDir types files by (a 304 carries no type).
+mime_guess = "2"
 parking_lot = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
 tokio = { workspace = true, features = ["macros"] }
-tower-http = { version = "0.6", features = ["compression-br", "compression-gzip", "compression-deflate", "cors"] }
+tower-http = { version = "0.6", features = ["compression-br", "compression-gzip", "compression-deflate", "cors", "fs"] }
 tracing = { workspace = true }
 uuid = { version = "1", features = ["v4"] }
 
@@ -38,5 +40,4 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 tokio-tungstenite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["fs"] }
 tracing-subscriber = { workspace = true }

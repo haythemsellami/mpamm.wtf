@@ -482,9 +482,7 @@ async fn main() -> std::io::Result<()> {
     // WEB_DIST serves the built dashboard same-origin, as the service does:
     // the dashboard's Playwright suite runs against this (web/playwright.config.ts).
     if let Some(dist) = std::env::var_os("WEB_DIST").map(std::path::PathBuf::from) {
-        let files = tower_http::services::ServeDir::new(&dist)
-            .fallback(tower_http::services::ServeFile::new(dist.join("index.html")));
-        app = app.fallback_service(files);
+        app = app.fallback_service(mpamm_api::dashboard(&dist));
     }
     axum::serve(listener, app).await
 }
