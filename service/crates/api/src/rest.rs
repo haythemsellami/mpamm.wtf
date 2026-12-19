@@ -260,11 +260,15 @@ async fn health(State(app): State<App>) -> Response {
 }
 
 /// The quote head without rows: what `/api/bootstrap` and
-/// `/api/markets?quotes=0` carry in place of a quote frame.
-fn quote_head(state: &MarketState, now: f64) -> QuoteSnapshot {
+/// `/api/markets?quotes=0` carry in place of a quote frame. It carries the
+/// newest frame's revision (none before the first frame): a client asks for
+/// the quote history and statistics beside bootstrap and keeps only answers
+/// of the revision it holds, so a head without it reads as revision 0 and
+/// throws both away once a replacement has moved the service past 0.
+fn quote_head(state: &MarketState, revision: Option<u64>, now: f64) -> QuoteSnapshot {
     QuoteSnapshot {
         block_hash: None,
-        revision: None,
+        revision,
         proposal_ts: None,
         block: state.block,
         mon_usd: state.mon_usd,
@@ -285,7 +289,7 @@ async fn bootstrap(State(app): State<App>, RawQuery(raw): RawQuery) -> Response 
     }
     let mut state = app.source.state();
     state.notes = None;
-    let quotes = quote_head(&state, app.now());
+    let quotes = quote_head(&state, app.source.quote_revision(), app.now());
     let volume = if q.single("volume") == Some("1") { app.source.volume() } else { vec![] };
     let body = MarketsResponse { state, quotes, fills: vec![], volume };
     with_header(ok(&body), header::CACHE_CONTROL, "no-store")
@@ -316,7 +320,7 @@ async fn markets(State(app): State<App>, RawQuery(raw): RawQuery) -> Response {
         state.notes = None;
     }
     let body = MarketsResponse {
-        quotes: quotes.unwrap_or_else(|| quote_head(&state, app.now())),
+        quotes: quotes.unwrap_or_else(|| quote_head(&state, app.source.quote_revision(), app.now())),
         state,
         fills: if off("fills") { vec![] } else { app.source.recent_fills() },
         volume: if off("volume") { vec![] } else { app.source.volume() },

@@ -185,8 +185,46 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
   // the reseed effect can never append new-pair prices onto old-pair samples
   // (the mixed-buffer scale flicker).
   const seedKeyRef = useRef('');
-  const seedFetchRef = useRef<{ key: string; revision: number } | null>(null);
+  const seedFetchRef = useRef<{ key: string; revision: number | null } | null>(null);
   const recentQuotesRef = useRef<QuoteSnapshot[]>([]);
+  // The revision of the quotes this page holds: null until bootstrap or the
+  // stream has delivered some, on mount and after a drop. Execution asks for
+  // its history and statistics beside bootstrap and checks each answer
+  // against that revision once there is one: taking the unknown revision for
+  // 0 threw both answers away whenever the service was past 0, and asked
+  // again only once the stream had said so.
+  const knownRevision = () => quotesRef.current ? quotesRef.current.revision ?? 0 : null;
+  // History waits for a registry too: merged before one, it keys no buffer,
+  // and the registry's re-key asks for it again.
+  const seedRevision = () => idsRef.current.length ? knownRevision() : null;
+  // `whenKnown(read)` resolves with what `read` returns once that is not
+  // null, reading again whenever quotes or a registry arrive (`wake`).
+  const revisionWaitersRef = useRef<(() => void)[]>([]);
+  const wake = () => { for (const resume of revisionWaitersRef.current.splice(0)) resume(); };
+  const whenKnown = async (read: () => number | null): Promise<number> => {
+    for (;;) {
+      const revision = read();
+      if (revision !== null) return revision;
+      await new Promise<void>((resume) => { revisionWaitersRef.current.push(resume); });
+    }
+  };
+  // Moves when the statistics must be asked for again: on a drop and on the
+  // reconnect after it, and on quotes of a revision other than the last one
+  // held (a replacement, also one made during a drop). Neither the first
+  // connect nor learning the revision on load moves it, so the statistics
+  // asked for beside bootstrap are kept.
+  const [quoteEpoch, setQuoteEpoch] = useState(0);
+  const lastRevisionRef = useRef<number | null>(null);
+  const takeQuotes = (q: QuoteSnapshot) => {
+    quotesRef.current = q;
+    const revision = q.revision ?? 0;
+    if (lastRevisionRef.current !== null && lastRevisionRef.current !== revision) {
+      seedFetchRef.current = null;
+      setQuoteEpoch((e) => e + 1);
+    }
+    lastRevisionRef.current = revision;
+    wake();
+  };
   const keyOf = () => `${selRef.current.pair}|${selRef.current.size}`;
   const pushSnapshot = (q: QuoteSnapshot) => {
     const previous = recentQuotesRef.current.at(-1);
@@ -196,7 +234,7 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
       seriesRef.current = {};
       seedFetchRef.current = null;
     }
-    quotesRef.current = q;
+    takeQuotes(q);
     if (selRef.current.tab !== 'exec') return;
     if (seedKeyRef.current !== keyOf()) reseed(); // sync re-key — mixed buffers impossible
     const recent = recentQuotesRef.current;
@@ -210,47 +248,68 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
     appendQuoteSnapshot(seriesRef.current, idsRef.current, q, pair, size, QUOTE_WINDOW_MS, QUOTE_SAMPLE_MAX);
   };
 
+  // What the buffers were last keyed to, by a re-key or a history merge:
+  // selection, registry and revision. Bootstrap and a new registry or
+  // revision re-key them only when it differs, so a history merged before
+  // they land is kept.
+  const seededRef = useRef('');
+  const seedTag = () => `${keyOf()}|${idsRef.current.join(',')}|${knownRevision()}`;
+  // Mutate the buffers IN PLACE (keep the seriesRef object references
+  // stable) so `d.series` — captured in the api memo — can never point at a stale
+  // pre-reseed object. Clear every buffer and drop de-registered venues, for
+  // the caller to refill, and record what they are now keyed to.
+  const keyBuffers = () => {
+    const S = seriesRef.current, ids = idsRef.current;
+    for (const id of ids) { const s = (S[id] ??= { points: [] }); s.points.length = 0; }
+    for (const id of Object.keys(S)) if (!ids.includes(id)) delete S[id];
+    seededRef.current = seedTag();
+    return S;
+  };
   // Re-key the canvas buffers to the selected pair/size. Seed only the one real
   // current frame while history loads — fabricating a flat minute would hide
   // both a young server and missing blocks.
   const reseed = () => {
     if (selRef.current.tab !== 'exec') return;
     const q = quotesRef.current;
-    const ids = idsRef.current;
     if (seedKeyRef.current !== keyOf()) recentQuotesRef.current = [];
     seedKeyRef.current = keyOf();
-    // Mutate the buffers IN PLACE (keep the seriesRef object references
-    // stable) so `d.series` — captured in the api memo — can never point at a stale
-    // pre-reseed object. Clear every buffer, drop de-registered venues, then refill.
-    const S = seriesRef.current;
-    for (const id of ids) { const s = (S[id] ??= { points: [] }); s.points.length = 0; }
-    for (const id of Object.keys(S)) if (!ids.includes(id)) delete S[id];
+    const S = keyBuffers();
     if (q) {
       const { pair, size } = selRef.current;
-      appendQuoteSnapshot(S, ids, q, pair, size, QUOTE_WINDOW_MS, QUOTE_SAMPLE_MAX);
+      appendQuoteSnapshot(S, idsRef.current, q, pair, size, QUOTE_WINDOW_MS, QUOTE_SAMPLE_MAX);
     }
     void seedFromHistory(seedKeyRef.current);
   };
 
   // replace the flat pre-fill with the server's retained real quote ticks for
   // this (pair, size). Stale-guarded: a slow response for a pair the user has
-  // already left is discarded (seedKey moved on).
+  // already left is discarded (seedKey moved on). A request sent before the
+  // revision was known stands for whichever it turns out to be, and its answer
+  // is checked when it lands. One that lands before this page holds a
+  // registry and quotes waits for both, as the statistics wait for the
+  // revision; while it is out, a re-key asks for nothing.
   const seedFromHistory = async (key: string) => {
     if (selRef.current.tab !== 'exec') return;
-    const revision = quotesRef.current?.revision ?? 0;
-    if (seedFetchRef.current?.key === key && seedFetchRef.current.revision === revision) return;
+    const revision = knownRevision();
+    const pending = seedFetchRef.current;
+    if (pending?.key === key && (pending.revision === revision || pending.revision === null)) return;
     const request = { key, revision };
     seedFetchRef.current = request;
     try {
       const [pair, sizeS] = key.split('|');
       const hist = await fetchQuoteHistory(pair, Number(sizeS));
+      const current = await whenKnown(seedRevision);
       if (seedFetchRef.current !== request || selRef.current.tab !== 'exec' || seedKeyRef.current !== key || !hist.length
-        || (quotesRef.current?.revision ?? 0) !== revision) return;
+        || (revision !== null && current !== revision)) return;
       // REST can observe a replacement before the stream. Only merge a
       // matching snapshot; its valid ancestors may carry earlier revisions.
-      if (hist.reduce((latest, q) => Math.max(latest, q.revision ?? 0), 0) !== revision) return;
-      const S = seriesRef.current;
-      for (const id of idsRef.current) { const s = (S[id] ??= { points: [] }); s.points.length = 0; }
+      const latest = hist.reduce((max, q) => Math.max(max, q.revision ?? 0), 0);
+      if (latest !== current) {
+        // Sent before the revision was known, and answered from an older one.
+        if (revision === null && latest < current) { seedFetchRef.current = null; void seedFromHistory(key); }
+        return;
+      }
+      const S = keyBuffers();
       // Live frames can arrive while REST is in flight. Prefer those frames
       // at the same block and retain every newer one when rebuilding buffers.
       // Server invalidation already removed replaced descendants. Older
@@ -271,6 +330,7 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
   // appear/disappear at runtime are handled without hardcoding.
   const adoptVenues = (venues: VenueMeta[]) => {
     idsRef.current = venues.map((v) => v.id);
+    wake();
     setUi((s) => {
       const next = { ...s.venueToggles };
       let changed = false;
@@ -331,7 +391,7 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
         // `tail` its ABSENCE wins too: the field is present only while the fill
         // tail is behind, so a spread alone would resurrect the snapshot's.
         setState((previous) => previous && previous.block > m.state.block ? { ...m.state, ...previous, venues: m.state.venues, tail: previous.tail } : m.state);
-        if (!quotesRef.current) { setQuotes(m.quotes); quotesRef.current = m.quotes; }
+        if (!quotesRef.current) { setQuotes(m.quotes); takeQuotes(m.quotes); }
         if (ui.tab === 'volume') setVolume(m.volume);
         snapshotLoaded.v = true;
         adoptVenues(m.state.venues ?? []);
@@ -342,7 +402,9 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
         const buffered = pendingFills.current;
         if (ui.tab === 'markouts') setFills((previous) => buffered.reduce((acc, f) => upsertFill(acc, f),
           hist === null ? previous : [...hist].reverse()));
-        if (ui.tab === 'exec') reseed();
+        // Re-key the buffers to this registry and revision unless the stream
+        // or a merged history has keyed them to both already.
+        if (ui.tab === 'exec' && seededRef.current !== seedTag()) reseed();
         setFrame((f) => f + 1);
         loaded = true;
       } catch {
@@ -416,12 +478,16 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
         lateRef.current = null;
         setLate([]);
         // A new connection must request fresh history, even when the previous
-        // request is pending. Pre-drop frames may belong to a replaced branch.
+        // request is pending, and re-key the buffers even to the registry and
+        // revision they hold. Pre-drop frames may belong to a replaced branch.
         seedFetchRef.current = null;
+        seededRef.current = '';
         recentQuotesRef.current = [];
+        setQuoteEpoch((e) => e + 1);
       }
       if (s === 'live' && wasDropped.v) {
         wasDropped.v = false;
+        setQuoteEpoch((e) => e + 1);
         loadSnapshot();
         if (ui.tab === 'volume') loadGas();
       }
@@ -460,8 +526,11 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
 
   // Five-minute statistics belong to the collector, so page visits never
   // reset the window. Poll only the visible selection; a slow response cannot
-  // replace a newer selection, reconnect, or proposal revision.
-  const quoteRevision = quotes?.revision ?? 0;
+  // replace a newer selection, reconnect, or proposal revision. An answer
+  // that lands before this page knows its revision waits for it: on load it
+  // races bootstrap, which is no bigger. Learning the revision asks for no
+  // statistics, so one asked for before it and answered from an older
+  // revision is asked for again at once, as the history is.
   useEffect(() => {
     setQuoteStats(null);
     if (ui.tab !== 'exec' || chartOnly) return;
@@ -471,9 +540,15 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
       if (document.hidden || loading) return;
       loading = true;
       try {
-        const stats = await fetchQuoteStats(ui.pair, ui.size);
+        const sent = knownRevision();
+        let stats = await fetchQuoteStats(ui.pair, ui.size);
+        let revision = await whenKnown(knownRevision);
+        if (active && sent === null && stats.revision < revision) {
+          stats = await fetchQuoteStats(ui.pair, ui.size);
+          revision = await whenKnown(knownRevision);
+        }
         if (active) setQuoteStats(stats.market === ui.pair && stats.sizeUsd === ui.size
-          && stats.revision === (quotesRef.current?.revision ?? 0) ? stats : null);
+          && stats.revision === revision ? stats : null);
       } catch { if (active) setQuoteStats(null); }
       finally { loading = false; }
     };
@@ -481,7 +556,7 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
     const id = setInterval(() => { void load(); }, QUOTE_STATS_REFRESH_MS);
     document.addEventListener('visibilitychange', load);
     return () => { active = false; clearInterval(id); document.removeEventListener('visibilitychange', load); };
-  }, [ui.tab, ui.pair, ui.size, conn, quoteRevision]);
+  }, [ui.tab, ui.pair, ui.size, quoteEpoch]);
 
   // server-side leaderboard aggregates: fetch on tab entry + window change, then
   // poll every 30s while the tab is open (fills stream live, aggregates don't).
@@ -523,7 +598,16 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
     if (ui.tab !== 'exec') return;
     reseed(); setFrame((f) => f + 1);
     /* eslint-disable-next-line */
-  }, [ui.tab, ui.pair, ui.size, baselineOn, quoteRevision, venueIds(state).join(',')]);
+  }, [ui.tab, ui.pair, ui.size, baselineOn]);
+  // A new registry or quote revision re-keys them too, unless bootstrap, the
+  // stream or a merged history has keyed them to it already: a second re-key
+  // would throw away a history merged in between and ask for it again.
+  const quoteRevision = quotes?.revision ?? 0;
+  useEffect(() => {
+    if (ui.tab !== 'exec' || seededRef.current === seedTag()) return;
+    reseed(); setFrame((f) => f + 1);
+    /* eslint-disable-next-line */
+  }, [quoteRevision, venueIds(state).join(',')]);
 
   const venues = state?.venues ?? [];
   const { displayVenues, baselines, references, reference, venuesById } = useMemo(() => {

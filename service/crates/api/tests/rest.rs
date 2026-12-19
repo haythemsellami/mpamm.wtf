@@ -123,6 +123,26 @@ async fn bootstrap_waits_for_history_then_serves_state_without_notes() {
     assert_eq!(body["volume"], json!([]));
 }
 
+/// A page asks for the quote history and statistics beside bootstrap and
+/// keeps only those of the revision the head names, so the head carries the
+/// newest frame's, 0 included. Still no rows, and no complete frame waited for.
+#[tokio::test]
+async fn the_quote_head_carries_the_newest_frames_revision() {
+    let s = server(FakeSource::new(busy_state()));
+    for revision in [1, 0] {
+        s.source.with(|d| {
+            d.quotes =
+                QuoteSnapshot { revision: Some(revision), ..quotes(12_344, vec![row("poe", "MON/USDC", 1000.0)]) };
+            d.full_quotes_unavailable = true;
+        });
+        let head = json!({ "revision": revision, "block": 12_345, "monUsd": 0.024, "ts": NOW as f64, "rows": [] });
+        for path in ["/api/bootstrap", "/api/markets?quotes=0"] {
+            let (status, body) = get_json(&s.router, path).await;
+            assert_eq!((status.as_u16(), &body["quotes"]), (200, &head), "{path}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn markets_serves_the_full_snapshot_notes_and_frame_included() {
     let s = server(FakeSource::new(busy_state()));

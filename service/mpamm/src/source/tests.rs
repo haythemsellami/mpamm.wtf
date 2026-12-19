@@ -291,6 +291,29 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     assert_eq!(s, 200);
     assert_eq!(stats["rows"].as_array().unwrap().len(), 2, "poe and bybit spreads");
 
+    // A page asks for the history and statistics beside bootstrap and keeps
+    // them only at the revision bootstrap's head names. A second proposal at
+    // the framed height moves all three to revision 1 together.
+    async fn revisions(router: &axum::Router) -> (Value, Vec<Value>, Value) {
+        let (_, boot) = get(router, "/api/bootstrap").await;
+        let (_, hist) = get(router, "/api/quotes/history?market=MON%2FUSDC&size=1000").await;
+        let (_, stats) = get(router, "/api/quotes/stats?market=MON%2FUSDC&size=1000").await;
+        assert_eq!(boot["quotes"]["rows"], json!([]), "the head, not a frame");
+        let hist = hist.as_array().unwrap().iter().map(|q| q["revision"].clone()).collect();
+        (boot["quotes"]["revision"].clone(), hist, stats["revision"].clone())
+    }
+    assert_eq!(revisions(&router).await, (json!(0), vec![json!(0)], json!(0)));
+    for venue in ["bybit", "poe"] {
+        let mut replacement = (*answer(venue, 20, vec![row(venue)])).clone();
+        replacement.block_ref.hash = [0xee; 32];
+        engine.published.send(Arc::new(replacement)).unwrap();
+    }
+    match next(&mut rx, "quotes").await {
+        StreamMessage::Quotes(q) => assert_eq!((q.block, q.revision), (20, Some(1))),
+        m => panic!("{m:?}"),
+    }
+    assert_eq!(revisions(&router).await, (json!(1), vec![json!(1)], json!(1)));
+
     let (s, volume) = get(&router, "/api/volume").await;
     assert_eq!(s, 200);
     assert_eq!(volume.as_array().unwrap().last().unwrap()["byVenue"]["poe"]["swaps"], 2);

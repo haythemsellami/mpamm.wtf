@@ -90,6 +90,13 @@ pub trait ApiSource: Send + Sync + 'static {
     /// The latest quote frame, possibly a deadline frame some venue missed.
     fn quotes(&self) -> QuoteSnapshot;
 
+    /// The latest quote frame's revision, none before the first frame: what
+    /// the quote head on `/api/bootstrap` and `/api/markets?quotes=0`
+    /// carries. A source that holds the frame reads it without a copy.
+    fn quote_revision(&self) -> Option<u64> {
+        self.quotes().revision
+    }
+
     /// A quote topic's snapshot, sent when it is subscribed: every venue's
     /// latest rows for one market and size under the newest frame's head,
     /// so a selection no frame carried opens with every venue's rows, not

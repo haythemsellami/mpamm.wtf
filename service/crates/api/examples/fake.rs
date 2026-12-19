@@ -6,10 +6,12 @@
 //! cargo run -p mpamm-api --example fake -- 8890    # another port
 //! npm -w web run dev                               # proxies /api and /stream to 8787
 //! WEB_DIST=../web/dist cargo run -p mpamm-api --example fake   # serves the built app too
+//! QUOTE_REVISION=1 cargo run -p mpamm-api --example fake       # every frame at revision 1, past a replacement
 //! ```
 //!
-//! Quotes every 300 ms for a handful of markets (their rolling statistics
-//! with a fixed LAG per venue), state each second, depth
+//! Quotes every 300 ms for a handful of markets, 35 s of them retained
+//! already at boot (their rolling statistics with a fixed LAG per venue),
+//! state each second, depth
 //! curves, a fill every second or so (with markouts and curves), 30 days of
 //! volume and gas (estimated up to a cutover 12 days back, exact after it,
 //! today's burning a little every tick), and leaderboards and markout curves
@@ -31,6 +33,9 @@ use mpamm_types::{
 };
 
 const TICK_MS: u64 = 300;
+/// The quote frames retained at boot, as a service that has run a while
+/// retains a minute of them: a page opened at once loads a chart history.
+const HISTORY_MS: u64 = 35_000;
 const DAY_MS: f64 = 86_400_000.0;
 /// Days back to the cutover to exact gas, as a migrated database has it:
 /// sampled estimates before, a mixed cutover day, exact gas after.
@@ -153,7 +158,14 @@ fn quote_bps(m: &Model, size: f64, skew: f64) -> Option<(f64, f64)> {
     })
 }
 
-fn quotes_frame(rng: &mut Rng, mids: &BTreeMap<&str, f64>, block: u64, now: f64, sizes: &[f64]) -> QuoteSnapshot {
+fn quotes_frame(
+    rng: &mut Rng,
+    mids: &BTreeMap<&str, f64>,
+    block: u64,
+    now: f64,
+    sizes: &[f64],
+    revision: Option<u64>,
+) -> QuoteSnapshot {
     let mut rows = Vec::new();
     // Every sixth block one venue misses its deadline, as real ones do: the
     // dashboard keeps its last rows, greyed, for up to 3 blocks.
@@ -203,7 +215,7 @@ fn quotes_frame(rng: &mut Rng, mids: &BTreeMap<&str, f64>, block: u64, now: f64,
     }
     QuoteSnapshot {
         block_hash: Some(format!("0x{}", rng.hex(64))),
-        revision: None,
+        revision,
         proposal_ts: Some((now - 60.0).round()),
         block,
         mon_usd: mids["MON"],
@@ -346,6 +358,7 @@ fn aggregate(source: &FakeSource, curves: &BTreeMap<String, Vec<Option<f64>>>, n
 async fn main() -> std::io::Result<()> {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
     let port: u16 = std::env::args().nth(1).and_then(|p| p.parse().ok()).unwrap_or(8787);
+    let revision: Option<u64> = std::env::var("QUOTE_REVISION").ok().and_then(|r| r.parse().ok());
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ now_ms() as u64);
     let mut mids: BTreeMap<&str, f64> =
         [("MON", 0.024), ("BTC", 95_000.0), ("ETH", 3_500.0), ("XAUt", 2_650.0), ("SPYx", 590.0)].into();
@@ -408,12 +421,17 @@ async fn main() -> std::io::Result<()> {
         })
         .collect();
     gas.push(GasDay { utc_day: utc_day(now), by_venue, partial: true, approx: vec![] });
-    let first = quotes_frame(&mut rng, &mids, block, now, &sizes);
+    // The frames retained at boot, up to the one served first.
+    let history: Vec<QuoteSnapshot> = (0..=HISTORY_MS / TICK_MS)
+        .rev()
+        .map(|back| quotes_frame(&mut rng, &mids, block - back, now - (back * TICK_MS) as f64, &sizes, revision))
+        .collect();
     source.with(|d| {
         d.volume = volume;
         d.gas = GasResponse::from_days(gas);
         d.fills = fills;
-        d.quotes = first;
+        d.quotes = history[history.len() - 1].clone();
+        d.history = history;
         // As the service would estimate them; Metric's correlation is too
         // weak to read, so the legend shows both kinds of cell.
         d.lag_ms = [("poe", 400.0), ("clober-vault", 1_300.0), ("uniswap-v4", 850.0)]
@@ -436,7 +454,7 @@ async fn main() -> std::io::Result<()> {
             for m in mids.values_mut() {
                 *m *= 1.0 + rng.normal() * 0.0002;
             }
-            let quotes = quotes_frame(&mut rng, &mids, block, now, &sizes);
+            let quotes = quotes_frame(&mut rng, &mids, block, now, &sizes, revision);
             source.with(|d| {
                 d.quotes = quotes.clone();
                 d.history.push(quotes.clone());

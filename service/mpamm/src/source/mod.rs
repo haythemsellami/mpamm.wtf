@@ -921,6 +921,10 @@ impl ApiSource for ServiceSource {
         self.live.lock().quotes.clone()
     }
 
+    fn quote_revision(&self) -> Option<u64> {
+        self.live.lock().quotes.revision
+    }
+
     /// Every venue's latest row for the selection, the exchanges' included
     /// (the engine's board: a watched selection's from the newest frame, any
     /// other's from the background), under the newest frame's head; before

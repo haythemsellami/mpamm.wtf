@@ -242,6 +242,10 @@ impl ApiSource for FakeSource {
         quotes
     }
 
+    fn quote_revision(&self) -> Option<u64> {
+        self.data.lock().quotes.revision
+    }
+
     async fn full_quotes(&self) -> Result<QuoteSnapshot, SourceError> {
         let d = self.data.lock();
         if d.full_quotes_unavailable {

@@ -1,7 +1,9 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
-import { topicKey, type DailyVolume, type GasResponse, type MarketsResponse, type StreamEnvelope, type StreamTopic } from '@mpamm/shared';
+import { QUOTE_STATS_REFRESH_MS, topicKey, type CompactQuoteHistory, type DailyVolume, type GasResponse, type MarketsResponse, type QuoteStatsResponse, type StreamEnvelope, type StreamTopic } from '@mpamm/shared';
 
 const health = async (page: Page) => (await (await page.request.get('/api/health')).json()).stream;
+/** The second fake (playwright.config.ts): every frame at revision 1, as the service serves once a proposal was replaced. */
+const REVISION_1_ORIGIN = 'http://127.0.0.1:8895';
 test.beforeEach(async ({ context }) => {
   await context.addInitScript(() => { try { localStorage.setItem('pamm-tour-dismissed', '1'); } catch {} });
 });
@@ -293,6 +295,49 @@ test('the burn chart marks estimated days with ≈ and where exact gas begins', 
   await expect(tip).toContainText(days[first]);
   await expect(tip).toContainText('MON');
   await expect(tip).not.toContainText('≈');
+});
+
+test('a cold Execution load past a replacement asks once for its history and statistics and shows both', async ({ context, page }) => {
+  const requests: { path: string; at: number }[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname === '/api/quotes/history' || pathname === '/api/quotes/stats') requests.push({ path: pathname, at: Date.now() });
+  });
+  const answer = (path: string) => page.waitForResponse((response) => new URL(response.url()).pathname === path && response.ok());
+  const [bootstrap, history, stats] = [answer('/api/bootstrap'), answer('/api/quotes/history'), answer('/api/quotes/stats')];
+  await page.goto(`${REVISION_1_ORIGIN}/`);
+  const head = (await (await bootstrap).json() as MarketsResponse).quotes;
+  expect(head).toMatchObject({ revision: 1, rows: [] });
+  const { frames } = await (await history).json() as CompactQuoteHistory;
+  expect(new Set(frames.map((q) => q.revision))).toEqual(new Set([1]));
+  const summary = await (await stats).json() as QuoteStatsResponse;
+  expect(summary.revision).toBe(1);
+  const n = summary.rows.find((row) => row.venueId === 'bybit')!.n;
+  await expect.poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n'))).toBeGreaterThanOrEqual(n);
+  // A crosshair 20 s back, before the page opened: the legend reads the
+  // venue's quote there from the history drawn, and a dash without one. Only
+  // once the stream has drawn a few frames: before the chart first draws, its
+  // plot has no size, and the legend shows the live row. The plot spans the
+  // canvas less 10 px on the left and the price axis (58 px or more) on the right.
+  const quoteBack20s = async (p: Page) => {
+    const block = async () => Number(await p.locator('[data-quote-block]').getAttribute('data-quote-block'));
+    await expect(p.locator('[data-quote-block]')).toHaveAttribute('data-quote-block', /^\d+$/);
+    const from = await block();
+    await expect.poll(block).toBeGreaterThan(from + 3);
+    const chart = (await p.locator('canvas[data-quote]').boundingBox())!;
+    await p.mouse.move(chart.x + 10 + (chart.width - 80) * 2 / 3, chart.y + chart.height / 2);
+    return p.locator('[data-legend-venue="poe"] > div').nth(1);
+  };
+  await expect(await quoteBack20s(page)).toHaveText(/^\d+\.\d\d$/);
+  // The stream opened on the same revision and asked for neither again. The
+  // statistics poll every 5 s; a second request before then is a duplicate.
+  const first = Math.min(...requests.map((r) => r.at));
+  expect(requests.filter((r) => r.at - first < QUOTE_STATS_REFRESH_MS - 500).map((r) => r.path).sort()).toEqual(['/api/quotes/history', '/api/quotes/stats']);
+  expect(requests.filter((r) => r.path === '/api/quotes/history')).toHaveLength(1);
+  const bare = await context.newPage();
+  await bare.route('**/api/quotes/history?*', (route) => route.fulfill({ json: [] }));
+  await bare.goto(`${REVISION_1_ORIGIN}/`);
+  await expect(await quoteBack20s(bare)).toHaveText('—');
 });
 
 test('the top bar names the chain source', async ({ page, request }) => {
