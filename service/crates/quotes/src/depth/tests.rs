@@ -176,6 +176,44 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
+/// The digits after the point of a number as the JSON carries it.
+fn decimals(v: &Value) -> usize {
+    v.to_string().split_once('.').map_or(0, |(_, f)| f.len())
+}
+
+#[test]
+fn a_snapshot_goes_out_to_a_hundredth_of_a_bp_and_an_eight_digit_mid() {
+    let point = |notional, bid_bps, ask_bps| DepthPoint { notional, bid_bps, ask_bps };
+    let snapshot = |ref_mid| DepthSnapshot {
+        block_hash: None,
+        revision: None,
+        missing_venues: None,
+        market: MON.into(),
+        as_of_block: 7,
+        ref_mid,
+        ts: 1.0,
+        venues: vec![DepthCurve {
+            venue_id: "a".into(),
+            points: vec![
+                point(100.0, Some(-31.72296048000178), Some(10.899268816124685)),
+                point(147.0, Some(-31.7269), None),
+                point(215.0, Some(-0.004), Some(0.004)),
+            ],
+            max_notional: 215.0,
+        }],
+    };
+    let mut s = snapshot(0.008729325938140211);
+    wire_precision(&mut s);
+    let json = serde_json::to_string(&s).unwrap();
+    assert!(json.contains(r#""refMid":0.0087293259,"#), "8 significant digits, not 8 decimals: {json}");
+    assert!(json.contains(r#"{"notional":100,"bidBps":-31.72,"askBps":10.9}"#), "{json}");
+    assert!(json.contains(r#"{"notional":147,"bidBps":-31.73}"#), "rounded, not cut; no side added: {json}");
+    assert!(json.contains(r#"{"notional":215,"bidBps":0.0,"askBps":0.0}"#), "never -0.0: {json}");
+    let mut s = snapshot(89_991.123456789);
+    wire_precision(&mut s);
+    assert_eq!(s.ref_mid, 89_991.123, "a large mid keeps 8 digits too");
+}
+
 #[test]
 fn the_grid_spans_four_decades_and_lands_on_every_size_pill() {
     let g = depth_sizes(DEPTH_SAMPLES);
@@ -226,7 +264,8 @@ async fn a_market_is_computed_only_while_watched_and_viewers_share_it() {
     let curve = &s["venues"][0];
     assert_eq!(curve["maxNotional"], 100_000.0, "the curve ends at the last full fill");
     assert_eq!(curve["points"].as_array().unwrap().len(), 19);
-    assert!((s["refMid"].as_f64().unwrap() - 0.03 / 1.0001).abs() < 1e-12, "the pair-terms mid");
+    let mid = 0.03 / 1.0001;
+    assert!((s["refMid"].as_f64().unwrap() - mid).abs() <= mid * 5e-8, "the pair-terms mid, to 8 digits");
 
     let rx2 = d.watch(MON);
     settle().await;
@@ -272,6 +311,36 @@ async fn blocks_arriving_during_a_pass_coalesce_into_the_newest() {
     let blocks: Vec<u64> = a.seen.lock().iter().map(|(b, _)| *b).collect();
     assert_eq!(blocks, [10, 12], "one pass at a time, then the newest block");
     assert_eq!(json(&rx)["asOfBlock"], 12);
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_pass_goes_out_at_wire_precision_unchanged_curves_too() {
+    let a = Stub::new("a", &[MON], 5, false);
+    let d = depth(vec![a], 150);
+    let mut rx = d.watch(MON);
+    d.on_executed(block(10, 1));
+    settle().await;
+    let first: Value = serde_json::from_str(rx.borrow_and_update().as_deref().unwrap()).unwrap();
+    assert_eq!(ids(&first, "venues"), ["a", "bybit"]);
+    let bps: Vec<&Value> = first["venues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|c| c["points"].as_array().unwrap())
+        .flat_map(|p| [&p["bidBps"], &p["askBps"]])
+        .filter(|v| !v.is_null())
+        .collect();
+    assert!(bps.len() > 38 && bps.iter().all(|v| decimals(v) <= 2), "a's log10 curve and the book's: {bps:?}");
+    // The same answers and books a block later: the curves repeat, and the
+    // pass still goes out with its own block and time, which is what keeps
+    // a viewer's curve from aging while passes run.
+    d.on_executed(block(11, 2));
+    settle().await;
+    assert!(rx.has_changed().unwrap(), "an unchanged pass is published");
+    let second = json(&rx);
+    assert_eq!((&second["venues"], &second["refMid"]), (&first["venues"], &first["refMid"]));
+    assert_eq!(second["asOfBlock"], 11);
+    assert!(second["ts"].as_f64() >= first["ts"].as_f64());
 }
 
 #[tokio::test(start_paused = true)]

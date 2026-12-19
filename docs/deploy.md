@@ -159,7 +159,7 @@ binary. `service/deploy/mpamm.toml` is the file deploys install; it holds no sec
 | `finalize_wait_ms` | 2000 | | How long a finalized height waits for its block on the ring before it is read over RPC |
 | `stall_secs` | 5 | | No ring event for this long: `stalled` on health (503) |
 | `quote_deadline_ms` | 150 | | Each venue's quote deadline per job: a block's watched selections, then its background share |
-| `depth_min_interval_ms` | 0: every block | `1000` | The least time between two depth passes |
+| `depth_min_interval_ms` | 0: every block | `600` | The least time between two depth passes. Every viewer of a market gets each of its passes, so this sets a viewer's depth bytes: at 600 ms, with bps to a hundredth, a 6-curve market costs 0.9 times what one full-precision pass a second did, and 500 ms would cost more than that did ([architecture.md](architecture.md) → *Depth curves*) |
 | `evm_threads` | 4 | `6` | The in-process EVM's threads, all of them, shared by every venue: half run the calls of background batches longer than 64 (bulk), a sixth (one at least) run depth passes, and the rest start every batch and run the short ones and the watched selections' whole (fast), so 6 runs 2 fast, 3 bulk and 1 depth. Below 3, one pool runs everything. The service has no cores of its own: its threads share the node's, so raising this takes CPU from the node |
 | `evm_shadow_sample` | 0 | `0.0` | The fraction (0 to 1) of in-process batches the node also answers, compared read by read. A diagnostic: 0 sends no `eth_call` to the node |
 | `archive_url_env` | `MPAMM_ARCHIVE_RPC_URL` | `MPAMM_ARCHIVE_RPC_BACKUP_URL` | The variable holding the first-choice archive URL |
@@ -259,7 +259,7 @@ curl -si --http1.1 --max-time 3 https://beta.mpamm.wtf/stream \
   -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Sec-WebSocket-Protocol: mpamm.v2.gzip' | head -4
 # 101 Switching Protocols, with sec-websocket-protocol: mpamm.v2.gzip
 curl -sN --max-time 5 'https://beta.mpamm.wtf/api/depth/stream?market=MON%2FUSDC'
-# retry: 1000, then a data: line per depth pass (one a second at most, as shipped)
+# retry: 1000, then a data: line per depth pass (one per 600 ms at most, as shipped)
 ```
 
 `status` is `ok` once the first final block commits with nothing held. Every alert and what

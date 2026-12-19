@@ -13,7 +13,19 @@
 //! - Cadence. A pass follows each executed block; blocks arriving while one
 //!   runs coalesce into the newest, and every demanded market shares a pass.
 //!   An optional minimum interval between pass starts caps the rate
-//!   (`depth_min_interval_ms`; production runs 1 s pending a capacity check).
+//!   (`depth_min_interval_ms`; production runs 600 ms, which the wire
+//!   precision below pays for: a viewer gets no more bytes a second than
+//!   one full-precision snapshot a second cost).
+//! - Wire precision. A snapshot is published with its bps to a hundredth and
+//!   its mid to 8 significant digits. A full-precision bps is 17 digits that
+//!   gzip can't shrink; rounded, a 6-curve pass's stream frame is 54% of the
+//!   bytes, and no point moves a fifth of a pixel, even where the chart is
+//!   widest (36 px a bp). `build_snapshot` and `pass` keep full precision.
+//! - Every pass is published, unchanged curves too: a viewer ages its
+//!   snapshot by `ts` (the chart marks it stale at 1.5 s), so a skipped pass
+//!   would age the curve it left in place. Skipping would save little anyway:
+//!   on MON/USDC, every venue's quote repeats from one block to the next only
+//!   8% of the time (2026-12-19).
 //! - The frame has a mid only for the markets the pass computes. A venue
 //!   skips a market it has no mid for, so the 25-size workload is built for
 //!   those markets alone.
@@ -127,6 +139,20 @@ fn sides_of(r: &QuoteRow, notional: f64) -> Option<DepthPoint> {
     let bid = (r.bid_px > 0.0 && r.bid_bps.is_finite()).then_some(r.bid_bps);
     let ask = (r.ask_px > 0.0 && r.ask_bps.is_finite()).then_some(r.ask_bps);
     (bid.is_some() || ask.is_some()).then_some(DepthPoint { notional, bid_bps: bid, ask_bps: ask })
+}
+
+/// A snapshot at the precision it is published to (module doc): each bps to
+/// a hundredth (off by 0.005 bp at most), and the mid to 8 significant
+/// digits (5e-8, a tenth of that), so a price rebuilt as
+/// mid × (1 + bps / 1e4) is as exact as its bps.
+fn wire_precision(s: &mut DepthSnapshot) {
+    s.ref_mid = format!("{:.7e}", s.ref_mid).parse().unwrap_or(s.ref_mid);
+    for p in s.venues.iter_mut().flat_map(|c| c.points.iter_mut()) {
+        for bps in [&mut p.bid_bps, &mut p.ask_bps].into_iter().flatten() {
+            // + 0.0: a bps in (-0.005, 0) rounds to -0.0, which goes out as "-0.0".
+            *bps = (*bps * 100.0).round() / 100.0 + 0.0;
+        }
+    }
 }
 
 /// One pass's result.
@@ -375,6 +401,7 @@ impl Depth {
             // Withdrawn while the pass ran: nobody to send it to (today's).
             let Some(tx) = self.channels.get(&s.market).filter(|tx| tx.receiver_count() > 0) else { continue };
             s.revision = (revision > 0).then_some(revision);
+            wire_precision(&mut s);
             match serde_json::to_string(&s) {
                 Ok(json) => {
                     tx.send_replace(Some(json.into()));

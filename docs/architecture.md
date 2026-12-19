@@ -301,7 +301,19 @@ pub trait CallExecutor: Send + Sync {
 
 ### Depth curves
 
-Depth curves follow each head, at most one pass per `depth_min_interval_ms` (a second as shipped), and coalesce while a pass runs, executing through the same `CallExecutor` as quotes (`monad-evm2` on `StateMirror`). In fallback mode no head arrives, so curves keep their last pass until the ring returns.
+Depth curves follow each head, at most one pass per `depth_min_interval_ms` (600 ms as shipped, about every other block), and coalesce while a pass runs, executing through the same `CallExecutor` as quotes (`monad-evm2` on `StateMirror`). In fallback mode no head arrives, so curves keep their last pass until the ring returns.
+
+- **Wire precision.** A snapshot goes out with each bps rounded to a hundredth and `refMid` to 8 significant digits, in the same schema. A full-precision bps is 17 digits that gzip can't shrink, and rounding moves no point a fifth of a pixel, even where the chart is widest (1,300 px across its ±18 bp, 36 px a bp). `build_snapshot` and `depth-at` keep full precision.
+- **What a viewer pays.** Each pass goes to every viewer of its market. Measured on 2026-12-19 through the gateway (envelope and gzip as sent), from MON/USDC passes recorded on the beta: at 600 ms, every shape below costs a viewer no more than one full-precision pass a second did. At 500 ms, 6 curves would cost 1.09 times as much and 4 curves 1.18 times.
+
+  | MON/USDC snapshot | Frame, full precision → rounded | Per viewer, 1 s full precision | Per viewer, 600 ms rounded |
+  | --- | --- | --- | --- |
+  | 4 curves, 60 points (the beta's, 151 passes) | 1,624 → 958 B | 1.62 KB/s | 1.60 KB/s (0.98×) |
+  | 6 curves, 86 points (the same passes, two curves added) | 2,105 → 1,143 B | 2.11 KB/s | 1.91 KB/s (0.90×) |
+  | 6 curves of all 25 sizes | 4,157 → 1,837 B | 4.16 KB/s | 3.06 KB/s (0.74×) |
+
+- **Every pass is published, unchanged curves too.** A viewer ages its snapshot by `ts`: the chart marks it stale 1.5 s after it, and the size hint and the stream hub's replay drop it after 5 s. Skipping a pass whose curves repeat leaves the viewer's copy aging, so a skip would have to be followed by a publish within about a second, which leaves nothing to skip at 600 ms. Curves rarely repeat anyway: on MON/USDC every venue's quote was the same as the block before's in 8% of 246 blocks.
+- **The depth thread.** One pass covers every watched market and passes never overlap. Each venue's part of a pass ends at the quote deadline (150 ms), and a warm MON/USDC pass takes 5 to 25 ms, so the thread is idle most of each interval. Depth batches stay on the depth thread whatever their length (only quote batches hand calls to the bulk threads), so the quote frames never wait on them.
 
 ## Venue modules
 
@@ -420,7 +432,7 @@ Trades from before the migrated 31-day window exist only as daily totals. Their 
 
 ## Stream and REST
 
-The service speaks the v2 stream protocol (`mpamm.v2.gzip` / `mpamm.v2.json`). Each topic's message is encoded and gzipped once and the same bytes go to every viewer. One Execution tab (state plus one quotes topic) costs 3.7 KB/s, recorded on 2026-11-29; `crates/api/tests/stream.rs` holds that recording to its byte budget.
+The service speaks the v2 stream protocol (`mpamm.v2.gzip` / `mpamm.v2.json`). Each topic's message is encoded and gzipped once and the same bytes go to every viewer. One Execution tab (state plus one quotes topic) costs 3.7 KB/s, recorded on 2026-11-29; `crates/api/tests/stream.rs` holds that recording to its byte budget. Its depth chart's topic comes on top: 1.6 to 1.9 KB/s on MON/USDC at the shipped 600 ms (*Depth curves*).
 
 ### Considered, not adopted: a compact protocol
 

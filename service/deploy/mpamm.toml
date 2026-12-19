@@ -14,10 +14,15 @@ cpu = 0
 reader_cpu = 0
 # The dashboard served beside the API (web/dist, copied to the host).
 web_dist = "/var/lib/mpamm/web/dist"
-# One depth pass a second at most, the cadence mpamm.wtf has always run: depth
-# passes run on the EVM's depth thread (one of evm_threads), beside the quote
-# threads, so neither waits for the other.
-depth_min_interval_ms = 1000
+# A depth pass every 600 ms at most, about every other block. Snapshots go out
+# with each bps to a hundredth, 54% of a full-precision snapshot's stream bytes
+# on a 6-curve market, so a viewer's depth costs no more a second than one
+# pass a second did (0.90 times: 1.91 KB/s where 2.11). 500 ms would cost more
+# (1.09 times), and on a market with fewer curves more still. Passes run on the
+# EVM's depth thread (one of evm_threads), beside the quote threads, so neither
+# waits for the other: a pass takes 5 to 25 ms, every watched market shares
+# it, and the quote deadline caps each venue's part of it at 150 ms.
+depth_min_interval_ms = 600
 # The archive pool, first choice first. The environment file names the two
 # hosted archives the other way round from the order chosen on 2026-11-28: the
 # first choice is the one a few ms away that takes 8 requests in flight; the

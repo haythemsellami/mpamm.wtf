@@ -11,8 +11,8 @@
 //!
 //! Quotes every 300 ms for a handful of markets, 35 s of them retained
 //! already at boot (their rolling statistics with a fixed LAG per venue),
-//! state each second, depth
-//! curves, a fill every second or so (with markouts and curves), 30 days of
+//! state each second, depth curves every 600 ms, a fill every second or so
+//! (with markouts and curves), 30 days of
 //! volume and gas (estimated up to a cutover 12 days back, exact after it,
 //! today's burning a little every tick), and leaderboards and markout curves
 //! recomputed from the fills with the service's own aggregations, served
@@ -469,6 +469,9 @@ async fn main() -> std::io::Result<()> {
             if n.is_multiple_of(3) {
                 let state = StreamState::hello(&source.state());
                 source.push(StreamMessage::State(Box::new(state)));
+            }
+            // Every 600 ms, the service's shipped depth_min_interval_ms.
+            if n.is_multiple_of(2) {
                 for market in MARKETS {
                     let snapshot = depth(&mut rng, market, mid(&mids, market), block, now);
                     source.publish_depth(market, serde_json::to_string(&snapshot).unwrap());
