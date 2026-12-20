@@ -331,13 +331,22 @@ fn discovery_leaves_a_listed_asset_without_the_swap_bit_unquoted() {
 fn discovery_fails_loud_on_a_listed_asset_with_other_decimals() {
     let err = discovered(&[("USDC", None, None), ("WMON", Some(8), None)]).unwrap_err();
     assert!(err.to_string().contains("WMON decimals mismatch"), "{err}");
-    // And on a failed read, and when nothing registered is listed.
+    // And on a failed read.
     let r = Registry::get();
     let failed = [Listing { token_key: "USDC", decimals: None, flags: Some(16) }];
     assert!(quotable_markets(r, 12, &failed).unwrap_err().to_string().contains("getAsset(USDC) read failed"));
     let failed = [Listing { token_key: "USDC", decimals: Some(6), flags: None }];
     assert!(quotable_markets(r, 12, &failed).unwrap_err().to_string().contains("getRiskFlags(USDC) read failed"));
-    assert!(discovered(&[]).unwrap_err().to_string().contains("no registered markets"));
+}
+
+// On 2026-12-19 pool v14 closed swaps on all but one leg: no registered
+// market is open, which is a finding, not a failure (a failed discovery
+// holds the service's boot).
+#[test]
+fn discovery_finds_no_market_when_the_pool_closes_them_all() {
+    let closed = [("USDC", None, None), ("WMON", None, Some(0)), ("WETH", None, Some(3))];
+    assert!(discovered_at(14, &closed, None).unwrap().is_empty());
+    assert!(discovered(&[]).unwrap().is_empty());
 }
 
 // Pool v14 (2026-12-08 02:09:50Z, block 128,886,293) renumbered the risk

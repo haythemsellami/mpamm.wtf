@@ -282,7 +282,9 @@ pub struct Listing<'a> {
 /// `getRiskFlags` reverts on v14 (reads 0 before): it is skipped before its
 /// flags are looked at, so one delisting cannot fail the venue. A failed
 /// read, a listed asset whose decimals disagree with the registry, or an
-/// unknown flag layout fails discovery; none found fails it too.
+/// unknown flag layout fails discovery. Finding no open market does not:
+/// the pool can close every one (it did on 2026-12-19), and a discovery
+/// that fails at boot holds the whole service.
 pub fn quotable_markets(
     registry: &Registry,
     storage_version: u64,
@@ -313,17 +315,10 @@ pub fn quotable_markets(
             enabled.insert(t.address_bytes());
         }
     }
-    let found: Vec<BtrMarket> = btr_markets(registry)
+    Ok(btr_markets(registry)
         .into_values()
         .filter(|m| enabled.contains(&m.base) && enabled.contains(&m.quote))
-        .collect();
-    if found.is_empty() {
-        return Err(VenueError::Chain(format!(
-            "BTR discovered no registered markets (storageVersion {storage_version}, {} swap-enabled asset(s))",
-            enabled.len()
-        )));
-    }
-    Ok(found)
+        .collect())
 }
 
 /// A leg read: the token, or why it can never be read (the swap is skipped).
@@ -554,7 +549,14 @@ impl Venue for Btr {
         let count = found.len();
         // Merge, never replace: a market once quotable stays listed.
         self.merge(found);
-        tracing::info!(target: "venues", "BTR: {count} registered market(s) at block {n} (storageVersion {storage_version})");
+        if count == 0 {
+            // Trades still decode (the table is static); a rediscovery merges
+            // a market in once it opens. No block number: a verbatim repeat
+            // is one note, not one per rediscovery.
+            tracing::warn!(target: "venues", "BTR: no registered market open to swaps (storageVersion {storage_version})");
+        } else {
+            tracing::info!(target: "venues", "BTR: {count} registered market(s) at block {n} (storageVersion {storage_version})");
+        }
         Ok(())
     }
 
