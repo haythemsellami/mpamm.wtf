@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Downloads the pinned Litestream release (the database's copier, run by the
 # service: service/mpamm/src/replication.rs), checks it against the pinned
-# SHA-256, and puts the binary in service/dist/ for deploy.sh to ship.
+# SHA-256, and puts the binary in service/dist/, where the release workflow
+# packs it into each release (package.sh).
 #
 #   service/scripts/fetch-litestream.sh                   # linux-x86_64 → dist/litestream
 #   service/scripts/fetch-litestream.sh darwin-arm64      # → dist/litestream-darwin-arm64 (restore drills)

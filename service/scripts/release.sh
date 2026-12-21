@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Cuts a release of the service (docs/deploy.md → Releases): tags a pushed
+# commit and pushes the tag, which starts .github/workflows/release.yml (CI's
+# checks, the bundle, its sums and attestation, the GitHub Release), waits for
+# that run, and prints the release's URL. Nothing is built here.
+#
+#   service/scripts/release.sh v2.0.0             # HEAD: pushed, and not behind its upstream
+#   service/scripts/release.sh v2.0.0 <commit>    # another pushed commit
+#
+# Needs git that can push tags to origin and gh signed in to the repository.
+# Run it again with the same version to wait for a run it lost track of: a
+# tag already on that commit is kept.
+set -euo pipefail
+
+usage='usage: release.sh vMAJOR.MINOR.PATCH [commit]'
+version=${1:?$usage}
+semver='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+[[ $version =~ $semver ]] || { echo "$version is not a release version ($usage)" >&2; exit 2; }
+cd "$(dirname "$0")/../.."
+
+git fetch --quiet origin
+commit=$(git rev-parse --verify "${2:-HEAD}^{commit}")
+# A tag push publishes the commit it names: only one already on origin.
+on=$(git branch -r --contains "$commit" | sed 's/^ *//' | grep -v ' -> ' | tr '\n' ' ' || true)
+[[ -n $on ]] || { echo "$commit is on no branch of origin: push it first" >&2; exit 1; }
+if [[ -z ${2:-} ]] && upstream=$(git rev-parse --verify --quiet '@{upstream}'); then
+  behind=$(git rev-list --count "HEAD..$upstream")
+  ((behind == 0)) || { echo "HEAD is $behind commit(s) behind $(git rev-parse --abbrev-ref '@{upstream}'): pull first" >&2; exit 1; }
+fi
+git cat-file -e "$commit:.github/workflows/release.yml" 2>/dev/null \
+  || { echo "$commit has no .github/workflows/release.yml: nothing would build it" >&2; exit 1; }
+node=$(git show "$commit:service/Cargo.toml" | sed -n 's/^monad-event-ring = .*tag = "\([^"]*\)".*/\1/p')
+
+# The commit an existing tag names (an annotated tag's peeled line first).
+tagged=$(git ls-remote origin "refs/tags/$version" "refs/tags/$version^{}" | awk -v t="refs/tags/$version" '
+  $2 == t "^{}" { peeled = $1 } $2 == t { plain = $1 } END { print peeled ? peeled : plain }')
+if [[ -n $tagged ]]; then
+  [[ $tagged == "$commit" ]] || { echo "$version is on origin already, at $tagged" >&2; exit 1; }
+  echo "$version is on origin already, at $commit: waiting for its run"
+else
+  echo "releasing $version: $(git log -1 --format='%h %s' "$commit")"
+  echo "  on ${on% }; for node $node"
+  if git rev-parse --verify --quiet "refs/tags/$version" > /dev/null; then
+    [[ $(git rev-parse "refs/tags/$version^{commit}") == "$commit" ]] \
+      || { echo "a local tag $version names another commit: delete it (git tag -d $version)" >&2; exit 1; }
+  else
+    git tag -a "$version" -m "mpamm $version" "$commit"
+  fi
+  git push --quiet origin "refs/tags/$version"
+fi
+
+# The run the tag push started: its head branch is the tag's name.
+run=
+for _ in $(seq 60); do
+  run=$(gh run list --workflow release.yml --branch "$version" --commit "$commit" --event push --limit 1 \
+    --json databaseId --jq '.[0].databaseId // empty')
+  [[ -n $run ]] && break
+  sleep 5
+done
+[[ -n $run ]] || { echo "no release run started for $version in 5 minutes: see the repository's Actions tab" >&2; exit 1; }
+url=$(gh run view "$run" --json url --jq .url)
+echo "building: $url"
+if ! gh run watch "$run" --exit-status --compact --interval 30; then
+  echo "the release run failed, so nothing was published: $url" >&2
+  echo "fix it and release the next version (or, as an admin, delete the tag and run this again)" >&2
+  exit 1
+fi
+[[ $(gh release view "$version" --json isDraft --jq .isDraft) == false ]] \
+  || { echo "the run passed but $version is still a draft: $url" >&2; exit 1; }
+gh release view "$version" --json url --jq .url

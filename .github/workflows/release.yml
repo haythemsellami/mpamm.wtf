@@ -1,0 +1,158 @@
+name: Release
+
+# A release of the service (docs/deploy.md → Releases), started by pushing a
+# v* tag (service/scripts/release.sh). A tag push runs this file as the tagged
+# commit has it; a dispatch would run only a workflow on the default branch.
+#
+# CI's checks run first, called from ci.yml and service.yml, so a release
+# never depends on which paths its commit touched. The bundle is made of
+# what they checked: the three binaries (reporting the tag), the dashboard
+# the browser suite ran against, the pinned Litestream and both settings
+# files, with SHA-256 sums and a build provenance attestation. The release
+# is created as a draft and published once every asset is attached: a
+# published release is immutable.
+#
+# A push to a branch that changes these files is a dry run: the same jobs
+# and bundle (version `dry-run`), kept as an artifact, nothing published.
+# Path filters never apply to a tag push.
+on:
+  push:
+    tags: ['v*']
+    branches: ['**']
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/workflows/service.yml'
+      - '.github/workflows/ci.yml'
+      - 'service/scripts/package.sh'
+      - 'service/scripts/fetch-litestream.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  service:
+    uses: ./.github/workflows/service.yml
+    with:
+      version: ${{ github.ref_type == 'tag' && github.ref_name || 'dry-run' }}
+
+  bundle:
+    name: bundle · sums · attestation
+    needs: [ci, service]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      name: ${{ steps.pack.outputs.name }}
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dry-run' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version
+        if: github.ref_type == 'tag'
+        run: |
+          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+            || { echo "::error::$VERSION is not a release version (vMAJOR.MINOR.PATCH)"; exit 1; }
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: mpamm-binaries
+          path: service/dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: mpamm-dashboard
+          path: web/dist
+
+      - name: Litestream (pinned)
+        run: service/scripts/fetch-litestream.sh
+
+      - name: Pack
+        id: pack
+        run: |
+          name=$(service/scripts/package.sh "$VERSION" release)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          ls -l release && cat release/SHA256SUMS
+
+      - uses: actions/attest@v4
+        with:
+          subject-path: release/${{ steps.pack.outputs.name }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish ${{ github.ref_name }}
+    if: github.ref_type == 'tag'
+    needs: bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      NAME: ${{ needs.bundle.outputs.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.bundle.outputs.name }}
+          path: release
+
+      - name: Notes
+        run: |
+          prev=$(git describe --tags --abbrev=0 --match 'v*' "$TAG^" 2>/dev/null || true)
+          node=${NAME#"mpamm-$TAG-node-"}
+          {
+            echo "The service built from $(git rev-parse "$TAG^{commit}") for Monad node ${node%.tar.gz}, with its dashboard, the operator tools, the ring reader, the pinned Litestream and both settings files, in one bundle."
+            echo
+            echo 'Deploy it (docs/deploy.md → Deploy and roll back):'
+            echo
+            echo '```bash'
+            echo "service/scripts/deploy.sh <node-host> $TAG"
+            echo '```'
+            echo
+            echo 'Check a download by hand:'
+            echo
+            echo '```bash'
+            echo 'shasum -a 256 -c SHA256SUMS'
+            echo "gh attestation verify $NAME --repo $GITHUB_REPOSITORY --source-ref refs/tags/$TAG"
+            echo '```'
+            echo
+            if [[ -n $prev ]]; then
+              echo "## Changes since $prev"
+              echo
+              git log --reverse --format='- %s (%h)' "$prev..$TAG"
+            else
+              echo 'The first release.'
+            fi
+          } > notes.md
+          cat notes.md
+
+      # A draft left by an earlier attempt of this run is replaced; a
+      # published release is never touched.
+      - name: Publish
+        run: |
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          case $draft in
+            false) echo "::error::$TAG is published already"; exit 1 ;;
+            true) gh release delete "$TAG" --yes ;;
+          esac
+          gh release create "$TAG" --draft --verify-tag --title "mpamm $TAG" --notes-file notes.md release/*
+          want=$(find release -type f -printf '%f\n' | sort)
+          have=$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)
+          [[ $want == "$have" ]] || { echo "::error::assets attached: $have; wanted: $want"; exit 1; }
+          gh release edit "$TAG" --draft=false
+          gh release view "$TAG" --json url --jq .url

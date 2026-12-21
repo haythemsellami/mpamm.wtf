@@ -1,12 +1,17 @@
 name: Service (Rust)
 
-# The Rust service under service/ (docs/deploy.md → Build). Runs on every push
-# and PR that touches it (or the dashboard it serves): format, lints, tests,
-# an x86-64-v3 release build of the node-host binaries, kept as a workflow
-# artifact named after the commit and the node tag the SDK is pinned to, and
-# the dashboard's browser suite against the API's fake example.
+# The Rust service under service/ (docs/deploy.md → Releases). Runs on every push
+# to a branch and every PR that touches it (or the dashboard it serves):
+# format, lints, tests, an x86-64-v3 release build of the node-host binaries,
+# and the dashboard's browser suite against the API's fake example.
+#
+# release.yml calls it with the release's version: the binaries then report
+# it (/api/health, --version), and the binaries and the dashboard the browser
+# suite ran against are kept as artifacts for the release bundle. A tag push
+# runs only release.yml, hence `branches`.
 on:
   push:
+    branches: ['**']
     paths:
       - 'service/**'
       - 'web/**'
@@ -19,9 +24,17 @@ on:
       - 'shared/**'
       - '.github/workflows/service.yml'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        description: The release the binaries report; set, the bundle's parts are kept as artifacts
+        type: string
+        required: true
 
+# Called, github.workflow is the caller's name: a release's run and a push's
+# never cancel each other.
 concurrency:
-  group: service-${{ github.ref }}
+  group: service-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -73,18 +86,19 @@ jobs:
       - name: Release build (x86-64-v3, node host)
         env:
           RUSTFLAGS: -C target-cpu=x86-64-v3
+          MPAMM_VERSION: ${{ inputs.version || 'dev' }}
+          MPAMM_COMMIT: ${{ github.sha }}
         run: |
           cargo build --release --locked --bin mpamm --bin mpamm-reader --bin mpamm-tools
           mkdir -p dist && cp target/release/{mpamm,mpamm-reader,mpamm-tools} dist/
-          node_tag=$(grep -oP 'monad-event-ring.*tag = "\K[^"]+' Cargo.toml)
-          echo "NODE_TAG=$node_tag" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v7
+      - if: inputs.version
+        uses: actions/upload-artifact@v7
         with:
-          name: mpamm-service-${{ github.sha }}-node-${{ env.NODE_TAG }}
+          name: mpamm-binaries
           path: service/dist/
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 1
 
   dashboard:
     name: dashboard on the Rust API (browser suite)
@@ -111,7 +125,7 @@ jobs:
 
       # The dashboard's suite, served by the API's fake example
       # (web/playwright.config.ts): the gateway, REST and stream as the
-      # browser uses them, without a chain.
+      # browser uses them, without a chain. It builds web/dist first.
       - name: Dashboard browser suite against the Rust API
         run: npm -w web run test:e2e
 
@@ -122,3 +136,12 @@ jobs:
           name: dashboard-rust-browser-failures
           path: web/test-results
           if-no-files-found: ignore
+
+      # The build the suite ran against is the one a release ships.
+      - if: inputs.version
+        uses: actions/upload-artifact@v7
+        with:
+          name: mpamm-dashboard
+          path: web/dist/
+          if-no-files-found: error
+          retention-days: 1
