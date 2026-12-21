@@ -60,6 +60,13 @@
 # answer. A deploy while the service doesn't answer at all goes ahead, so a
 # release that fails at boot can be replaced by a fixed one.
 #
+# deploy.sh is for one operator, one invocation at a time. Each step on the
+# host holds release.lock, so no two steps interleave, and the lock goes
+# with the step, never left behind by a client cut off. A second deploy is
+# refused by the marker; a --rollback during another invocation aborts that
+# one, and at worst restarts the service once more. Neither loses or mixes
+# files.
+#
 # Needs gh (signed in), jq, curl, shasum and ssh here; on the host, running
 # commands as mpamm and restarting mpamm.service. Never builds anything.
 set -euo pipefail
@@ -249,9 +256,12 @@ host_restore() {
 
 # ── Here ───────────────────────────────────────────────────────────────────
 
-# Runs one of the host_* functions on the host as mpamm, with its arguments.
+# Runs one of the host_* functions on the host as mpamm, with its arguments,
+# holding release.lock: no two steps interleave, and the lock dies with the
+# step.
 host_run() {
-  { declare -p unit; declare -f "$1"; printf '%q ' "$@"; echo; } | ssh "$host" 'sudo -u mpamm bash -s'
+  { declare -p unit; declare -f "$1"; printf '%q ' "$@"; echo; } \
+    | ssh "$host" 'sudo -u mpamm flock -w 60 /var/lib/mpamm/release.lock bash -s'
 }
 
 # What the service on the host answers: sets `code`, `status` and `ran` (the

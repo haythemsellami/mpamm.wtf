@@ -336,6 +336,12 @@ rollback that stopped before its restart, whose set the next restart would start
 unchecked. One whose service doesn't answer at all goes ahead, so a release that fails at
 boot can be replaced by a fixed one.
 
+`deploy.sh` is for one operator, one invocation at a time. Each of its steps on the host
+holds `release.lock` (`flock`), so no two steps interleave, and the lock goes with the
+step: a client cut off never leaves it behind. A second deploy is refused by the hold
+above; a `--rollback` run during another invocation aborts that one, and at worst restarts
+the service once more. Neither loses or mixes files.
+
 | Variable | Effect |
 | --- | --- |
 | `MPAMM_DEPLOY_TIMEOUT` | Seconds the gate waits (120) |
