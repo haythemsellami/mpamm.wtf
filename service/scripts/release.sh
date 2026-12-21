@@ -20,8 +20,9 @@ cd "$(dirname "$0")/../.."
 
 git fetch --quiet origin
 commit=$(git rev-parse --verify "${2:-HEAD}^{commit}")
-# A tag push publishes the commit it names: only one already on origin.
-on=$(git branch -r --contains "$commit" | sed 's/^ *//' | grep -v ' -> ' | tr '\n' ' ' || true)
+# A tag push publishes the commit it names: only one already on origin
+# (a commit on another remote alone would go up with the tag).
+on=$(git branch -r --contains "$commit" --list 'origin/*' | sed 's/^ *//' | grep -v ' -> ' | tr '\n' ' ' || true)
 [[ -n $on ]] || { echo "$commit is on no branch of origin: push it first" >&2; exit 1; }
 if [[ -z ${2:-} ]] && upstream=$(git rev-parse --verify --quiet '@{upstream}'); then
   behind=$(git rev-list --count "HEAD..$upstream")
