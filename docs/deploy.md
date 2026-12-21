@@ -312,10 +312,12 @@ must pass before the first block, retried 1, 2, 4 … s apart: the default
 `MPAMM_DEPLOY_TIMEOUT` lets a venue fail six times.
 
 `--rollback` restores the slot the same way, checks the restored release (version `none`
-for the set from before the first release, whose build reports none) and uses the slot up,
-so a second one is refused until the next deploy. A release built for another node tag
-than the live one's gets a warning: deploy it once the node runs that version
-([runbooks.md](runbooks.md) → *Node upgrade*).
+for the set from before the first release, whose build reports none) and uses the slot up.
+A second one has nothing to put back: it is refused while the service answers with the
+version on disk, and otherwise restarts that set and checks it, which finishes a rollback
+cut off before its restart. A release built for another node tag than the live one's gets
+a warning: deploy it once the node runs that version ([runbooks.md](runbooks.md) → *Node
+upgrade*).
 
 One deploy runs at a time. From staging its bundle until its gate passes or the set before
 it is back, a deploy holds the host: `release.switching`, created only where there is

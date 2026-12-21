@@ -55,9 +55,10 @@
 # once its switch finished (`checking`) can also be run again, which
 # restarts and checks it again. A deploy is refused too while RELEASE names
 # another version than the service runs: a rollback that stopped before its
-# restart, whose set the next restart would start unchecked. One while the
-# service doesn't answer at all goes ahead, so a release that fails at boot
-# can be replaced by a fixed one.
+# restart, whose set the next restart would start unchecked; --rollback
+# then restarts that set, checked, as it does when the service doesn't
+# answer. A deploy while the service doesn't answer at all goes ahead, so a
+# release that fails at boot can be replaced by a fixed one.
 #
 # Needs gh (signed in), jq, curl, shasum and ssh here; on the host, running
 # commands as mpamm and restarting mpamm.service. Never builds anything.
@@ -180,10 +181,10 @@ host_unlock() {
 
 # Finishes a rollback that was cut off, undoes a deploy that holds the host,
 # or puts the slot back, and uses the slot up. Prints the version then on
-# disk (nothing: the set from before the first release). Exits 3 when there
-# is nothing to roll back to, letting go of the host, and 4 when the deploy
-# it undoes changed no live file (a slot it linked part way mixes two sets,
-# so it goes).
+# disk (nothing: the set from before the first release), also when it exits
+# 3: nothing to roll back to, letting go of the host. Exits 4 when the
+# deploy it undoes changed no live file (a slot it linked part way mixes two
+# sets, so it goes).
 host_restore() {
   set -euo pipefail
   cd /var/lib/mpamm
@@ -211,6 +212,7 @@ host_restore() {
     # does; with no slot, it lets go of the host, having nothing to put back.
     if [ "$phase" != moving ] && { [ ! -e RELEASE ] || [ ! -e bin/mpamm.prev ]; }; then
       rm -f release.switching
+      sed -n 's/^version=//p' RELEASE 2> /dev/null || true
       exit 3
     fi
     # What goes when the set going back lacked it: files with no slot, and
@@ -430,13 +432,17 @@ if [[ $arg == --rollback ]]; then
   read_before
   if ((rc == 3)); then
     # Nothing to put back, but a rollback that never restarted left the set
-    # it put back on disk while the one it replaced runs.
-    if [[ -z $code || $ran == "${live:-none}" ]]; then
+    # it put back on disk (host_restore names it, as it is now) while the
+    # one it replaced runs, or the unit down.
+    if [[ -n $code && $ran == "${restored:-none}" ]]; then
       echo "nothing to roll back to on $host: a rollback used the slot, or no release deploy ran there" >&2
       exit 1
     fi
-    echo "$host runs $ran, but ${live:-the set from before the first release} is on disk: restarting it" >&2
-    restored=$live
+    if [[ -n $code ]]; then
+      echo "$host runs $ran, but ${restored:-the set from before the first release} is on disk: restarting it" >&2
+    else
+      echo "$host doesn't answer, and ${restored:-the set from before the first release} is on disk: restarting it" >&2
+    fi
   elif ((rc != 0)); then
     echo "the rollback on $host failed, perhaps part way: run $rollback again" >&2
     exit 1
