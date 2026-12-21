@@ -18,8 +18,8 @@
     "start": "npm -w server run start"
   },
   "devDependencies": {
-    "concurrently": "^10.0.5",
-    "railway": "3.15.0"
+    "concurrently": "^10.1.0",
+    "railway": "3.26.0"
   },
   "license": "AGPL-3.0-only",
   "repository": {
