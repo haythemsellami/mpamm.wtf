@@ -78,9 +78,9 @@ older ones are read over RPC. Run 2026-11-27 on the shadow run: a 1 s and a 20 s
 outage, both resumed at the next block from the ring with 0 gaps. Run 2026-11-29: a
 20-minute outage (the ring holds ~11 minutes) resumed at the next block, read 2,302 blocks
 over RPC and 1,787 from the ring, and was at the tip within 25 s, its trades identical to
-production's. The service takes up
-to 10 s to stop (it finishes the block in flight; a held block is abandoned, nothing of
-it written).
+production's. A stop takes about 50 s at worst ([deploy.md](deploy.md) → *The host*): it
+finishes the block in flight (a held block is abandoned, nothing of it written), then the
+writer's last writes and Litestream's final sync.
 
 ## Node upgrade *(not yet run)*
 
@@ -301,11 +301,31 @@ L0's copy is pruned after 5 minutes.
 
 ## Host loss *(not yet run)*
 
-1. A new host: DevOps provisions the node, the `mpamm` user and the TLS proxy
-   ([deploy.md](deploy.md) → *The public endpoint*); restore the database from object
-   storage (*Replication and restore*) and deploy. The service catches up from the restored
-   cursor over RPC/archive.
-2. Move the public names' DNS to the new host.
+1. A new host: DevOps provisions the node, the `mpamm` user, the unit and its environment
+   file, and the TLS proxy ([deploy.md](deploy.md) → *The public endpoint*). Nothing of
+   ours is installed yet, and the service must not start on an empty database.
+2. Litestream for the restore comes from the release you will deploy: its bundle carries
+   the pinned binary at `bin/litestream`.
+
+   ```bash
+   # on the operator's machine
+   gh release download v2.0.1 -R haythemsellami/mpamm.wtf -p 'mpamm-*.tar.gz' -p SHA256SUMS
+   shasum -a 256 -c SHA256SUMS
+   scp mpamm-v2.0.1-node-<tag>.tar.gz <new-host>:/tmp/
+   # on the new host: only Litestream out of it, as mpamm
+   sudo -u mpamm tar -xzf /tmp/mpamm-v2.0.1-node-<tag>.tar.gz -C /tmp --strip-components=2 \
+     mpamm-v2.0.1-node-<tag>/bin/litestream
+   sudo -u mpamm mkdir -p /var/lib/mpamm/data
+   ```
+
+   Run the restore in *Replication and restore* with `/tmp/litestream` in place of
+   `/var/lib/mpamm/bin/litestream`, and point `MPAMM_REPLICA_URL` at a new path, as it
+   says. Then delete both files from `/tmp` (`sudo -u mpamm rm /tmp/litestream`, and the
+   bundle as the user that copied it).
+3. Deploy the release (`deploy.sh <new-host> v2.0.1`). With nothing installed before it,
+   it has no rollback slot. The service catches up from the restored cursor over
+   RPC/archive.
+4. Move the public names' DNS to the new host.
 
 ## Checks
 

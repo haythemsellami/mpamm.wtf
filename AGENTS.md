@@ -78,7 +78,7 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   shape. Migrations are additive only. **The cursor commits in the same transaction as
   its block's trades, volume, gas and venue state**, which is what makes every restart
   resume exactly; keep that invariant in anything new. Never boot on an empty database:
-  migrate or restore one (docs/runbooks.md).
+  restore one (docs/runbooks.md → *Replication and restore*).
 - **Notes are developer telemetry**: `state.notes` on `/api/markets` and the log, one
   event each with a code, URLs stripped, never on the stream. Numbers that move every
   block (lag, quote timings, the archive pool, fallback mode) are on `/api/health`:

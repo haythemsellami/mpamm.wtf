@@ -8,7 +8,7 @@
 //! reports the limit as `gasUsed`), `to` and logs from the receipt, a relay's
 //! target from the transaction's calldata. Both sides take the venue's own
 //! gas sources, so this checks the costing and the matching, not the choice
-//! of contracts (verify-venue and the TypeScript parity cover that).
+//! of contracts (verify-venue covers that).
 //!
 //! The day is the blocks whose header timestamp falls in it (the store's
 //! rule). Every venue decodes every block in order, its state writes applied,

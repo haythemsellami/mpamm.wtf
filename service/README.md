@@ -65,7 +65,8 @@ ssh <node-host> 'curl -s 127.0.0.1:8787/api/health'    # version and commit say 
 ssh -N -L 18787:127.0.0.1:8787 <node-host>             # the dashboard at http://localhost:18787
 ```
 
-A stopping service can take up to 10 s (it finishes the block in flight).
+A stop takes about 50 s at worst: the block in flight (up to 10 s), the writer's last writes
+(up to 5 s), then Litestream's final sync (up to 35 s).
 
 Health statuses, alerts and what to do about each are in
 [docs/runbooks.md](../docs/runbooks.md).
