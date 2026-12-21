@@ -91,7 +91,7 @@ jobs:
           retention-days: 7
 
   publish:
-    name: publish ${{ github.ref_name }}
+    name: publish
     if: github.ref_type == 'tag'
     needs: bundle
     runs-on: ubuntu-24.04

@@ -62,7 +62,8 @@ url=$(gh run view "$run" --json url --jq .url)
 echo "building: $url"
 if ! gh run watch "$run" --exit-status --compact --interval 30; then
   echo "the release run failed, so nothing was published: $url" >&2
-  echo "fix it and release the next version (or, as an admin, delete the tag and run this again)" >&2
+  echo "a step that flaked: gh run rerun $run --failed, then run this again to wait for it" >&2
+  echo "otherwise fix it and release the next version (or, as an admin, delete the tag and run this again)" >&2
   exit 1
 fi
 [[ $(gh release view "$version" --json isDraft --jq .isDraft) == false ]] \
