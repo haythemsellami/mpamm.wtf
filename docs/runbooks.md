@@ -325,10 +325,24 @@ L0's copy is pruned after 5 minutes.
    Run the restore in *Replication and restore* with `/var/lib/mpamm/restore/litestream`
    in place of `/var/lib/mpamm/bin/litestream`, and point `MPAMM_REPLICA_URL` at a new
    path, as it says. Then delete both (`sudo -u mpamm rm -r /var/lib/mpamm/restore`).
-3. Deploy the release (`deploy.sh <new-host> v2.0.1`). With nothing installed before it,
-   it has no rollback slot. The service catches up from the restored cursor over
-   RPC/archive.
-4. Move the public names' DNS to the new host.
+3. Deploy the release without the public checks, since the public names point at the lost
+   host until DNS moves:
+
+   ```bash
+   MPAMM_DEPLOY_PUBLIC=none service/scripts/deploy.sh <new-host> v2.0.1
+   ```
+
+   With nothing installed before it, it has no rollback slot. The service catches up from
+   the restored cursor over RPC/archive.
+4. Check the new host's TLS proxy through the public name pinned to its address: it
+   answers with the release's `version`. The stream and depth checks in
+   [deploy.md](deploy.md) → *Deploy and roll back* take the same `--resolve`.
+
+   ```bash
+   curl -sS --resolve mpamm.wtf:443:<new-ip> https://mpamm.wtf/api/health | jq '{status, version}'
+   ```
+5. Move the public names' DNS to the new host. Once they resolve to it, the public name
+   serves that version: `curl -sS https://mpamm.wtf/api/health | jq '{status, version}'`.
 
 ## Checks
 
