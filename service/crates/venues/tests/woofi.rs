@@ -525,8 +525,41 @@ async fn fails_loud_on_a_decimals_mismatch() {
     l.insert(token("WBTC"), (50_000_000_000, 10u64.pow(18)));
     let err = Woofi::default().refresh(&Stub { listed: l, ..Stub::default() }, reg()).await.unwrap_err();
     assert!(err.to_string().contains("WOOFi WBTC decimals mismatch (pool base 1e18, registry 8)"), "{err}");
-    let err = Woofi::default().refresh(&Stub { listed: HashMap::new(), ..Stub::default() }, reg()).await.unwrap_err();
-    assert!(err.to_string().contains("no registered markets"), "{err}");
+}
+
+/// The four live base tokens with every swap cap at zero: the pool open to
+/// no swap at all.
+fn closed() -> HashMap<Addr, (u128, u64)> {
+    listed().into_iter().map(|(t, (_, dec))| (t, (0, dec))).collect()
+}
+
+/// A pool with every swap cap at zero has no market open, which is a finding,
+/// not a failure (a failed discovery holds the service's boot). The pass still
+/// records the oracle and the layout check: gas is costed, an upgrade it read
+/// past no longer holds, and trades decode as before.
+#[tokio::test]
+async fn discovery_finds_no_market_when_every_swap_cap_is_zero() {
+    let v = Woofi::default();
+    let mut state = VenueState::default();
+    v.refresh(&Stub { listed: closed(), ..Stub::default() }, reg()).await.unwrap();
+    assert!(v.markets().is_empty());
+    decode_commit(&v, &mut state, &block(117_080_001, 1, vec![])).unwrap();
+    assert_eq!(gas(&v), known());
+    let b = block(117_000_000, 1, vec![other_upgrade(), log_of(&SELL_ETH)]);
+    assert_eq!(decode_commit(&v, &mut state, &b).unwrap().len(), 1);
+
+    // A running pool that closes keeps the markets it listed (merge, never
+    // replace), and nothing listed at all is the same finding.
+    let open = Woofi::default();
+    open.refresh(&Stub::default(), reg()).await.unwrap();
+    open.refresh(&Stub { listed: closed(), ..Stub::default() }, reg()).await.unwrap();
+    open.refresh(&Stub { listed: HashMap::new(), ..Stub::default() }, reg()).await.unwrap();
+    assert_eq!(open.markets().len(), 10);
+
+    // An unset oracle still fails: the zero address would join the gas set.
+    let unset = Stub { listed: closed(), oracle: [0; 20], ..Stub::default() };
+    let err = Woofi::default().refresh(&unset, reg()).await.unwrap_err();
+    assert!(err.to_string().contains("wooracle() is the zero address"), "{err}");
 }
 
 #[tokio::test]

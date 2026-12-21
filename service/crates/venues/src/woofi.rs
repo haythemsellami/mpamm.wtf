@@ -484,7 +484,9 @@ impl Woofi {
     }
 
     /// One discovery pass, every read at one block. Fails loud on a layout
-    /// the decode does not understand.
+    /// the decode does not understand. Finding no market open does not fail
+    /// it: the pool can zero every swap cap, and a discovery that fails at
+    /// boot holds the whole service.
     pub async fn refresh(&self, reads: &dyn WoofiReads, registry: &Registry) -> Result<(), VenueError> {
         let quote = registry.tokens.get(QUOTE_KEY).ok_or_else(|| VenueError::Chain("registry has no USDC".into()))?;
         let at = reads.block_number().await?;
@@ -497,6 +499,12 @@ impl Woofi {
                 Address::from(quote_token),
                 quote.symbol
             )));
+        }
+        // The live oracle joins the gas set for good (the list only grows),
+        // so an unset one must not. A pool without one prices nothing: a
+        // listed token's decimalInfo read fails below as well.
+        if oracle == [0u8; 20] {
+            return Err(VenueError::Chain("WOOFi wooracle() is the zero address".into()));
         }
 
         // The pool's token list is a mapping, not enumerable: probe every
@@ -539,9 +547,6 @@ impl Woofi {
             let (Some(b), Some(q)) = (listed.get(&m.base), listed.get(&m.quote)) else { continue };
             found.push(QuoteMarket { market: m.clone(), fee_bps: b.max(*q) });
         }
-        if found.is_empty() {
-            return Err(VenueError::Chain("WOOFi discovered no registered markets".into()));
-        }
 
         let mut inner = self.inner.write();
         let n = found.len();
@@ -551,13 +556,26 @@ impl Woofi {
                 None => inner.quotable.push(q),
             }
         }
+        // Recorded with or without a market: the gas set waits on the oracle,
+        // and a held upgrade on the layout check.
         inner.live_oracle = Some(oracle);
         inner.layout_checked_at = inner.layout_checked_at.max(Some(at));
-        tracing::info!(
-            target: "venues",
-            "WOOFi sPMM: {n} registered market(s) across {} listed base token(s) at block {at}",
-            listed.len() - 1
-        );
+        if n == 0 {
+            // Trades still decode (the table is static) and the oracle's
+            // pushes are still costed; a rediscovery merges a market in once
+            // one opens. No block number: a verbatim repeat is one note.
+            tracing::warn!(
+                target: "venues",
+                "WOOFi sPMM: no registered market open to swaps ({} listed base token(s))",
+                listed.len() - 1
+            );
+        } else {
+            tracing::info!(
+                target: "venues",
+                "WOOFi sPMM: {n} registered market(s) across {} listed base token(s) at block {at}",
+                listed.len() - 1
+            );
+        }
         Ok(())
     }
 
