@@ -304,6 +304,18 @@ so a second one is refused until the next deploy. A release built for another no
 than the live one's gets a warning: deploy it once the node runs that version
 ([runbooks.md](runbooks.md) → *Node upgrade*).
 
+A deploy cut off part way, by a dropped connection or a laptop gone to sleep, prints the
+`--rollback` command, and until it runs, deploys are refused. The switch only links,
+renames and removes files, and `release.switching` on the host names its phase (`staged`,
+`linking` the slot, `moving` the new set in), so `--rollback` puts back exactly the set
+that ran before from any step. When the deploy hadn't changed a live file yet, it changes
+nothing either, restarts nothing and says so. A rollback cut off itself is finished by
+running it again (`release.restoring` lists what it removes). A deploy is also refused
+while the service runs another version than the files on disk name: a deploy or a
+rollback that stopped before its restart, whose set the next restart would start
+unchecked. One whose service doesn't answer at all goes ahead, so a release that fails at
+boot can be replaced by a fixed one.
+
 | Variable | Effect |
 | --- | --- |
 | `MPAMM_DEPLOY_TIMEOUT` | Seconds the gate waits (120) |

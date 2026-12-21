@@ -9,8 +9,8 @@
 # the release's SHA256SUMS and its build provenance attestation (made by
 # release.yml for that tag), copied to the host, checked there again file by
 # file, and deleted from both. It goes in as one unit, every file at the path
-# mpamm.service and mpamm.toml name: the binaries, the tools, the reader,
-# Litestream, both settings files, the dashboard and RELEASE. What each
+# mpamm.service and mpamm.toml name: RELEASE, the binaries, the tools, the
+# reader, Litestream, both settings files and the dashboard. What each
 # replaces stays beside it as the rollback slot (*.prev, web/dist.prev), and
 # a file the previous set lacked has no slot, so a rollback puts back exactly
 # the set that ran before. The dashboard's files get one new mtime as they go
@@ -39,8 +39,17 @@
 # such write at most. What can hold it is a venue's discovery, which comes
 # first and is retried 1, 2, 4 … s apart: 120 s lets it fail six times.
 #
-# Needs gh (signed in), jq, curl, ssh and scp here; on the host, running
-# commands as mpamm and restarting mpamm.service. Never builds anything.
+# A deploy cut off once its switch began is undone by --rollback, which
+# changes nothing live when the deploy hadn't, and until then another deploy
+# is refused. So is one while RELEASE names another version than the service
+# runs: a deploy or a rollback that stopped before its restart, whose set
+# the next restart would start unchecked. One while the service doesn't
+# answer at all goes ahead, so a release that fails at boot can be replaced
+# by a fixed one.
+#
+# Needs gh (signed in), jq, curl, shasum, ssh and scp here; on the host,
+# running commands as mpamm and restarting mpamm.service. Never builds
+# anything.
 set -euo pipefail
 
 usage='usage: deploy.sh <node-host> <vMAJOR.MINOR.PATCH | --rollback>'
@@ -57,65 +66,127 @@ for c in gh jq curl ssh scp shasum; do
 done
 
 # The files a release installs under /var/lib/mpamm, besides web/dist.
-unit="bin/mpamm bin/mpamm-tools bin/mpamm-reader bin/litestream mpamm.toml litestream.yml RELEASE"
+unit="RELEASE bin/mpamm bin/mpamm-tools bin/mpamm-reader bin/litestream mpamm.toml litestream.yml"
 
 # ── On the host, as mpamm (host_run sends them) ────────────────────────────
+#
+# Beside each file of the live set, its .prev (web/dist.prev for the
+# dashboard) is the rollback slot: the set the live one replaced, as hard
+# links. While a deploy is under way, release.switching names its phase:
+# `staged` (release.new is checked), `linking` the slot to the live set,
+# which changes no live file, then `moving` the new set in. While a rollback
+# is, release.restoring lists the files the set going back lacks. Every
+# step is a link, a rename or a removal, so a rollback can finish from
+# wherever either was cut off.
 
-# What is live and what the rollback slot holds.
+# What is live, and a switch or rollback cut off part way.
 host_state() {
   cd /var/lib/mpamm
   sed -n 's/^version=/live=/p; s/^node=/node=/p' RELEASE 2> /dev/null || true
-  sed -n 's/^version=/prev=/p' RELEASE.prev 2> /dev/null || true
+  if [ -e release.restoring ]; then echo restoring=1; fi
+  if [ -e release.switching ]; then echo "switching=$(cat release.switching)"; fi
 }
 
 # Unpacks a bundle into release.new, beside what it replaces, and checks it:
 # every file against its sums, the whole unit there, and its version.
 host_stage() {
   cd /var/lib/mpamm || return 1
-  rm -rf release.new && mkdir release.new || return 1
+  rm -rf release.new release.switching.new && mkdir release.new || return 1
   if tar -xzf "$1" -C release.new --strip-components=1 \
     && (cd release.new && sha256sum --quiet --strict -c SHA256SUMS) \
     && (cd release.new && for f in $unit web/dist/index.html; do [ -e "$f" ] || exit 1; done) \
     && grep -qx "version=$2" release.new/RELEASE; then
-    return 0
+    echo "staged $2" > release.switching.new && mv -f release.switching.new release.switching
+    return
   fi
   echo "the bundle isn't a whole $2 matching its SHA256SUMS" >&2
   rm -rf release.new
   return 1
 }
 
-# Puts release.new live, keeping what it replaces as the rollback slot.
+# Puts release.new live, keeping the set it replaces as the slot.
 host_switch() {
   set -euo pipefail
   cd /var/lib/mpamm
-  [ -d release.new ] || { echo "nothing staged" >&2; exit 1; }
+  local f phase='' v=''
+  if [ -e release.switching ]; then read -r phase v < release.switching; fi
+  [ "$phase" = staged ] && [ -d release.new ] || { echo "nothing staged" >&2; exit 1; }
+  echo "linking $v" > release.switching.new
+  mv -f release.switching.new release.switching
   for f in $unit; do
     if [ -e "$f" ]; then ln -f "$f" "$f.prev"; else rm -f "$f.prev"; fi
   done
   rm -rf web/dist.prev
+  echo "moving $v" > release.switching.new
+  mv -f release.switching.new release.switching
   mkdir -p bin web
   for f in $unit; do mv -f "release.new/$f" "$f"; done
   if [ -d web/dist ]; then mv web/dist web/dist.prev; fi
   mv release.new/web/dist web/dist
-  rm -rf release.new
   find web/dist -type f -exec touch -d "@$(date +%s)" {} +
+  rm -rf release.new
+  rm -f release.switching
 }
 
-# Puts the rollback slot live, and uses it up. Only a set a release deploy
-# installed has one: the older per-file slot never comes back.
+# Finishes a rollback that was cut off, undoes a switch that was, or puts
+# the slot back, and uses the slot up. Prints the version then on disk
+# (nothing: the set from before the first release). Exits 3 when there is
+# nothing to roll back to, and 4 when the deploy it undoes changed no live
+# file (a slot it linked part way mixes two sets, so it goes).
 host_restore() {
   set -euo pipefail
   cd /var/lib/mpamm
-  [ -e RELEASE ] || { echo "no release deploy to undo on this host" >&2; exit 1; }
-  [ -e bin/mpamm.prev ] || { echo "nothing to roll back to: a rollback used the slot, or nothing ran before" >&2; exit 1; }
+  local f phase='' v=''
+  if [ ! -e release.restoring ]; then
+    if [ -e release.switching ]; then read -r phase v < release.switching; fi
+    # `moving` with nothing moved yet changed no live file either.
+    if [ "$phase" = moving ] && [ ! -e web/dist.prev ]; then
+      phase=linking
+      for f in $unit web/dist; do [ -e "release.new/$f" ] || phase=moving; done
+    fi
+    if [ "$phase" = staged ] || [ "$phase" = linking ]; then
+      if [ "$phase" = linking ]; then
+        for f in $unit; do rm -f "$f.prev"; done
+        rm -rf web/dist.prev
+      fi
+      rm -rf release.new release.switching.new
+      rm -f release.switching
+      echo "the deploy of $v stopped before it changed a live file: nothing to put back" >&2
+      exit 4
+    fi
+    if [ "$phase" != moving ]; then
+      [ -e RELEASE ] && [ -e bin/mpamm.prev ] || exit 3
+    fi
+    # What goes when the set going back lacked it: files with no slot, and
+    # the dashboard when it had none.
+    {
+      for f in $unit; do [ -e "$f.prev" ] || echo "$f"; done
+      if [ ! -e web/dist.prev ] && [ ! -e release.new/web/dist ]; then echo web/dist; fi
+    } > release.restoring.new
+    mv -f release.restoring.new release.restoring
+  fi
   for f in $unit; do
-    if [ -e "$f.prev" ]; then mv -f "$f.prev" "$f"; else rm -f "$f"; fi
+    if grep -qxF "$f" release.restoring; then
+      rm -f "$f"
+    elif [ "$f" -ef "$f.prev" ]; then
+      rm -f "$f.prev"
+    elif [ -e "$f.prev" ]; then
+      mv -f "$f.prev" "$f"
+    fi
   done
-  if [ -d web/dist.prev ]; then
+  if grep -qxF web/dist release.restoring; then
+    rm -rf web/dist
+  elif [ -d web/dist.prev ]; then
     rm -rf web/dist
     mv web/dist.prev web/dist
   fi
-  find web/dist -type f -exec touch -d "@$(date +%s)" {} +
+  if [ -d web/dist ]; then find web/dist -type f -exec touch -d "@$(date +%s)" {} +; fi
+  rm -rf release.new release.switching.new
+  # The phase goes first: the list alone only finishes this rollback, but a
+  # phase alone would start another from the slot this one used up.
+  rm -f release.switching
+  rm -f release.restoring
+  sed -n 's/^version=//p' RELEASE 2> /dev/null || true
 }
 
 # ── Here ───────────────────────────────────────────────────────────────────
@@ -219,26 +290,64 @@ restart_and_check() {
 state=$(host_run host_state)
 live=$(sed -n 's/^live=//p' <<< "$state")
 live_node=$(sed -n 's/^node=//p' <<< "$state")
-prev=$(sed -n 's/^prev=//p' <<< "$state")
+restoring=$(sed -n 's/^restoring=//p' <<< "$state")
+phase=$(sed -n 's/^switching=//p' <<< "$state")
+rollback="service/scripts/deploy.sh $host --rollback"
 
 if [[ $arg == --rollback ]]; then
+  rc=0
+  restored=$(host_run host_restore) || rc=$?
+  ((rc != 4)) || exit 0
   read_before
-  host_run host_restore
-  echo "rolled back from ${live:-?} to ${prev:-the set before the first release} on $host"
-  restart_and_check "${prev:-none}" || { echo "rolled back, but not healthy" >&2; exit 1; }
+  if ((rc == 3)); then
+    # Nothing to put back, but a rollback that never restarted left the set
+    # it put back on disk while the one it replaced runs.
+    if [[ -z $code || $ran == "${live:-none}" ]]; then
+      echo "nothing to roll back to on $host: a rollback used the slot, or no release deploy ran there" >&2
+      exit 1
+    fi
+    echo "$host runs $ran, but ${live:-the set from before the first release} is on disk: restarting it" >&2
+    restored=$live
+  elif ((rc != 0)); then
+    echo "the rollback on $host failed, perhaps part way: run $rollback again" >&2
+    exit 1
+  else
+    echo "rolled back to ${restored:-the set from before the first release} on $host"
+  fi
+  restart_and_check "${restored:-none}" || { echo "rolled back, but not healthy" >&2; exit 1; }
   exit 0
 fi
 
 version=$arg
+if [[ -n $restoring ]]; then
+  echo "a rollback on $host stopped part way: finish it with $rollback" >&2
+  exit 1
+fi
+case $phase in
+  linking* | moving*)
+    echo "the deploy of ${phase#* } on $host stopped part way through its switch (${phase%% *}): put back the set before it with $rollback" >&2
+    exit 1
+    ;;
+esac
+# A service that doesn't answer is no reason to wait: a release that fails
+# at boot must stay replaceable.
+if probe && [[ $ran != "${live:-none}" ]]; then
+  echo "$host runs $ran, but ${live:-the set from before the first release} is on disk: a deploy or a rollback stopped before its restart. Put back the set that ran before that deploy with $rollback" >&2
+  exit 1
+fi
 [[ $version != "$live" ]] || { echo "$version is live on $host already" >&2; exit 1; }
 draft=$(gh release view "$version" -R "$repo" --json isDraft --jq .isDraft)
 [[ $draft == false ]] || { echo "$version is a draft: release.sh waits for its run to publish it" >&2; exit 1; }
 
 tmp=$(mktemp -d)
-remote=
+remote='' hint=''
 cleanup() {
+  local rc=$?
   rm -rf "$tmp"
   if [[ -n $remote ]]; then ssh "$host" "rm -f '$remote'" || true; fi
+  if ((rc != 0)) && [[ -n $hint ]]; then
+    echo "$host may hold $version, whole or in part, unchecked: put back the set before it with $rollback" >&2
+  fi
 }
 trap cleanup EXIT
 gh release download "$version" -R "$repo" -D "$tmp" -p 'mpamm-*.tar.gz' -p SHA256SUMS
@@ -249,7 +358,7 @@ gh attestation verify "$tmp/$bundle" -R "$repo" --signer-workflow "$repo/.github
   || { echo "$bundle has no attestation from release.yml on $version" >&2; exit 1; }
 node=${bundle#mpamm-"$version"-node-}
 node=${node%.tar.gz}
-echo "deploying $version ($bundle, verified) to $host; live: ${live:-the set before the first release}"
+echo "deploying $version ($bundle, verified) to $host; live: ${live:-the set from before the first release}"
 if [[ -n $live_node && $node != "$live_node" ]]; then
   echo "warning: built for node $node, the live release for $live_node: deploy it once the node runs $node (docs/runbooks.md → Node upgrade)" >&2
 fi
@@ -260,16 +369,26 @@ host_run host_stage "$remote" "$version"
 ssh "$host" "rm -f '$remote'"
 remote=
 read_before
+hint=1
 host_run host_switch
 if restart_and_check "$version"; then
+  hint=
   echo "$version is live on $host"
   exit 0
 fi
-echo "rolling back to ${live:-the set before the first release}" >&2
-host_run host_restore
-if restart_and_check "${live:-none}"; then
-  echo "${live:-the set before the first release} restored, and healthy" >&2
+echo "rolling back to ${live:-the set from before the first release}" >&2
+rc=0
+restored=$(host_run host_restore) || rc=$?
+if ((rc == 3)); then
+  hint=
+  echo "nothing to roll back to: nothing ran on $host before $version" >&2
+  exit 1
+fi
+((rc == 0)) || exit 1
+hint=
+if restart_and_check "${restored:-none}"; then
+  echo "${restored:-the set from before the first release} restored, and healthy" >&2
 else
-  echo "${live:-the set before the first release} restored, not healthy either" >&2
+  echo "${restored:-the set from before the first release} restored, not healthy either" >&2
 fi
 exit 1
