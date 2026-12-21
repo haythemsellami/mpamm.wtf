@@ -58,7 +58,7 @@ history backfilled from the archive. Start with **[docs/venues.md](docs/venues.m
 | [docs/architecture.md](docs/architecture.md) | How it works and why: Execution Events, one-block quotes, trades at finality, exact gas, the store, the stream |
 | [docs/venues.md](docs/venues.md) | Writing a venue module: the trait, correctness rules, history and gas repairs, verification |
 | [docs/deploy.md](docs/deploy.md) | Hosting the service: the node host, the TLS proxy, files and settings, build, deploy and rollback, seeding the database |
-| [docs/runbooks.md](docs/runbooks.md) | Operations on the node host: health and alerts, deploy and rollback, node upgrades, fallback mode, history repairs, replication, parity |
+| [docs/runbooks.md](docs/runbooks.md) | Operations on the node host: health and alerts, deploy and rollback, node upgrades, fallback mode, history repairs, replication |
 
 The pixel-level design source lives under [`design/`](design/).
 

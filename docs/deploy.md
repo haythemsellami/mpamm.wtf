@@ -17,7 +17,7 @@ it. Commands write the host as `<node-host>`, an entry in the operator's ssh con
 | Monad full node | `monad-bft`, `monad-execution`, `monad-rpc` (DevOps' units) | Execution publishes the Execution Events ring (`--exec-event-ring`, on hugetlbfs); the service reads it at `/var/lib/hugetlbfs/user/monad/pagesize-2MB/event-rings/monad-exec-events` by default. JSON-RPC on `127.0.0.1:8080` serves discovery, the state mirror's reads and gap repairs, and keeps about 17 hours of blocks. Setup: [architecture.md](architecture.md) → *Node configuration* |
 | `mpamm.service` | `/var/lib/mpamm/bin/mpamm`, as `mpamm` | Everything else in one process: the ring reader on its own core, the commit pipeline, in-process quoting on `monad-evm2`, one SQLite writer, and on `127.0.0.1:8787` the REST API, the `/stream` WebSocket, `/api/depth/stream` (server-sent events) and the dashboard (`web/dist`) |
 | Litestream | `/var/lib/mpamm/bin/litestream`, the service's child | The database's write-ahead log copied to an S3-compatible bucket about once a second; its metrics on `127.0.0.1:9091` |
-| TLS proxy | nginx on ports 80 and 443 (DevOps') | `beta.mpamm.wtf` since 2026-12-14; `mpamm.wtf` and `www.mpamm.wtf` at the cutover |
+| TLS proxy | nginx on ports 80 and 443 (DevOps') | `mpamm.wtf`, `www.mpamm.wtf` and `beta.mpamm.wtf`, one site (since 2026-12-21; `beta` since 2026-12-14) |
 | Hosted RPC | Providers | The archive pool (history repairs, a catch-up past the node's history) and the hot node (fallback mode). Their URLs carry keys and exist only in the unit's environment |
 
 The host's firewall opens only the proxy's ports, the node's P2P ports and ssh. Everything
@@ -53,9 +53,8 @@ setting. What the proxy must do:
   the tour's videos) carries `Cache-Control: no-cache` with its `Last-Modified`, so it is
   revalidated (a `304` while unchanged). The stream compresses its own frames, once per
   topic (`mpamm.v2.gzip`).
-- **Add HSTS.** The service sends no `Strict-Transport-Security`; `mpamm.wtf` already sends
-  `max-age=31536000; includeSubDomains`, so the proxy must send the same before the name
-  moves.
+- **Add HSTS.** The service sends no `Strict-Transport-Security`, so the proxy sends
+  `max-age=31536000; includeSubDomains`.
 
 A minimal nginx site that does this (the certificate lines are whatever its ACME client
 writes):
@@ -63,14 +62,14 @@ writes):
 ```nginx
 server {
     listen 80;
-    server_name beta.mpamm.wtf;
+    server_name mpamm.wtf www.mpamm.wtf beta.mpamm.wtf;
     return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl;
     http2 on;
-    server_name beta.mpamm.wtf;
+    server_name mpamm.wtf www.mpamm.wtf beta.mpamm.wtf;
     # ssl_certificate, ssl_certificate_key: from the ACME client
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 
@@ -275,21 +274,12 @@ which brings back trades and volume but not the gas, live markouts and markout c
 stored history holds. So on a new host the database goes in place before the first deploy
 (which starts the unit), restored from the replica (below).
 
-The host's database was migrated on 2026-11-27 from the previous (TypeScript) service's
-16:09 UTC snapshot, with the service stopped:
-
-```bash
-ssh <node-host> 'sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools migrate --from /tmp/v1.db --to /var/lib/mpamm/data/mpamm.db'
-```
-
-`migrate` reads that service's schema 3, read-only, and refuses a target that already has a
-cursor. It verifies every trade's id, USD, amounts and markouts and the daily tables row for
-row. It keeps every meta key under `v1:`, so the history repairs that service applied are
-adopted rather than run again, and its fills cursor becomes the commit cursor: the service
-resumes at the block after it, from the ring or over RPC. Migrated gas days are marked
-`estimate`, and the snapshot's own day becomes `mixed` as the service adds exact gas to it.
-The service has costed every block since; migrating again would start a new file whose gas
-is estimated up to the new snapshot.
+The host's database began on 2026-11-27 as a copy of the previous (TypeScript) service's,
+from its 16:09 UTC snapshot, checked against it row for row. That service's meta keys are
+kept under `v1:`, so the history repairs it applied are adopted rather than run again. Its
+gas days are marked `estimate`, and the snapshot's own day `mixed`. The service has costed
+every block since, so no other file holds that history: a lost database is restored from
+its replica (below), never started anew.
 
 To replace a database, move the old one aside with its `-wal` and `-shm` (never delete it),
 and point `MPAMM_REPLICA_URL` at a new path before starting: a replaced database must not
@@ -317,129 +307,3 @@ npm -w web run test:e2e                                 # the browser suite on a
 ```
 
 Building and testing the crates, and every `mpamm-tools` command: [service/README.md](../service/README.md).
-
-## The cutover
-
-`beta.mpamm.wtf` has been served by the host since 2026-12-14. `mpamm.wtf` and
-`www.mpamm.wtf` are still the TypeScript app on Railway, deployed from `main`: two CNAME
-records at Namecheap with a 30-minute TTL, both names answering 200 with HSTS. The cutover
-serves both names from the host as the same site as `beta.mpamm.wtf`, then moves their
-records. The Railway app keeps running untouched, so rolling back is moving the records
-back. Until the move, `service/scripts/parity-loop.sh` diffs the service against
-`mpamm.wtf`'s public API every 4 hours ([runbooks.md](runbooks.md) → *Parity before the
-cutover*).
-
-Take the steps in order, each with its check before the next.
-`curl --connect-to <name>:443:beta.mpamm.wtf:443` sends a request for a name to the host
-whatever its DNS says, so the proxy and the certificate are checked before the move, and the
-`server` header names the side that answered (`nginx` is the host, `railway-hikari` is
-Railway).
-
-1. **Turn off Railway's auto-deploy of `main`.** Merging PR #176 makes `main` this service
-   and deletes the `Dockerfile`, `.railway/` and `server/` that main's Railway build uses,
-   so with auto-deploy on, the merge starts a Railway build of a tree without them, on the
-   service that is the rollback. In the service's Settings on Railway, click **Disable**
-   beside the trigger branch. Railway stages the change; apply it with Alt (Option) held on
-   Deploy, which commits it without a redeploy (a redeploy would restart today's app for
-   nothing). Railway doesn't promise that a setting committed without a redeploy governs
-   the next push, so step 9 looks again.
-   Check: the settings offer **Enable** beside the branch, and the deployments list shows
-   nothing new.
-
-2. **Copy the two records, then lower their TTL.** In Namecheap's Advanced DNS for
-   `mpamm.wtf`, copy the values of the `@` and `www` records (Railway's targets: rolling
-   back puts them back), then set both TTLs to 1 minute, at least 30 minutes (the old TTL)
-   before step 7.
-
-   ```bash
-   dig +noall +answer mpamm.wtf www.mpamm.wtf
-   # the mpamm.wtf. and www.mpamm.wtf. lines: TTL (second column) 60 or less
-   ```
-
-3. **HSTS on the beta site.** DevOps adds the `Strict-Transport-Security` header from *The
-   public endpoint* to the site's `listen 443` block; `beta.mpamm.wtf` sends none yet.
-
-   ```bash
-   curl -sI https://beta.mpamm.wtf/ | grep -i strict-transport-security
-   # strict-transport-security: max-age=31536000; includeSubDomains
-   ```
-
-4. **A certificate for the two names.** HTTP-01 validation reaches the host only once the
-   names point at it, so DevOps either:
-   - issues it with DNS-01 now, adding at Namecheap the `_acme-challenge` TXT records its
-     ACME client asks for (with certbot, `certbot certonly --manual --preferred-challenges
-     dns -d mpamm.wtf -d www.mpamm.wtf`). A manual certificate doesn't renew itself, so
-     after step 7 DevOps issues it again over HTTP-01, as beta's renews;
-   - or issues it over HTTP-01 right after the records move (step 7), and the viewers the
-     new records reach first get about a minute of certificate errors. A browser that has
-     been to `mpamm.wtf` holds its HSTS and offers no way past the error.
-
-   Check (DNS-01): `openssl x509 -noout -ext subjectAltName -in <certificate>` lists
-   `mpamm.wtf` and `www.mpamm.wtf`.
-
-5. **The two names on the proxy.** DevOps adds `mpamm.wtf` and `www.mpamm.wtf` to both
-   `server_name` lines of the beta site, so they get its proxying and its HSTS, with a
-   certificate that covers the three names (or a copy of the site's `listen 443` block for
-   the two, with their own). `www` is the same site, not a redirect: on Railway it answers
-   200 too.
-
-   ```bash
-   for n in mpamm.wtf www.mpamm.wtf; do
-     curl -sI --connect-to $n:80:beta.mpamm.wtf:80 http://$n/ | grep -i -E '^(http|location)'
-     curl -sI --connect-to $n:443:beta.mpamm.wtf:443 https://$n/ | grep -i -E '^(http|server|strict)'
-   done
-   # each name: 301 to https://<name>/, then HTTP/2 200, server: nginx,
-   # strict-transport-security: max-age=31536000; includeSubDomains
-   ```
-
-   With the HTTP-01 certificate the HTTPS half waits for step 7: until the certificate
-   holds the name, curl refuses it.
-
-6. **The last parity run and health.** By hand on the host, over the last 16 hours:
-
-   ```bash
-   ssh <node-host> 'sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools parity --db /var/lib/mpamm/data/mpamm.db --hours 16 --margin 50'
-   ssh <node-host> 'curl -s 127.0.0.1:8787/api/health | jq "{status, alerts, lagBlocks}"'
-   ```
-
-   The report shows no trade on one side only, no stable-quoted USD difference and
-   `VOLUME IDENTICAL`; USD apart on crypto-quoted markets is the expected difference
-   ([runbooks.md](runbooks.md) → *Parity before the cutover*). Health is `ok`.
-
-7. **Move the records.** In Namecheap, replace the `@` and `www` records with A records
-   holding the host's address, the one `beta.mpamm.wtf`'s A record holds, both at TTL
-   1 minute. The host has no IPv6 address, so neither name gets an AAAA record. With the
-   HTTP-01 certificate (step 4), DevOps issues it now.
-
-   ```bash
-   dig +short mpamm.wtf www.mpamm.wtf beta.mpamm.wtf     # one address, three times
-   for n in mpamm.wtf www.mpamm.wtf; do curl -sI https://$n/ | grep -i -E '^(http|server|strict)'; done
-   # each name: HTTP/2 200, server: nginx,
-   # strict-transport-security: max-age=31536000; includeSubDomains
-   ```
-
-   Then the checks after a deploy (*Deploy and roll back*) with `mpamm.wtf` for
-   `beta.mpamm.wtf`: the stream's upgrade and the depth stream through the new name. Tabs
-   already open keep their stream to Railway until they reconnect.
-
-8. **Stop the parity loop.** It reads `mpamm.wtf`'s API, which is now the service itself.
-
-   ```bash
-   ssh <node-host> 'sudo -u mpamm pkill -f "^bash /var/lib/mpamm/parity-loop.sh"'
-   ssh <node-host> 'pgrep -f "^bash /var/lib/mpamm/parity-loop.sh" || echo stopped'   # stopped
-   ```
-
-9. **Merge PR #176** once the checks of step 7 pass. Merging deploys nothing: the host runs
-   what `deploy.sh` put there, and Railway's auto-deploy is off (step 1).
-   Check: Railway's deployments list shows nothing new, and `curl -sI https://mpamm.wtf/`
-   still answers `server: nginx`. If a deployment of the merge appears anyway, keep the
-   rollback intact: **Abort deployment** from its ⋯ menu while it builds, or **Rollback** on
-   the deployment before it once it is live.
-
-**Rolling back** is step 7 the other way: put back the `@` and `www` values copied in
-step 2. At a 1-minute TTL, viewers are back on Railway within minutes (`server:
-railway-hikari`), with current data, since the app kept indexing throughout. Restart the
-parity loop before trying again. Keep the Railway app as it is (running, auto-deploy off,
-both custom domains attached) until the owner retires it; its certificates for the two names
-are valid until 2027-03-13 (`mpamm.wtf`) and 2027-03-15 (`www`). Once the host has served
-a day without a rollback, set the two TTLs back to 30 minutes.

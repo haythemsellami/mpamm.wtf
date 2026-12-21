@@ -307,37 +307,9 @@ L0's copy is pruned after 5 minutes.
    cursor over RPC/archive.
 2. Move the public names' DNS to the new host.
 
-## Parity before the cutover
-
-Until `mpamm.wtf` moves to the host, `service/scripts/parity-loop.sh` diffs the service
-against production's public API every 4 hours over the last 16: trades id for id and field
-by field, and per venue-day volume. The window rolls
-because production's `/api/fills` returns only its newest 50,000 fills (about 21 hours in
-December 2026); a run that hits that cap is marked CAPPED and starts after production's
-oldest block, which the cap may have cut. It runs by hand on the host, so a reboot stops
-it:
-
-```bash
-scp service/scripts/parity-loop.sh <node-host>:/tmp/ && ssh <node-host> \
-  'sudo -u mpamm install -m 0755 /tmp/parity-loop.sh /var/lib/mpamm/parity-loop.sh'
-ssh <node-host> 'sudo -u mpamm setsid bash -c "/var/lib/mpamm/parity-loop.sh >> /var/lib/mpamm/parity-loop.out 2>&1" < /dev/null > /dev/null 2>&1 &'
-ssh <node-host> 'tail /var/lib/mpamm/parity-summary.log'     # one line a run
-ssh <node-host> 'sudo -u mpamm pkill -f "^bash /var/lib/mpamm/parity-loop.sh"'   # stop
-```
-
-`parity-last.txt` holds the last full report and `parity-reports/` every report with a
-difference. Expected differences: USD on crypto-quoted markets when the quote token moves
-fast, since each side prices it at its own moment (the service at the block's proposal,
-production when it decodes, seconds later). 2026-12-02 06:52 UTC, MON up 8% within the
-minute on Bybit and Kraken: 8 MON-quoted trades 2–8% apart. Anything else (a trade on one
-side only, a stable-quoted USD, a swap count) is a real difference: a change one side has
-and the other doesn't.
-
 ## Checks
 
 ```bash
-# the service against production's public API, per venue over the blocks both finished
-sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools parity --db /var/lib/mpamm/data/mpamm.db --hours 24
 # after an attribution change, stored UNKNOWN trades decoded before it, labelled again
 # (only category/router/to change; --dry-run lists them first)
 sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools relabel --db /var/lib/mpamm/data/mpamm.db --from <a> --to <b> --dry-run
@@ -352,6 +324,4 @@ sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools gas-check --venue hanji --from <a> 
 # venues quoted at one final block in process and on the node, call by call and row by row
 # (prices from capture-prices; no --venues: every venue; no --block: the newest final block)
 sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools evm-parity --venues thogamm,uniswap-v4 --prices /tmp/prices.json
-# from a laptop with the service's port forwarded: every dashboard route against production's
-service/tools/compare-rest.py --service http://localhost:18787
 ```

@@ -22,7 +22,7 @@ workspace.
 | `crates/types` (`mpamm-types`) | Data types in the API's JSON shapes (`shared/src/index.ts`), REST and stream payloads included. |
 | `crates/api` (`mpamm-api`) | The HTTP API and `/stream` protocol (`mpamm.v2.gzip` / `mpamm.v2.json`) on axum, behind the `ApiSource` trait, and the built dashboard's files (`dashboard`: hashed bundles immutable, everything else revalidated, the build's Brotli and gzip copies). `cargo run -p mpamm-api --example fake` serves synthetic live data on 127.0.0.1:8787 for `npm -w web run dev`. |
 | `crates/chain` (`mpamm-chain`) | JSON-RPC over HTTP (calls, batches, block headers). Errors never carry a URL, so hosted keys can't reach a log. |
-| `tools` (`mpamm-tools`) | Verification: `decode-range` (a block range's trades, decoded as the pipeline decodes them) and `quote-at` (one block's quotes), `gas-check` (a block range's gas against a receipts recount), `gas-day` (a UTC day's gas for every venue against a receipts recount and the day's stored rows), `verify-venue` (a venue module's live checklist), `evm-parity` (venues quoted at one final block in process on `monad-evm2`, on the shipped `evm_threads` unless `--evm-threads` says otherwise, once the mirror has warmed, and on the node, call by call and row by row), `parity` (the service against production's API), `depth-at` (depth curves at one block; `--follow-secs` measures a pass's cadence and cost), `archive-marks` (trades marked from the exchanges' archives), `migrate` (the TypeScript service's database into this schema), `repair` (a database's history repairs run as the service runs them, on a copy; `--gas venue:day` rehearses a gas re-costing), `stream-load` (many viewers on the stream at once: bytes, gaps, cuts, proposal → receive), `record-stream` (one Execution tab's stream saved for the byte-budget test), `relabel` (stored UNKNOWN trades attributed again after an attribution change). |
+| `tools` (`mpamm-tools`) | Verification: `decode-range` (a block range's trades, decoded as the pipeline decodes them) and `quote-at` (one block's quotes), `gas-check` (a block range's gas against a receipts recount), `gas-day` (a UTC day's gas for every venue against a receipts recount and the day's stored rows), `verify-venue` (a venue module's live checklist), `evm-parity` (venues quoted at one final block in process on `monad-evm2`, on the shipped `evm_threads` unless `--evm-threads` says otherwise, once the mirror has warmed, and on the node, call by call and row by row), `depth-at` (depth curves at one block; `--follow-secs` measures a pass's cadence and cost), `archive-marks` (trades marked from the exchanges' archives), `repair` (a database's history repairs run as the service runs them, on a copy; `--gas venue:day` rehearses a gas re-costing), `stream-load` (many viewers on the stream at once: bytes, gaps, cuts, proposal → receive), `record-stream` (one Execution tab's stream saved for the byte-budget test), `relabel` (stored UNKNOWN trades attributed again after an attribution change). |
 | `reader` (`mpamm-reader`) | A diagnostic: follows the ring, records each height's timeline, repairs lost heights over RPC, and writes daily files, a cursor and a health file. Decodes no venue data. |
 
 The execution-event SDK (`monad-event-ring`, `monad-exec-events`) is pinned to the
@@ -65,22 +65,7 @@ ssh <node-host> 'curl -s 127.0.0.1:8787/api/health'
 ssh -N -L 18787:127.0.0.1:8787 <node-host>             # the dashboard at http://localhost:18787
 ```
 
-A stopping service can take up to 10 s (it finishes the block in flight). Until the
-cutover, the check against production's public API, per venue over the blocks both have
-finished (also run every 4 hours by `service/scripts/parity-loop.sh`, docs/runbooks.md →
-*Parity before the cutover*):
-
-```bash
-ssh <node-host> 'sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools parity --db /var/lib/mpamm/data/mpamm.db --hours 24'
-```
-
-Every route the dashboard reads, against production's (shapes path by path; the venue
-registry and the leaderboard by value):
-
-```bash
-ssh -N -L 18787:127.0.0.1:8787 <node-host> &
-service/tools/compare-rest.py --service http://localhost:18787
-```
+A stopping service can take up to 10 s (it finishes the block in flight).
 
 Health statuses, alerts and what to do about each are in
 [docs/runbooks.md](../docs/runbooks.md).

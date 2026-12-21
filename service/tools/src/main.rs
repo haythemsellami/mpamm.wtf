@@ -7,9 +7,6 @@
 //! `archive-marks`: trades marked from the exchanges' archives, as markouts
 //! after the fact mark them.
 //!
-//! `parity`: until the cutover, the service's database against production's
-//! (mpamm.wtf) public `/api/fills` (see `parity.rs`).
-//!
 //! `depth-at`: depth curves at one block with a frozen reference, as the
 //! service computes them (see `depth.rs`).
 
@@ -17,17 +14,11 @@ mod depth;
 mod evm_parity;
 mod gas_day;
 mod load;
-mod migrate;
-mod parity;
 mod relabel;
 mod repair;
 mod verify;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use clap::{Parser, Subcommand};
 use mpamm_chain::{parse_b32, parse_quantity, quantity, Rpc, RpcExecutor};
@@ -223,15 +214,6 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         follow_secs: u64,
     },
-    /// Copy the TypeScript service's database into this schema and verify it.
-    Migrate {
-        /// The TypeScript service's SQLite database (opened read-only).
-        #[arg(long)]
-        from: PathBuf,
-        /// The new database (must not exist yet, or have no cursor).
-        #[arg(long)]
-        to: PathBuf,
-    },
     GasCheck {
         #[arg(long)]
         venue: String,
@@ -275,38 +257,6 @@ enum Cmd {
         #[arg(long, default_value_t = 20)]
         warm_secs: u64,
     },
-    /// Diff the service's trades against production's over a block window;
-    /// exits 1 on any difference.
-    Parity {
-        /// The service's database (opened read-only).
-        #[arg(long)]
-        db: PathBuf,
-        /// Production's origin; its public /api/fills is read.
-        #[arg(long, default_value = "https://mpamm.wtf")]
-        prod: String,
-        /// A saved /api/fills response instead of fetching one.
-        #[arg(long)]
-        prod_file: Option<PathBuf>,
-        /// How far back both sides are read.
-        #[arg(long, default_value_t = 24.0)]
-        hours: f64,
-        /// First block compared (default: the later side's earliest trade).
-        #[arg(long)]
-        from_block: Option<u64>,
-        /// Blocks left out at the newer end, for production's tail lag.
-        #[arg(long, default_value_t = 20)]
-        margin: u64,
-        /// Relative USD tolerance on crypto-quoted markets.
-        #[arg(long, default_value_t = 0.002)]
-        usd_tolerance: f64,
-        /// Crypto-quoted USD past the tolerance but within this is reported
-        /// as pricing drift, not a difference.
-        #[arg(long, default_value_t = 0.01)]
-        drift_max: f64,
-        /// Venues compared (default: every venue the service runs).
-        #[arg(long, value_delimiter = ',')]
-        venues: Vec<String>,
-    },
     /// Mark trades from the exchanges' archives, as markouts after the fact
     /// do (every horizon, whatever the trades already carry), and print
     /// `[{id, markoutsBps, verdict}]` as JSON.
@@ -344,85 +294,6 @@ async fn archive_marks(fills: &std::path::Path, cache: &std::path::Path) -> Resu
         .collect();
     println!("{}", serde_json::to_string(&out).map_err(|e| e.to_string())?);
     Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn parity_cmd(
-    db: &std::path::Path,
-    prod: &str,
-    prod_file: Option<&std::path::Path>,
-    hours: f64,
-    from_block: Option<u64>,
-    margin: u64,
-    usd_tolerance: f64,
-    drift_max: f64,
-    venues: Vec<String>,
-) -> Result<(), String> {
-    let since_ms = mpamm_ring::live::now_ms() as f64 - hours * 3_600_000.0;
-    let prod_fills: Vec<mpamm_types::Fill> = match prod_file {
-        Some(f) => serde_json::from_slice(&std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?)
-            .map_err(|e| format!("{}: {e}", f.display()))?,
-        None => {
-            let days = (hours / 24.0).ceil().max(1.0);
-            let url = format!("{}/api/fills?days={days}&limit=50000", prod.trim_end_matches('/'));
-            let resp = reqwest::Client::new()
-                .get(&url)
-                .timeout(Duration::from_secs(120))
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status)
-                .map_err(|e| format!("{url}: {e}"))?;
-            resp.json().await.map_err(|e| format!("{url}: {e}"))?
-        }
-    };
-    // The cap applies to the answer as sent, before the window is cut from it:
-    // production returns its newest 50,000 fills, so its oldest block can be partial.
-    let prod_capped = prod_file.is_none() && prod_fills.len() >= 50_000;
-    if prod_capped {
-        eprintln!("warning: production returned its 50,000-fill cap; the window starts after its oldest block");
-    }
-    let prod_fills: Vec<_> = prod_fills.into_iter().filter(|f| f.ts >= since_ms).collect();
-    let store = mpamm_store::Store::open_readonly(db).map_err(|e| format!("{}: {e}", db.display()))?;
-    let local = store.trades_between(since_ms, f64::MAX, usize::MAX >> 1, None).map_err(|e| e.to_string())?;
-    let venues: BTreeSet<String> = if venues.is_empty() {
-        mpamm_venues::all().iter().flat_map(|v| v.meta()).map(|m| m.id).collect()
-    } else {
-        venues.into_iter().collect()
-    };
-    let window = parity::Window::common(&prod_fills, &local, from_block, margin, prod_capped)
-        .ok_or("no common block window (one side has no trades yet)")?;
-    let reports = parity::compare(&prod_fills, &local, window, &venues, usd_tolerance, drift_max);
-    let trades_ok = parity::print(window, &reports);
-    // Whole UTC days: per venue-day volume against production's /api/volume.
-    let today = mpamm_types::utc_day(mpamm_ring::live::now_ms() as f64);
-    let all_local = store.trades_between(0.0, f64::MAX, usize::MAX >> 1, None).map_err(|e| e.to_string())?;
-    let days = parity::full_days(&all_local, &today);
-    let volume_ok = match (days.first(), days.last(), prod_file) {
-        (Some(first), Some(last), None) => {
-            let url = format!("{}/api/volume?from={first}&to={last}", prod.trim_end_matches('/'));
-            let prod_volume: Vec<mpamm_types::DailyVolume> = reqwest::Client::new()
-                .get(&url)
-                .timeout(Duration::from_secs(60))
-                .send()
-                .await
-                .and_then(reqwest::Response::error_for_status)
-                .map_err(|e| format!("{url}: {e}"))?
-                .json()
-                .await
-                .map_err(|e| format!("{url}: {e}"))?;
-            let local_volume = store.volume_days(&today).map_err(|e| e.to_string())?;
-            parity::print_volume(
-                &days,
-                &parity::compare_volume(&prod_volume, &local_volume, &days, &venues, usd_tolerance),
-            )
-        }
-        _ => parity::print_volume(&BTreeSet::new(), &[]),
-    };
-    if trades_ok && volume_ok {
-        Ok(())
-    } else {
-        Err("the service and production differ".into())
-    }
 }
 
 fn parse_log(l: &Value) -> Option<(u64, [u8; 32], FinalLog)> {
@@ -658,7 +529,6 @@ async fn main() {
         Cmd::GasDay { day, rpc, db, venues, inflight } => {
             gas_day::run(&day, &rpc, db.as_deref(), &venues, inflight).await
         }
-        Cmd::Migrate { from, to } => migrate::migrate(&from, &to),
         Cmd::Relabel { db, from, to, rpc, dry_run } => relabel::relabel(&db, &rpc, from, to, dry_run).await,
         Cmd::RecordStream { url, rest, secs, market, size, out } => {
             load::record(&url, &rest, secs, &market, size, &out).await
@@ -724,10 +594,6 @@ async fn main() {
                 follow_secs,
             })
             .await
-        }
-        Cmd::Parity { db, prod, prod_file, hours, from_block, margin, usd_tolerance, drift_max, venues } => {
-            parity_cmd(&db, &prod, prod_file.as_deref(), hours, from_block, margin, usd_tolerance, drift_max, venues)
-                .await
         }
         Cmd::ArchiveMarks { fills, cache } => archive_marks(&fills, &cache).await,
     };
