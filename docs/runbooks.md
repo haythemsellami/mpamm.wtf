@@ -313,17 +313,18 @@ L0's copy is pruned after 5 minutes.
    # on the operator's machine
    gh release download v2.0.1 -R haythemsellami/mpamm.wtf -p 'mpamm-*.tar.gz' -p SHA256SUMS
    shasum -a 256 -c SHA256SUMS
-   scp mpamm-v2.0.1-node-<tag>.tar.gz <new-host>:/tmp/
+   gh attestation verify mpamm-v2.0.1-node-<tag>.tar.gz --repo haythemsellami/mpamm.wtf --source-ref refs/tags/v2.0.1
+   ssh <new-host> "sudo -u mpamm sh -c 'umask 077 && mkdir -p /var/lib/mpamm/restore && cat > /var/lib/mpamm/restore/bundle.tar.gz'" \
+     < mpamm-v2.0.1-node-<tag>.tar.gz
    # on the new host: only Litestream out of it, as mpamm
-   sudo -u mpamm tar -xzf /tmp/mpamm-v2.0.1-node-<tag>.tar.gz -C /tmp --strip-components=2 \
-     mpamm-v2.0.1-node-<tag>/bin/litestream
+   sudo -u mpamm tar -xzf /var/lib/mpamm/restore/bundle.tar.gz -C /var/lib/mpamm/restore \
+     --strip-components=2 mpamm-v2.0.1-node-<tag>/bin/litestream
    sudo -u mpamm mkdir -p /var/lib/mpamm/data
    ```
 
-   Run the restore in *Replication and restore* with `/tmp/litestream` in place of
-   `/var/lib/mpamm/bin/litestream`, and point `MPAMM_REPLICA_URL` at a new path, as it
-   says. Then delete both files from `/tmp` (`sudo -u mpamm rm /tmp/litestream`, and the
-   bundle as the user that copied it).
+   Run the restore in *Replication and restore* with `/var/lib/mpamm/restore/litestream`
+   in place of `/var/lib/mpamm/bin/litestream`, and point `MPAMM_REPLICA_URL` at a new
+   path, as it says. Then delete both (`sudo -u mpamm rm -r /var/lib/mpamm/restore`).
 3. Deploy the release (`deploy.sh <new-host> v2.0.1`). With nothing installed before it,
    it has no rollback slot. The service catches up from the restored cursor over
    RPC/archive.

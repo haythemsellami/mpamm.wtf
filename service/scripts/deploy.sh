@@ -8,13 +8,15 @@
 # The bundle is downloaded into a temporary directory here from the
 # release's public URL, resuming after a stall or a dropped connection, then
 # checked against the release's SHA256SUMS and its build provenance
-# attestation (made by release.yml for that tag), copied to the host,
-# checked there again file by file, and deleted from both. It goes in as one
-# unit, every file at the path mpamm.service and mpamm.toml name: RELEASE,
-# the binaries, the tools, the reader, Litestream, both settings files and
-# the dashboard. What each replaces stays beside it as the rollback slot
-# (*.prev, web/dist.prev), and a file the previous set lacked has no slot, so
-# a rollback puts back exactly the set that ran before. The dashboard's files
+# attestation (made by release.yml for that tag), streamed into
+# /var/lib/mpamm as mpamm, where only mpamm and root can write, checked
+# there against the digest checked here before anything unpacks it, then
+# file by file, and deleted from both. It goes in as one unit, every file at
+# the path mpamm.service and mpamm.toml name: RELEASE, the binaries, the
+# tools, the reader, Litestream, both settings files and the dashboard. What
+# each replaces stays beside it as the rollback slot (*.prev,
+# web/dist.prev), and a file the previous set lacked has no slot, so a
+# rollback puts back exactly the set that ran before. The dashboard's files
 # get one new mtime as they go live: a browser revalidating a page newer than
 # the restored one gets a 304 from the server otherwise, and keeps that page;
 # and a file and its .br and .gz copies keep one Last-Modified.
@@ -54,9 +56,8 @@
 # service doesn't answer at all goes ahead, so a release that fails at boot
 # can be replaced by a fixed one.
 #
-# Needs gh (signed in), jq, curl, shasum, ssh and scp here; on the host,
-# running commands as mpamm and restarting mpamm.service. Never builds
-# anything.
+# Needs gh (signed in), jq, curl, shasum and ssh here; on the host, running
+# commands as mpamm and restarting mpamm.service. Never builds anything.
 set -euo pipefail
 
 usage='usage: deploy.sh <node-host> <vMAJOR.MINOR.PATCH | --rollback>'
@@ -68,7 +69,7 @@ port=${MPAMM_DEPLOY_PORT:-8787}
 timeout=${MPAMM_DEPLOY_TIMEOUT:-120}
 public=${MPAMM_DEPLOY_PUBLIC:-https://mpamm.wtf}
 before=none
-for c in gh jq curl ssh scp shasum; do
+for c in gh jq curl ssh shasum; do
   command -v "$c" > /dev/null || { echo "deploy.sh needs $c" >&2; exit 1; }
 done
 
@@ -81,12 +82,13 @@ unit="RELEASE bin/mpamm bin/mpamm-tools bin/mpamm-reader bin/litestream mpamm.to
 # dashboard) is the rollback slot: the set the live one replaced, as hard
 # links. A deploy holds the host from its staging until its gate passes or
 # a rollback undoes it: release.switching names its phase and version,
-# `staging` (release.new being unpacked), `staged` (release.new is checked),
-# `linking` the slot to the live set, which changes no live file, `moving`
-# the new set in, then `checking` it, with what the set before answered,
-# for the gate. While a rollback is under way, release.restoring lists the
-# files the set going back lacks. Every step is a link, a rename or a
-# removal, so a rollback can finish from wherever either was cut off.
+# `staging` (the bundle arriving as release.upload, then unpacked into
+# release.new), `staged` (release.new is checked), `linking` the slot to the
+# live set, which changes no live file, `moving` the new set in, then
+# `checking` it, with what the set before answered, for the gate. While a
+# rollback is under way, release.restoring lists the files the set going
+# back lacks. Every step is a link, a rename or a removal, so a rollback can
+# finish from wherever either was cut off.
 
 # What is live, and what holds the host: `restoring` (a rollback cut off
 # part way), or a deploy's phase and version.
@@ -112,16 +114,23 @@ host_lock() {
   return 5
 }
 
-# Unpacks a bundle into release.new, beside what it replaces, and checks it:
-# every file against its sums, the whole unit there, and its version.
+# Unpacks the upload into release.new, beside what it replaces, and checks
+# it: the upload against the digest deploy.sh verified ($1) before anything
+# reads it, every file against its sums, the whole unit there, and its
+# version ($2).
 host_stage() {
   cd /var/lib/mpamm || return 1
   [ "$(cat release.switching 2> /dev/null)" = "staging $2" ] || { echo "the deploy of $2 doesn't hold the host" >&2; return 1; }
+  if [ "$(sha256sum < release.upload | cut -d' ' -f1)" != "$1" ]; then
+    echo "the upload isn't the bundle deploy.sh verified: refused before unpacking it" >&2
+    return 1
+  fi
   rm -rf release.new && mkdir release.new || return 1
-  if tar -xzf "$1" -C release.new --strip-components=1 \
+  if tar -xzf release.upload -C release.new --strip-components=1 \
     && (cd release.new && sha256sum --quiet --strict -c SHA256SUMS) \
     && (cd release.new && for f in $unit web/dist/index.html; do [ -e "$f" ] || exit 1; done) \
     && grep -qx "version=$2" release.new/RELEASE; then
+    rm -f release.upload
     echo "staged $2" > release.switching.new && mv -f release.switching.new release.switching
     return
   fi
@@ -156,13 +165,13 @@ host_switch() {
 }
 
 # Lets go of the host where the deploy of $1 holds it in phase $2 (or $3),
-# with what it staged.
+# with what it uploaded and staged.
 host_unlock() {
   cd /var/lib/mpamm || return 1
   local phase='' v='' rest=''
   if [ -e release.switching ]; then read -r phase v rest < release.switching; fi
   if [ "$v" = "$1" ] && { [ "$phase" = "$2" ] || [ "$phase" = "${3:-}" ]; }; then
-    rm -rf release.new release.switching.new && rm -f release.switching
+    rm -rf release.upload release.new release.switching.new && rm -f release.switching
   fi
 }
 
@@ -189,7 +198,7 @@ host_restore() {
           for f in $unit; do rm -f "$f.prev"; done
           rm -rf web/dist.prev
         fi
-        rm -rf release.new release.switching.new
+        rm -rf release.upload release.new release.switching.new
         rm -f release.switching
         echo "the deploy of $v stopped before it changed a live file: nothing to put back" >&2
         exit 4
@@ -428,13 +437,12 @@ if [[ $arg == --rollback ]]; then
 fi
 
 version=$arg
-tmp='' remote='' mine=''
+tmp='' mine=''
 # A deploy that stops lets go of the host before its switch (mine=staging),
 # and from the switch on (mine=switch) leaves it to --rollback.
 cleanup() {
   local rc=$?
   if [[ -n $tmp ]]; then rm -rf "$tmp"; fi
-  if [[ -n $remote ]]; then ssh "$host" "rm -f '$remote'" || true; fi
   ((rc != 0)) || return 0
   if [[ $mine == staging ]]; then
     if host_run host_unlock "$version" staging staged; then
@@ -484,16 +492,15 @@ if [[ -n $live_node && $node != "$live_node" ]]; then
   echo "warning: built for node $node, the live release for $live_node: deploy it once the node runs $node (docs/runbooks.md → Node upgrade)" >&2
 fi
 
+sum=$(shasum -a 256 < "$tmp/$bundle")
 rc=0
 holder=$(host_run host_lock "$version") || rc=$?
 ((rc != 5)) || refuse_held "$holder"
 ((rc == 0)) || exit 1
 mine=staging
-remote=/tmp/$bundle
-scp -q "$tmp/$bundle" "$host:$remote"
-host_run host_stage "$remote" "$version"
-ssh "$host" "rm -f '$remote'"
-remote=
+ssh "$host" "sudo -u mpamm sh -c 'umask 077 && cat > /var/lib/mpamm/release.upload'" < "$tmp/$bundle" \
+  || { echo "the upload to $host failed" >&2; exit 1; }
+host_run host_stage "${sum%% *}" "$version"
 read_before
 mine=switch
 host_run host_switch "$version" "$before"
