@@ -219,6 +219,8 @@ struct Inner {
     /// Markets of the current token list (what is quoted).
     active: BTreeSet<String>,
     discovered: bool,
+    /// Every token the pool has listed, read or followed: only grows.
+    listed: HashSet<Addr>,
 }
 
 impl Inner {
@@ -409,15 +411,20 @@ impl Thogamm {
             inner.tokens = tokens.to_vec();
             inner.relist(registry)?;
             inner.discovered = true;
+            inner.listed.extend(tokens.iter().copied());
         }
         Ok(v)
     }
 
     /// Applies one discovery's reads: validates the token list and the
     /// registered tokens' decimals, then merges (never replaces) the markets.
+    /// A list naming no registered pair, fewer than two tokens included, is a
+    /// discovery with nothing to quote: the pool can retire every token, and
+    /// a discovery that fails at boot holds the whole service.
     pub fn apply(&self, registry: &Registry, reads: Reads) -> Result<(), VenueError> {
         let tokens: Vec<Addr> = reads.tokens.iter().map(|a| to_addr(*a)).collect();
-        if tokens.len() < 2 || tokens.iter().collect::<HashSet<_>>().len() != tokens.len() {
+        // The pool lists a token once: twice is a misread.
+        if tokens.iter().collect::<HashSet<_>>().len() != tokens.len() {
             return Err(VenueError::Chain(format!("ThogAMM returned an invalid {}-token registry", tokens.len())));
         }
         for (i, addr) in tokens.iter().enumerate() {
@@ -434,20 +441,30 @@ impl Thogamm {
                 _ => return Err(VenueError::Chain(format!("ThogAMM {key} decimals mismatch"))),
             }
         }
-        if markets_for_tokens(registry, &tokens).is_empty() {
-            return Err(VenueError::Chain("ThogAMM discovered no registered markets".into()));
-        }
         let mut inner = self.inner.write();
         let prior = std::mem::replace(&mut inner.tokens, tokens);
         match inner.relist(registry) {
             Ok(n) => {
                 inner.discovered = true;
-                tracing::info!(
-                    target: "venues",
-                    "ThogAMM: {n} registered market(s) across {} on-chain token(s) at block {}",
-                    inner.tokens.len(),
-                    reads.block
-                );
+                let read = inner.tokens.clone();
+                inner.listed.extend(read);
+                if n == 0 {
+                    // Swaps still decode against every market listed before,
+                    // and a MakerTokenAdded or a rediscovery lists a pair
+                    // again. No block number: a verbatim repeat is one note.
+                    tracing::warn!(
+                        target: "venues",
+                        "ThogAMM: no registered market among the pool's {} on-chain token(s)",
+                        inner.tokens.len()
+                    );
+                } else {
+                    tracing::info!(
+                        target: "venues",
+                        "ThogAMM: {n} registered market(s) across {} on-chain token(s) at block {}",
+                        inner.tokens.len(),
+                        reads.block
+                    );
+                }
                 Ok(())
             }
             Err(e) => {
@@ -482,6 +499,7 @@ impl Thogamm {
                     if !inner.tokens.contains(&token) {
                         inner.tokens.push(token);
                     }
+                    inner.listed.insert(token);
                     if registry.token_by_address(&token).is_none() {
                         tracing::warn!(
                             target: "venues",
@@ -563,7 +581,21 @@ impl Venue for Thogamm {
                 continue;
             }
             let (tin, tout) = (to_addr(s.tokenIn), to_addr(s.tokenOut));
-            let Some(m) = inner.by_direction.get(&(tin, tout)) else { continue };
+            let Some(m) = inner.by_direction.get(&(tin, tout)) else {
+                // With nothing listed, a swap of a token the pool's list never
+                // named means the list is wrong, not the swap (a misread at
+                // boot): hold, like an unclassified Clober book, and the
+                // pipeline asks discovery to read it again. A retired pool
+                // can't swap what it doesn't list, so it never holds here.
+                if inner.by_market.is_empty() && (!inner.listed.contains(&tin) || !inner.listed.contains(&tout)) {
+                    return Err(VenueError::NotReady(format!(
+                        "ThogAMM swap of {} for {}: a token its list never named",
+                        short_hex(&s.tokenIn.to_string()),
+                        short_hex(&s.tokenOut.to_string())
+                    )));
+                }
+                continue;
+            };
             let input_is_base = tin == m.base;
             let (base_raw, quote_raw) =
                 if input_is_base { (s.amountIn, s.amountOut) } else { (s.amountOut, s.amountIn) };
