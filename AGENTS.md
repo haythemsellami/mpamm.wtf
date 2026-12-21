@@ -22,8 +22,8 @@ cd service && cargo run -p mpamm-api --example fake      # synthetic live API on
 npm -w web run dev                                       # … for the dashboard on :5173
 npm run typecheck && npm run build                       # web and shared
 npm -w web run test:e2e                                  # the dashboard's browser suite against the Rust API
-service/scripts/build-linux.sh                           # release binaries → service/dist/ (never build on the node host)
-service/scripts/deploy.sh <node-host>                    # binary, settings, dashboard and tools; --rollback
+service/scripts/release.sh v2.0.1                        # tag a pushed commit; GitHub Actions checks, builds and publishes it
+service/scripts/deploy.sh <node-host> v2.0.1             # install that release on the host, checked; --rollback: the one before
 ```
 
 Node ≥ 22 for the web workspace. `service/README.md` lists the crates and every
@@ -116,13 +116,14 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   to a tracked path, never quote it in commits, docs, PRs or issues. A fresh clone has
   no `internal/`: ask the user for it rather than guessing.
 - Commands run as `mpamm`; the service is `mpamm.service`, which we may only start, stop
-  and restart. Settings: `/var/lib/mpamm/mpamm.toml`, installed by `deploy.sh` from
+  and restart. Settings: `/var/lib/mpamm/mpamm.toml`, installed with each release from
   `service/deploy/mpamm.toml`. Secrets: `mpamm.env` (DevOps', root-only: the archive
   URLs) and `mpamm.local.env` (ours, owned by `mpamm`, loaded second so it wins). Never
   print or copy either.
-- Never build on the host: a release build takes the node's cores.
-- The host's layout, the TLS proxy, every setting and how a build gets there are in
-  [docs/deploy.md](docs/deploy.md). Everything operational (health, alerts, deploy and
+- What the host runs comes only from a release, built by GitHub Actions: never build on
+  the host (a build takes the node's cores), and never deploy a local build.
+- The host's layout, the TLS proxy, every setting, and cutting and deploying a release
+  are in [docs/deploy.md](docs/deploy.md). Everything operational (health, alerts, deploy and
   rollback, node upgrades, fallback mode, history repairs, replication, host loss) is in
   [docs/runbooks.md](docs/runbooks.md).
 

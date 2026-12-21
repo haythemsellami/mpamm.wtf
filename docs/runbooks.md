@@ -8,8 +8,8 @@ been exercised on the host.
 
 | What | Where |
 | --- | --- |
-| Binaries | `/var/lib/mpamm/bin/` (`mpamm`, `mpamm-reader`, `mpamm-tools`); built off the host by `service/scripts/build-linux.sh`, never on it |
-| Settings | `/var/lib/mpamm/mpamm.toml` (`[service]`, installed by `deploy.sh` from `service/deploy/mpamm.toml`); secrets only in the unit's environment files, never printed or copied: `mpamm.env` (root-only, DevOps': the archive URLs) and `mpamm.local.env` (owned by `mpamm`, ours: edit it with `sudo -u mpamm nano /var/lib/mpamm/mpamm.local.env`, so no secret lands in a shell history or a process list, then restart). The second is loaded last, so its value wins for a name in both. One `NAME=value` a line: no `export`, no `$VAR` expansion |
+| Binaries | `/var/lib/mpamm/bin/` (`mpamm`, `mpamm-reader`, `mpamm-tools`, `litestream`), from a release: GitHub Actions builds them, never the host. `/var/lib/mpamm/RELEASE` names the release installed (version, commit, node tag), as `/api/health` does (`version`, `commit`) |
+| Settings | `/var/lib/mpamm/mpamm.toml` (`[service]`, from `service/deploy/mpamm.toml`, installed with each release); secrets only in the unit's environment files, never printed or copied: `mpamm.env` (root-only, DevOps': the archive URLs) and `mpamm.local.env` (owned by `mpamm`, ours: edit it with `sudo -u mpamm nano /var/lib/mpamm/mpamm.local.env`, so no secret lands in a shell history or a process list, then restart). The second is loaded last, so its value wins for a name in both. One `NAME=value` a line: no `export`, no `$VAR` expansion |
 | Database | `/var/lib/mpamm/data/mpamm.db` (SQLite, WAL); its copy off the host in object storage (*Replication and restore*) |
 | Health | `curl -s 127.0.0.1:8787/api/health`: `status`, `alerts`, ring, pipeline, feeds, per-venue quote timings in both phases (*Watched selections and the background*) |
 | Notes | `curl -s '127.0.0.1:8787/api/markets?quotes=0&fills=0&volume=0' \| jq .state.notes`: every warning the service logged, URLs removed. `quotes=0` skips the quote snapshot, so it answers even before the first quote frame, when bare `/api/markets` is a 503 |
@@ -40,40 +40,33 @@ the ring).
 
 ## Deploy and roll back
 
-`mpamm.service` runs `/var/lib/mpamm/bin/mpamm` (since 2026-11-30):
+`mpamm.service` runs `/var/lib/mpamm/bin/mpamm`. A deploy installs a release that GitHub
+Actions built and published ([deploy.md](deploy.md) → *Releases*):
 
 ```bash
-service/scripts/build-linux.sh
-service/scripts/deploy.sh <node-host>             # installs, restarts, waits for health, rolls back if it never gets healthy
-service/scripts/deploy.sh <node-host> --rollback  # the previous binary
+service/scripts/release.sh v2.0.1                 # tags a pushed commit; prints the release's URL once published
+service/scripts/deploy.sh <node-host> v2.0.1      # installs it, restarts, checks it; the previous release goes back if the check fails
+service/scripts/deploy.sh <node-host> --rollback  # the release before it
 ```
 
-Where a build comes from (the CI artifact or `build-linux.sh`) and the script's settings
-(`WEB=none`, `FORCE_WEB=1`, `TIMEOUT`) are in [deploy.md](deploy.md).
+What the check waits for and the script's settings (`TIMEOUT`, `PORT`, `PUBLIC`) are in
+[deploy.md](deploy.md) → *Deploy and roll back*.
 
-The health check passes only when the unit is active and `/api/health` answers, so a
-hand-started run left on the port can't pass for a unit that failed: stop any such run
-first. First deploy 2026-11-30: the shadow run moved onto the unit with the build it was
-running, down 51 s, resumed at the next block from the ring. Rehearsed 2026-12-01: a new
-build deployed (down ~2 s, since the files are staged before the restart), rolled back
-(9 s) and deployed again, each start resuming at the cursor + 1 from the ring. A rollback
-restores the settings files deployed with the previous binary as well.
-
-Rolling back past `202b645` (live gas on the Volume tab) loops every Volume tab left open:
-the older stream rejects the `gas` topic the tab asks for and closes its socket (1008), and
-the tab reconnects about every second, reloading `/api/bootstrap` and `/api/gas` each time,
-until the page is reloaded. A build whose `parse_topics` skips channels it doesn't know
-drops only the unknown topic, so rolling back to one is safe.
+The check passes only when the unit is active and `/api/health` answers with the release's
+version, so a hand-started run left on the port can't pass for a unit that failed: stop
+any such run first. A restart is down about 2 s, since the files are in place before it,
+and resumes at the cursor + 1 from the ring (rehearsed 2026-12-01: a deploy, a rollback in
+9 s and a deploy again).
 
 Every venue must discover before the first block (fail-closed), so a protocol upgrade that
 breaks a venue's discovery stays hidden while the service runs (rediscovery only merges)
 and stops the next start. The journal shows it as `discover <venue>: …; retrying in Ns`,
 backing off to a minute. Rolling back does not help: the previous build discovers the same
-contract. Fix the venue module and deploy. On 2026-12-08, BTR's pool v14 upgrade (02:09Z)
+contract. Fix the venue module and release. On 2026-12-08, BTR's pool v14 upgrade (02:09Z)
 failed the next deploy at 20:59Z: down 9½ minutes, then a fixed build resumed at the cursor
-and was at the tip in seconds, trades and gas exact. A failed deploy leaves the rollback
-slot holding the build it restored, so the next deploy's `--rollback` returns to that
-build: check that it can still start before relying on it.
+and was at the tip in seconds, trades and gas exact. A failed deploy puts the previous
+release back and uses the rollback slot up: `--rollback` has nothing to go back to until
+the next deploy.
 
 A restart resumes at the cursor + 1: blocks still in the ring are replayed from it,
 older ones are read over RPC. Run 2026-11-27 on the shadow run: a 1 s and a 20 s
@@ -90,10 +83,12 @@ The ring's schema hash ties a build to a node version.
 
 1. DevOps announces the node release tag.
 2. Bump `monad-event-ring` / `monad-exec-events` in `service/Cargo.toml` to that tag;
-   build in the container; run the ring snapshot test (`crates/ring/tests/snapshot.rs`)
-   and the full suite.
-3. Deploy right after the node restarts on the new version. Until then the old build
-   reports `no_ring` (the reader refuses a ring whose schema it doesn't know).
+   run the ring snapshot test (`crates/ring/tests/snapshot.rs`) and the full suite in the
+   container (`service/scripts/cargo-linux.sh`); cut a release, whose bundle is named for
+   the new tag.
+3. Deploy it right after the node restarts on the new version (`deploy.sh` warns that its
+   node tag differs from the live release's). Until then the old build reports `no_ring`
+   (the reader refuses a ring whose schema it doesn't know).
 4. Check `/api/health`: `ok`, `ring.reopens`, no `unrepaired_gap`.
 
 ## Node reset or resync *(not yet run)*
@@ -123,7 +118,7 @@ Armed on the host since 2026-12-02: `fallback` on health is present (null means 
 - Nothing to do while it runs; fix the node. Viewers see the stall banner and no new
   quotes, while trades keep counting at the hosted node's finality.
 - Node upgrades: upgrade the node, let the service run in fallback until the matching
-  build is deployed, then deploy it (the ring is read again; fallback ends on its own).
+  release is deployed, then deploy it (the ring is read again; fallback ends on its own).
   Quotes pause for the window.
 - Without the variable there is no fallback: a node outage stalls trades too until it's
   back (the pipeline holds; nothing is lost).
@@ -178,8 +173,8 @@ sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools evm-parity --venues thogamm --price
 `evm_shadow_sample` (0 by default) is a diagnostic: the node answers that fraction of the
 batches answered in process too, off the quote's path, one check per venue at a time, and
 every call and storage read is compared. Each sample is `eth_call`s on `monad-rpc`, so set
-it in `service/deploy/mpamm.toml` (1.0 samples every batch) for a deploy you watch, then
-back to 0.
+it in `/var/lib/mpamm/mpamm.toml` (as `mpamm`; 1.0 samples every batch) and restart while
+you watch, then back to 0: the next deploy puts the shipped 0 back either way.
 
 - **A difference is reported, never rerouted**: the `evm_mismatch` alert (with the venue),
   a `quote.evm.mismatch` note for the venue's first, and the latest 20 reads that differed
@@ -187,7 +182,7 @@ back to 0.
   venue keeps quoting in process. Running out of gas on one side only is a difference; the
   node's other errors (a failed read, a revert it words its own way) aren't compared.
   Reproduce with `evm-parity --block <n>` at the block named while the node still holds it,
-  fix the mirror or the engine, and deploy.
+  fix the mirror or the engine, and release.
 
 ## Watched selections and the background
 

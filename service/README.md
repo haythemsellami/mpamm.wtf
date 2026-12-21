@@ -43,25 +43,25 @@ toolchain (Ubuntu 24.04, clang-19, CMake):
 ```bash
 service/scripts/cargo-linux.sh test --workspace
 service/scripts/cargo-linux.sh clippy --workspace --all-targets -- -D warnings
-service/scripts/build-linux.sh    # release binaries → service/dist/
 ```
 
-Never build on the node host: a release build would take the node's cores. The
-first container run fetches the Monad repository with its submodules, which is
-slow; later runs reuse the cached volumes.
+The first container run fetches the Monad repository with its submodules, which is
+slow; later runs reuse the cached volumes. What the node host runs is built only by
+GitHub Actions, as a release ([docs/deploy.md](../docs/deploy.md) → *Releases*): never on
+the host, where a build would take the node's cores.
 
 ## Run the service on the node host
 
-`mpamm.service` runs `/var/lib/mpamm/bin/mpamm` (since 2026-11-30). A deploy installs a
-build with its settings (`service/deploy/mpamm.toml`, `service/deploy/litestream.yml`), the
-dashboard (`web/dist`) and `mpamm-tools`, restarts the unit, checks health, and puts the
-previous set back if it never becomes healthy (the host's layout, the TLS proxy and every
-setting: [docs/deploy.md](../docs/deploy.md)):
+`mpamm.service` runs `/var/lib/mpamm/bin/mpamm`. A deploy installs a release (the three
+binaries, Litestream, both settings files from `service/deploy/` and the dashboard, all
+built from one commit), restarts the unit, checks it, and puts the previous release back
+if the check fails (the host's layout, the TLS proxy and every setting:
+[docs/deploy.md](../docs/deploy.md)):
 
 ```bash
-npm run build && service/scripts/build-linux.sh
-service/scripts/deploy.sh <node-host>                  # --rollback: the previous set
-ssh <node-host> 'curl -s 127.0.0.1:8787/api/health'
+service/scripts/release.sh v2.0.1                      # tag a pushed commit; GitHub Actions checks, builds and publishes it
+service/scripts/deploy.sh <node-host> v2.0.1           # --rollback: the release before it
+ssh <node-host> 'curl -s 127.0.0.1:8787/api/health'    # version and commit say what runs
 ssh -N -L 18787:127.0.0.1:8787 <node-host>             # the dashboard at http://localhost:18787
 ```
 
@@ -83,8 +83,8 @@ only from the environment, by the variable names those settings give (defaults
 `MPAMM_ARCHIVE_RPC_URL`, `MPAMM_ARCHIVE_RPC_BACKUP_URL`, `MPAMM_HOT_RPC_URL`,
 `MPAMM_REPLICA_URL`), and never printed. The unit loads them from
 `/var/lib/mpamm/mpamm.env` (DevOps') and `/var/lib/mpamm/mpamm.local.env` (ours, loaded
-second). Litestream's pinned binary is installed by `deploy.sh` after
-`service/scripts/fetch-litestream.sh`.
+second). Litestream's pinned binary (`service/scripts/fetch-litestream.sh`) ships in every
+release.
 
 Replication: with `litestream` set and the replica URL in the environment, the service
 runs Litestream as its child, which copies the database's write-ahead log to object
@@ -99,9 +99,9 @@ over HTTPS and caches the reduced days under `archive_cache` (default
 
 ## Run the reader on the node host
 
+Every release installs it beside the service:
+
 ```bash
-scp service/dist/mpamm-reader <node-host>:/tmp/
-ssh <node-host> 'sudo -u mpamm install -D -m 0755 /tmp/mpamm-reader /var/lib/mpamm/bin/mpamm-reader'
 ssh <node-host> 'sudo -u mpamm /var/lib/mpamm/bin/mpamm-reader --cpu 0 --duration-secs 600'
 ```
 

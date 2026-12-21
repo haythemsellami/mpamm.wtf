@@ -3,7 +3,7 @@
 mpamm.wtf runs as one Rust binary, `mpamm.service`, on a bare-metal host beside its own
 Monad node. nginx puts it on the internet over TLS, and Litestream copies its SQLite
 database to object storage as it changes. This page is the host's setup: what runs where,
-the proxy, the files and settings, and how a build gets there. Running it (health, alerts,
+the proxy, the files and settings, and how a release is cut and installed. Running it (health, alerts,
 history repairs, restores) is in [runbooks.md](runbooks.md), the design in
 [architecture.md](architecture.md).
 
@@ -105,18 +105,23 @@ Everything the service owns is under `/var/lib/mpamm`, owned by `mpamm`:
 /var/lib/mpamm/
   bin/mpamm          the service: what mpamm.service runs
   bin/mpamm-tools    the operator tools (service/README.md lists them)
+  bin/mpamm-reader   the ring reader, a diagnostic (service/README.md)
   bin/litestream     the pinned copier (service/scripts/fetch-litestream.sh)
-  bin/mpamm-reader   the ring reader for diagnostics, installed by hand
   mpamm.toml         settings, from service/deploy/mpamm.toml
   litestream.yml     the copier's settings, from service/deploy/litestream.yml
+  RELEASE            the release installed: its version, commit and node tag
   mpamm.env          secrets: DevOps', root-only (the archive URLs)
   mpamm.local.env    secrets: ours, owned by mpamm, mode 600, loaded second
   data/mpamm.db      the database (SQLite, WAL), Litestream's lock and state beside it
   web/dist/          the dashboard the service serves
   archives/          the exchanges' archives, cached (~7 MB a day, pruned after 9 days)
-  *.prev             the rollback slot: bin/mpamm, bin/mpamm-tools, mpamm.toml,
-                     litestream.yml and web/dist as the last deploy found them
+  *.prev             the rollback slot: the release before, every file of it
+                     (web/dist.prev for the dashboard)
 ```
+
+A deploy installs a release's files (the binaries, the settings, `RELEASE` and the
+dashboard) and never touches the rest: the environment files, the database and the
+archives' cache.
 
 DevOps owns the node's units and the unit file of `mpamm.service`. The unit runs
 `bin/mpamm` with no arguments as `mpamm` in `/var/lib/mpamm`, starts at boot, restarts on
@@ -145,7 +150,7 @@ one (`MPAMM_CONFIG`, `MPAMM_HISTORY_RESET`, `WEB_DIST`), then from the `[service
 `--config` (default `/var/lib/mpamm/mpamm.toml`), then its default. A flag is the key with
 dashes: `reader_cpu` is `--reader-cpu`. A missing file counts as empty, but an unknown key
 in `[service]` stops the boot, which is why a rollback restores the settings with the
-binary. `service/deploy/mpamm.toml` is the file deploys install; it holds no secrets.
+binary. `service/deploy/mpamm.toml` is the file every release carries; it holds no secrets.
 
 | `[service]` key | Default | Shipped | What it sets |
 | --- | --- | --- | --- |
@@ -192,72 +197,126 @@ Secrets come only from the environment, by name. Never write their values anywhe
 `RUST_LOG` sets the log filter (default `info`). The service hands Litestream `MPAMM_DB` and
 `MPAMM_LITESTREAM_ADDR` itself.
 
-## Build
+## Releases
 
-Never build on the node host: a release build takes the node's cores. Releases are
-`x86-64-v3` Linux builds of `mpamm`, `mpamm-tools` and `mpamm-reader`, made one of two ways:
+Deploys install only releases: a tagged commit that GitHub Actions built, checked and
+published. Nothing is built on the node host (a build takes the node's cores) or on the
+operator's machine.
 
-- **CI.** `.github/workflows/service.yml` runs fmt, clippy, the tests and the release build
-  on every push or pull request that touches `service/`, `web/` or `shared/`, and keeps the
-  binaries for 30 days as the artifact `mpamm-service-<commit>-node-<tag>`. `<tag>` is the
-  node release the event-ring SDK is pinned to (`service/Cargo.toml`): a build for another
-  node release can't read the ring (`no_ring`). Artifacts lose the executable bit, which
-  `deploy.sh` checks:
+```bash
+service/scripts/release.sh v2.0.1             # HEAD, pushed and not behind its upstream
+service/scripts/release.sh v2.0.1 <commit>    # another pushed commit
+```
 
-  ```bash
-  gh run download <run-id> -n mpamm-service-<commit>-node-<tag> -D service/dist
-  chmod +x service/dist/mpamm service/dist/mpamm-tools service/dist/mpamm-reader
-  ```
+`release.sh` checks that the commit is on a branch of origin and has the release workflow,
+tags it (`vMAJOR.MINOR.PATCH`, annotated), pushes the tag, waits for the run the push
+starts and prints the release's URL. It needs git that can push tags and `gh` signed in;
+only admins can create, move or delete `v*` tags. Run it again with the same version to
+wait for a run it lost track of.
 
-- **Locally.** `service/scripts/build-linux.sh` builds the same three in the build container
-  (Docker, Ubuntu 24.04) into `service/dist/`.
+The tag push runs `.github/workflows/release.yml` as the tagged commit has it (a dispatched
+workflow would have to be on the default branch):
 
-The dashboard ships with the binary: `npm run build` writes `web/dist`, from the same
-commit, since the dashboard must match the API it talks to. `service/scripts/fetch-litestream.sh`
-puts the pinned Litestream release (v0.5.18, checked against its SHA-256) in
-`service/dist/litestream`.
+1. CI's checks, whatever paths the commit touched: `ci.yml` (the dashboard's typecheck,
+   unit tests and build) and `service.yml` (fmt, clippy, the Rust tests, the `x86-64-v3`
+   release build of `mpamm`, `mpamm-tools` and `mpamm-reader`, and the dashboard's browser
+   suite against the API).
+2. The bundle, `mpamm-<version>-node-<tag>.tar.gz`, made of what those checks built: the
+   three binaries, the dashboard the browser suite ran against, the pinned Litestream
+   (`service/scripts/fetch-litestream.sh`: v0.5.18, checked against its SHA-256) and both
+   settings files (`service/deploy/`), laid out as they go under `/var/lib/mpamm`, with
+   `RELEASE` (the version, the commit and the node tag) and `SHA256SUMS` (every other
+   file's). `<tag>` is the node release the event-ring SDK is pinned to
+   (`service/Cargo.toml`): a build for another node release can't read the ring
+   (`no_ring`). Beside the bundle go `SHA256SUMS` (the tarball's) and a build provenance
+   attestation.
+3. The GitHub Release, created as a draft with both files and notes (the commits since
+   the previous tag), checked, then published. A published release is immutable: a run
+   that fails publishes nothing. Rerun it when a step flaked (`gh run rerun <run> --failed`,
+   then `release.sh` with the same version waits for it); otherwise the fix ships as the
+   next version.
+
+A push to a branch that changes `release.yml`, `ci.yml`, `service.yml`, `package.sh` or
+`fetch-litestream.sh` runs the same jobs as a dry run: the bundle
+(`mpamm-dry-run-node-<tag>.tar.gz`, attested as the branch's) is kept as the run's
+artifact for 7 days, and nothing is released.
+
+The binaries report what they are: `/api/health` has `version` (the tag; `dev` for a build
+outside a release) and `commit`, and `mpamm --version` prints both. To check a download by
+hand:
+
+```bash
+gh release download v2.0.1 -p 'mpamm-*' -p SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+gh attestation verify mpamm-v2.0.1-node-<tag>.tar.gz --repo haythemsellami/mpamm.wtf --source-ref refs/tags/v2.0.1
+```
 
 ## Deploy and roll back
 
 ```bash
-service/scripts/deploy.sh <node-host>              # service/dist/mpamm, or the binary given second
-service/scripts/deploy.sh <node-host> --rollback   # the previous set
+service/scripts/deploy.sh <node-host> v2.0.1      # that release
+service/scripts/deploy.sh <node-host> --rollback  # the release before it
 ```
 
-A deploy copies the binary, `mpamm-tools` (when `service/dist/mpamm-tools` is built), both
-settings files, the dashboard and, when its checksum differs from the host's, the Litestream
-binary. It stages each as `.new`, copies what it replaces to `.prev`, moves the new set in
-and restarts the unit: down about 2 s. Then it waits up to `TIMEOUT` for the unit to be
-active and `GET /api/health` on `127.0.0.1:8787` to answer 200. `starting`, `holding` and
-`fallback` pass; a 503 (`held`, `stalled`, `no_ring`) fails. If it never passes, the `.prev`
-set goes back and is restarted. The set moves together because an older binary can refuse a
-newer settings file and the dashboard must match its API. Litestream's binary is never
-rolled back. The script needs only ssh and the two grants above.
+The operator's machine runs it, with `gh` (signed in), `jq`, `ssh` and `scp`. A deploy
+downloads the release's bundle into a temporary directory there, checks it against the
+release's `SHA256SUMS` and its attestation (from `release.yml`, on that tag), copies it to
+the host, checks every file there again, and deletes it from both. It installs the whole
+set at the paths the unit and `mpamm.toml` name, so neither changes: the three binaries,
+Litestream, both settings files, the dashboard and `RELEASE`. What each file replaces
+becomes the rollback slot (`*.prev`, `web/dist.prev`), and a file the previous set lacked
+has none, so a rollback puts back exactly the set that ran before. The set moves together
+because an older binary can refuse a newer settings file (an unknown key stops the boot)
+and the dashboard must match its API. The dashboard's files get one new modification time
+as they go live, so after a rollback a browser holding the newer page gets the restored
+one, not a 304.
+
+Then the unit restarts (down about 2 s) and the gate waits up to `TIMEOUT` for:
+
+1. the unit active, and `GET /api/health` on `127.0.0.1:8787` answering 200 with a
+   committed block (any status but `starting`: `ok`, `holding` or `fallback`) and the
+   release's `version`;
+2. the public origin (`PUBLIC`) upgrading `/stream` to `mpamm.v2.gzip`, and sending depth
+   curves on `/api/depth/stream` (only its opening line in fallback mode, when quotes wait
+   for the ring).
+
+If it never passes, the previous set goes back, restarts and is checked the same way, and
+the slot is used up. A deploy made during a node outage passes in `fallback`, on purpose
+([runbooks.md](runbooks.md) → *Health and alerts*). A restart resumes from the ring at the
+cursor + 1 and commits within seconds. History repairs a release brings (a
+`HistoryRevision` or `GasRevision`) don't hold that back: they run beside the pipeline,
+read the archives off the one writer and write a venue-day per transaction, so the first
+commit waits for one such write at most. What can hold it is discovery, which every venue
+must pass before the first block, retried 1, 2, 4 … s apart: the default `TIMEOUT` lets a
+venue fail six times.
+
+`--rollback` restores the slot the same way, checks the restored release (any version for
+the set from before the first release) and uses the slot up, so a second one is refused
+until the next deploy. A release built for another node tag than the live one's gets a
+warning: deploy it once the node runs that version ([runbooks.md](runbooks.md) → *Node
+upgrade*).
 
 | Variable | Effect |
 | --- | --- |
-| `WEB=none` | Leave the host's dashboard as it is |
-| `WEB=<dir>` | Deploy that dashboard build instead of `web/dist` |
-| `FORCE_WEB=1` | Deploy a `web/dist` older than `web/src`, `web/index.html`, `web/public` or `shared/src` (refused otherwise) |
-| `TIMEOUT` | Seconds the new build has to become healthy (60) |
+| `TIMEOUT` | Seconds the gate waits (120) |
 | `PORT` | The service's local port for the check (8787) |
-| `HEALTH=reader` | Check `mpamm-reader`'s `health.json` instead |
+| `PUBLIC` | The public origin for the stream checks (`https://mpamm.wtf`); `none` skips them |
 
 Two things a rollback can't fix, both in [runbooks.md](runbooks.md) → *Deploy and roll
 back*: a hand-started run left on the port (stop it first), and a venue whose discovery
-broke on a protocol upgrade (the previous build fails the same way; fix the venue module).
+broke on a protocol upgrade (the previous release fails the same way; fix the venue module
+and release).
 
-After a deploy, check the service on the host, then through the proxy:
+The gate's checks, by hand:
 
 ```bash
-ssh <node-host> 'curl -s 127.0.0.1:8787/api/health | jq "{status, alerts, lagBlocks}"'
-curl -sI https://beta.mpamm.wtf/ | head -1                  # HTTP/2 200
-curl -s https://beta.mpamm.wtf/api/health | jq .status       # "ok"
-curl -si --http1.1 --max-time 3 https://beta.mpamm.wtf/stream \
+ssh <node-host> 'curl -s 127.0.0.1:8787/api/health | jq "{status, version, commit, alerts, lagBlocks}"'
+curl -s https://mpamm.wtf/api/health | jq '{status, version}'
+curl -si --http1.1 --max-time 3 https://mpamm.wtf/stream \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
   -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Sec-WebSocket-Protocol: mpamm.v2.gzip' | head -4
 # 101 Switching Protocols, with sec-websocket-protocol: mpamm.v2.gzip
-curl -sN --max-time 5 'https://beta.mpamm.wtf/api/depth/stream?market=MON%2FUSDC'
+curl -sN --max-time 5 'https://mpamm.wtf/api/depth/stream?market=MON%2FUSDC'
 # retry: 1000, then a data: line per depth pass (about every other block, 638 ms apart on average, as shipped)
 ```
 
