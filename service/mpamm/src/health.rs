@@ -36,6 +36,10 @@ pub struct Health {
 #[serde(rename_all = "camelCase")]
 pub struct HealthBody {
     pub status: &'static str,
+    /// The release this build is (`dev` for any other build) and its commit.
+    pub version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<&'static str>,
     pub uptime_s: u64,
     /// Newest block seen executing minus the last committed final block.
     pub lag_blocks: Option<u64>,
@@ -246,6 +250,8 @@ pub fn body(
     (
         HealthBody {
             status,
+            version: crate::VERSION,
+            commit: crate::COMMIT,
             uptime_s: uptime_ms / 1000,
             lag_blocks: lag,
             ring,

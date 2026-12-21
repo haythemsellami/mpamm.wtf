@@ -21,10 +21,25 @@ mod run;
 mod settings;
 mod source;
 
-use std::process::ExitCode;
+use std::{process::ExitCode, sync::LazyLock};
 
 use clap::Parser;
 use tracing_subscriber::prelude::*;
+
+/// The release this build is (its tag) and the commit it was built from, set
+/// by the release workflow; any other build is `dev`. `/api/health` reports
+/// both, and deploy.sh's gate waits for the release it installed.
+const VERSION: &str = match option_env!("MPAMM_VERSION") {
+    Some(v) => v,
+    None => "dev",
+};
+const COMMIT: Option<&str> = option_env!("MPAMM_COMMIT");
+
+/// What `mpamm --version` prints after the name, and the log at boot.
+static VERSION_TEXT: LazyLock<String> = LazyLock::new(|| match COMMIT {
+    Some(c) => format!("{VERSION} ({c})"),
+    None => VERSION.to_string(),
+});
 
 fn main() -> ExitCode {
     // The log, and the notes window `/api/markets` serves (every warning).
@@ -39,6 +54,7 @@ fn main() -> ExitCode {
         .with(notes.layer())
         .init();
     let cli = settings::Cli::parse();
+    tracing::info!("mpamm {}", *VERSION_TEXT);
     let settings = match settings::Settings::load(cli, |k| std::env::var(k).ok()) {
         Ok(s) => s,
         Err(e) => {
