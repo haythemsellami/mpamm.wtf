@@ -1,12 +1,14 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
-import { topicKey, type MarketsResponse, type StreamEnvelope, type StreamTopic } from '@mpamm/shared';
+import { QUOTE_STATS_REFRESH_MS, topicKey, type CompactQuoteHistory, type DailyVolume, type GasResponse, type MarketsResponse, type QuoteStatsResponse, type StreamEnvelope, type StreamTopic } from '@mpamm/shared';
 
 const health = async (page: Page) => (await (await page.request.get('/api/health')).json()).stream;
+/** The second fake (playwright.config.ts): every frame at revision 1, as the service serves once a proposal was replaced. */
+const REVISION_1_ORIGIN = 'http://127.0.0.1:8895';
 test.beforeEach(async ({ context }) => {
   await context.addInitScript(() => { try { localStorage.setItem('pamm-tour-dismissed', '1'); } catch {} });
 });
 
-for (const [tab, topics] of [['markouts', 2], ['volume', 2], ['leaderboard', 1]] as const) {
+for (const [tab, topics] of [['markouts', 2], ['volume', 3], ['leaderboard', 1]] as const) {
   test(`${tab} defers quote history until Execution is opened`, async ({ page }) => {
     const history: string[] = [];
     page.on('request', (request) => {
@@ -65,7 +67,7 @@ test('two browser tabs share one socket, union selections, and keep every dashbo
   const paths = new Set<string>();
   page.on('request', (request) => paths.add(new URL(request.url()).pathname));
   await page.getByRole('button', { name: /VOLUME$/ }).click();
-  await expect.poll(async () => (await health(page)).topics).toBe(2);
+  await expect.poll(async () => (await health(page)).topics).toBe(3);
   await expect.poll(() => paths.has('/api/gas')).toBe(true);
   await page.getByRole('button', { name: /MARKOUTS$/ }).click();
   await expect(page.getByRole('button', { name: 'Pause the live tape' })).toBeVisible();
@@ -184,7 +186,7 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
     if (/\/api\/quotes\/(history|stats)$/.test(new URL(request.url()).pathname)) quoteRequests.push(request.url());
   });
   await page.goto('/volume');
-  await expect.poll(async () => (await health(page)).topics).toBe(2);
+  await expect.poll(async () => (await health(page)).topics).toBe(3);
   const historyUrl = '/api/quotes/history?market=MON%2FUSDC&size=1000';
   const initial = await (await page.request.get(historyUrl)).json();
   const firstBlock = initial.at(-1).block;
@@ -198,13 +200,22 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   await page.getByRole('button', { name: /EXECUTION$/ }).click();
   const replay = await (await replayResponse).json();
   const stats = await (await statsResponse).json();
-  const duringAbsence = replay.filter((q: { block: number }) => q.block > firstBlock && q.block <= firstBlock + 8);
+  const duringAbsence = replay.frames.filter((q: { block: number }) => q.block > firstBlock && q.block <= firstBlock + 8);
   expect(duringAbsence.map((q: { block: number }) => q.block)).toEqual(Array.from({ length: 8 }, (_, i) => firstBlock + i + 1));
   expect(stats.windowMs).toBe(300_000);
   const reference = stats.rows.find((row: { venueId: string }) => row.venueId === 'bybit');
   expect(reference.n).toBeGreaterThanOrEqual(8);
   await expect.poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n'))).toBeGreaterThanOrEqual(reference.n);
   await expect(page.locator('canvas[data-quote]')).toBeVisible();
+  // LAG rides the same statistics: a venue's estimate, a dash without one,
+  // and nothing on the reference's own row.
+  const lagMs = (venueId: string) => stats.rows.find((row: { venueId: string }) => row.venueId === venueId)?.lagMs;
+  expect([lagMs('poe'), lagMs('clober-vault'), lagMs('metric'), lagMs('bybit')]).toEqual([400, 1300, undefined, undefined]);
+  const lag = (venueId: string) => page.locator(`[data-legend-venue="${venueId}"] [data-lag]`);
+  await expect(lag('poe')).toHaveText('400ms');
+  await expect(lag('clober-vault')).toHaveText('1.3s');
+  await expect(lag('metric')).toHaveText('—');
+  await expect(lag('bybit')).toHaveText('');
 
   // A new browser context has no local samples or shared worker. It must see
   // the existing server window immediately, rather than start its own count.
@@ -242,4 +253,99 @@ test('xStock references show token/USD conversion', async ({ page }) => {
   await expect(page.getByText(/live USDC\/USD mid/)).toBeVisible();
   await expect(page.getByText(/actual xStock token book on Kraken/)).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('xstocks-mobile.png'), fullPage: true });
+});
+
+test('a venue that misses a block stays greyed with its age, and the timing overlay reports each hop', async ({ page }) => {
+  test.setTimeout(30_000);
+  await page.goto('/?timing=1');
+  await expect(page.locator('[data-quote-block]')).toBeVisible();
+  // The fake skips one venue every sixth block.
+  const late = page.locator('[data-late]').first();
+  await expect(late).toBeVisible({ timeout: 15_000 });
+  await expect(late).toContainText('BLK');
+  expect(Number(await late.getAttribute('data-late'))).toBeLessThanOrEqual(3);
+  const overlay = page.locator('[data-timing-overlay]');
+  await expect(overlay).toBeVisible();
+  await expect(overlay.locator('[data-hop="receive → paint"]')).not.toContainText('—', { timeout: 15_000 });
+  await expect(overlay.locator('[data-hop="proposal → paint"]')).not.toContainText('—');
+});
+
+
+test('the burn chart marks estimated days with ≈ and where exact gas begins', async ({ page, request }) => {
+  const gas = await (await request.get('/api/gas')).json() as GasResponse;
+  // The fake estimates its history up to a cutover 12 days back.
+  expect(gas.exactFromUtc).toBeTruthy();
+  const exactFrom = gas.exactFromUtc!;
+  const days = (await (await request.get('/api/volume')).json() as DailyVolume[]).map((d) => d.utcDay);
+  const first = days.findIndex((d) => d >= exactFrom);
+  const at = new Date(`${exactFrom}T00:00:00Z`);
+  const month = at.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }).toUpperCase();
+  await page.goto('/volume');
+  await expect(page.locator('[data-exact-from]')).toHaveText(`EXACT · ${month} ${at.getUTCDate()} →`);
+  await expect(page.locator('[data-exact-from-brush]')).toHaveCount(1);
+  await expect(page.getByText(`exact from ${exactFrom} · ≈ estimated earlier`)).toBeVisible();
+  // The fake's history is shorter than the default window: one bar per day.
+  const bars = page.locator('[data-burn-bars] > div');
+  await expect(bars).toHaveCount(days.length);
+  const tip = page.locator('[data-burn-tip]');
+  await bars.nth(first - 1).hover();
+  await expect(tip).toContainText(days[first - 1]);
+  await expect(tip).toContainText('≈');
+  await bars.nth(first).hover();
+  await expect(tip).toContainText(days[first]);
+  await expect(tip).toContainText('MON');
+  await expect(tip).not.toContainText('≈');
+});
+
+test('a cold Execution load past a replacement asks once for its history and statistics and shows both', async ({ context, page }) => {
+  const requests: { path: string; at: number }[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname === '/api/quotes/history' || pathname === '/api/quotes/stats') requests.push({ path: pathname, at: Date.now() });
+  });
+  const answer = (path: string) => page.waitForResponse((response) => new URL(response.url()).pathname === path && response.ok());
+  const [bootstrap, history, stats] = [answer('/api/bootstrap'), answer('/api/quotes/history'), answer('/api/quotes/stats')];
+  await page.goto(`${REVISION_1_ORIGIN}/`);
+  const head = (await (await bootstrap).json() as MarketsResponse).quotes;
+  expect(head).toMatchObject({ revision: 1, rows: [] });
+  const { frames } = await (await history).json() as CompactQuoteHistory;
+  expect(new Set(frames.map((q) => q.revision))).toEqual(new Set([1]));
+  const summary = await (await stats).json() as QuoteStatsResponse;
+  expect(summary.revision).toBe(1);
+  const n = summary.rows.find((row) => row.venueId === 'bybit')!.n;
+  await expect.poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n'))).toBeGreaterThanOrEqual(n);
+  // A crosshair 20 s back, before the page opened: the legend reads the
+  // venue's quote there from the history drawn, and a dash without one. Only
+  // once the stream has drawn a few frames: before the chart first draws, its
+  // plot has no size, and the legend shows the live row. The plot spans the
+  // canvas less 10 px on the left and the price axis (58 px or more) on the right.
+  const quoteBack20s = async (p: Page) => {
+    const block = async () => Number(await p.locator('[data-quote-block]').getAttribute('data-quote-block'));
+    await expect(p.locator('[data-quote-block]')).toHaveAttribute('data-quote-block', /^\d+$/);
+    const from = await block();
+    await expect.poll(block).toBeGreaterThan(from + 3);
+    const chart = (await p.locator('canvas[data-quote]').boundingBox())!;
+    await p.mouse.move(chart.x + 10 + (chart.width - 80) * 2 / 3, chart.y + chart.height / 2);
+    return p.locator('[data-legend-venue="poe"] > div').nth(1);
+  };
+  await expect(await quoteBack20s(page)).toHaveText(/^\d+\.\d\d$/);
+  // The stream opened on the same revision and asked for neither again. The
+  // statistics poll every 5 s; a second request before then is a duplicate.
+  const first = Math.min(...requests.map((r) => r.at));
+  expect(requests.filter((r) => r.at - first < QUOTE_STATS_REFRESH_MS - 500).map((r) => r.path).sort()).toEqual(['/api/quotes/history', '/api/quotes/stats']);
+  expect(requests.filter((r) => r.path === '/api/quotes/history')).toHaveLength(1);
+  const bare = await context.newPage();
+  await bare.route('**/api/quotes/history?*', (route) => route.fulfill({ json: [] }));
+  await bare.goto(`${REVISION_1_ORIGIN}/`);
+  await expect(await quoteBack20s(bare)).toHaveText('—');
+});
+
+test('the top bar names the chain source', async ({ page, request }) => {
+  // The service reports its own node (or fallback mode's hosted node).
+  const rpc = (await (await request.get('/api/markets')).json()).state?.rpc;
+  expect(rpc).toBeTruthy();
+  await page.goto('/');
+  await expect(page.locator('[data-quote-block], [data-tab]').first()).toBeVisible();
+  const chip = page.getByRole('status', { name: /RPC healthy|No RPC endpoint|Primary RPC unhealthy/ });
+  await expect(chip).toContainText('RPC OK');
 });

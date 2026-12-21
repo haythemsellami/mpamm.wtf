@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { QuoteSnapshot } from '@shared';
-import { appendQuoteSnapshot, continuousQuoteRuns, holdEnd, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
+import { STALE_AFTER_MS } from './freshness';
+import { appendQuoteSnapshot, bestBidAsk, bpsAt, continuousQuoteRuns, heldAt, holdEnd, offScaleLimitBps, type QuotePoint, type QuoteSeries } from './quote-series';
 
 function snapshot(block: number, ts: number, venues: string[]): QuoteSnapshot {
   return {
@@ -147,5 +148,53 @@ describe('off-scale limit', () => {
     const noMid = { points: [{ block: 1, ts: 1_000, bid: 0.5, ask: 1.5, mid: null }] };
     expect(offScaleLimitBps([stale, noMid, line(-5, 5)], 100)).toBeNull();
     expect(offScaleLimitBps([stale, line(-5, 5), line(-6, 6)], 100)).toBeCloseTo(110, 6);
+  });
+});
+
+describe('bpsAt', () => {
+  const pts: QuotePoint[] = [{ block: 1, ts: 100, bid: 99, ask: 101, mid: 100 }, { block: 2, ts: 200, bid: 100, ask: 102, mid: 101 }];
+  it('reads the newest sample at or before the time', () => {
+    const at = bpsAt(pts, 150)!;
+    expect([at.bid, at.ask, at.spread]).toEqual([expect.closeTo(-100, 6), expect.closeTo(100, 6), expect.closeTo(200, 6)]);
+    expect(bpsAt(pts, 1e9)).toBeNull(); // stalled: no level held
+    expect(bpsAt(pts, 50)).toBeNull();
+  });
+  it('is empty where the chart draws no level: stale tail, skipped block', () => {
+    expect(bpsAt(pts, 200 + STALE_AFTER_MS)?.ask).toBeCloseTo((102 / 101 - 1) * 1e4);
+    expect(bpsAt(pts, 201 + STALE_AFTER_MS)).toBeNull();
+    const gap: QuotePoint[] = [pts[0], { ...pts[1], block: 5 }];
+    expect(bpsAt(gap, 150)).toBeNull();
+    expect(bpsAt(gap, 100)?.bid).toBeCloseTo(-100, 6);
+  });
+});
+
+describe('heldAt', () => {
+  const pts: QuotePoint[] = [{ block: 1, ts: 100, bid: 99, ask: 101, mid: 100 }, { block: 2, ts: 200, bid: 100, ask: 102, mid: 101 }];
+  it('never holds the newest level past NOW, where the chart draws nothing', () => {
+    expect(heldAt(pts, 700, 900)).toBe(pts[1]);
+    expect(heldAt(pts, 900, 900)).toBe(pts[1]);
+    expect(heldAt(pts, 901, 900)).toBeUndefined(); // blank space past NOW, though the quote is not stale yet
+    expect(heldAt(pts, 901)).toBe(pts[1]); // without NOW: the stale threshold alone, as bpsAt reads it
+  });
+  it('drops a stalled newest level and a level across a skipped block', () => {
+    expect(heldAt(pts, 201 + STALE_AFTER_MS, 5_000)).toBeUndefined();
+    expect(heldAt([pts[0], { ...pts[1], block: 5 }], 150, 5_000)).toBeUndefined();
+    expect(heldAt(pts, 50, 5_000)).toBeUndefined();
+  });
+});
+
+describe('continuousQuoteRuns mid', () => {
+  it('draws the reference mid as its own line, broken where no row had one', () => {
+    const pt = (block: number, mid: number | null): QuotePoint => ({ block, ts: block * 1000, bid: null, ask: null, mid });
+    const runs = continuousQuoteRuns([pt(1, 100), pt(2, 101), pt(3, null), pt(4, 102)], 'mid', 0);
+    expect(runs.map((r) => r.map((p) => p.mid))).toEqual([[100, 101], [102]]);
+  });
+});
+
+describe('bestBidAsk', () => {
+  const pt = (block: number, bid: number | null, ask: number | null): QuotePoint => ({ block, ts: block * 100, bid, ask, mid: 1.5 });
+  it('takes the highest bid and lowest ask per block, skipping rejected sides', () => {
+    const out = bestBidAsk([{ id: 'a', points: [pt(1, 1.0, 2.0), pt(2, 1.1, 2.1)] }, { id: 'b', points: [pt(1, 1.2, 2.5), pt(2, null, 1.9)] }, { id: 'c', points: [pt(1, 9, 0.1)] }], (px) => px === 9 || px === 0.1);
+    expect(out.map((p) => [p.block, p.bid, p.ask, p.bidV, p.askV])).toEqual([[1, 1.2, 2.0, 'b', 'a'], [2, 1.1, 1.9, 'a', 'b']]);
   });
 });

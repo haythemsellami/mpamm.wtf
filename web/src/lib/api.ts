@@ -1,7 +1,7 @@
 import { subscribeTopics } from './subscriptions';
 import type { StreamTopic } from '@shared';
-import { fillCursor, type FillCursor } from '@shared';
-import type { MarketsResponse, StreamMessage, DepthSnapshot, Fill, QuoteSnapshot, QuoteStatsResponse, LeaderboardResponse, GasResponse, MarkoutCurvesResponse } from '@shared';
+import { COMPACT_QUOTE_SCALE, fillCursor, type FillCursor } from '@shared';
+import type { MarketsResponse, StreamMessage, DepthSnapshot, Fill, QuoteSnapshot, QuoteStatsResponse, LeaderboardResponse, GasResponse, MarkoutCurvesResponse, CompactQuoteFrame, CompactQuoteHistory } from '@shared';
 
 export async function fetchMarkets(volume = false): Promise<MarketsResponse> {
   const r = await fetch(`/api/bootstrap${volume ? '?volume=1' : ''}`);
@@ -10,11 +10,35 @@ export async function fetchMarkets(volume = false): Promise<MarketsResponse> {
 }
 
 /** The last ~60s of real quote ticks for one (market, size) — seeds the
- *  Execution chart so it shows real history instead of a flat pre-fill. */
+ *  Execution chart so it shows real history instead of a flat pre-fill. Asked
+ *  for compact (a few KB where the full frames are ~0.5 MB) and rebuilt into
+ *  the frames the chart reads; a server from before the compact form answers
+ *  the full frames, which are used as they are. */
 export async function fetchQuoteHistory(market: string, size: number): Promise<QuoteSnapshot[]> {
-  const r = await fetch(`/api/quotes/history?market=${encodeURIComponent(market)}&size=${size}`);
+  const r = await fetch(`/api/quotes/history?market=${encodeURIComponent(market)}&size=${size}&format=compact`);
   if (!r.ok) throw new Error(`/api/quotes/history ${r.status}`);
-  return r.json();
+  const body = await r.json() as QuoteSnapshot[] | CompactQuoteHistory;
+  return Array.isArray(body) ? body : body.frames.map((frame) => decodeQuoteFrame(frame, market, size));
+}
+
+/** A compact frame as the chart reads a full one: its block, time and revision,
+ *  and each row's prices with their bps against the row's mid. The rest of a
+ *  row is not on the wire: spreadBps is ask − bid where both sides quote, and
+ *  monUsd, filledFull and feeBps are placeholders the chart never reads. */
+function decodeQuoteFrame({ block, ts, revision, mid, rows }: CompactQuoteFrame, market: string, sizeUsd: number): QuoteSnapshot {
+  // The server keeps offsets above −COMPACT_QUOTE_SCALE (a price of zero);
+  // anything that still decodes to no price reads as unquoted, never NaN.
+  const px = (offset: number | null) => (offset === null || mid === null || !(mid > 0) ? 0 : mid * (1 + offset / COMPACT_QUOTE_SCALE));
+  return {
+    block, ts, revision, monUsd: 0,
+    rows: rows.map(([venueId, bid, ask, own = 0]) => {
+      const bidPx = px(bid), askPx = px(ask), rowMid = px(own);
+      const bps = (p: number) => (p > 0 && rowMid > 0 ? (p / rowMid - 1) * 1e4 : 0);
+      const bidBps = bps(bidPx), askBps = bps(askPx);
+      const spreadBps = bidPx > 0 && askPx > 0 ? askBps - bidBps : 0;
+      return { venueId, market, sizeUsd, bidPx, askPx, bidBps, askBps, spreadBps, filledFull: true, feeBps: 0, ts };
+    }),
+  };
 }
 
 /** Shared, timestamp-windowed aggregates; no raw five-minute samples cross the wire. */
@@ -63,19 +87,31 @@ export function whileVisible(suspend: () => void, resume: () => void): () => voi
   };
 }
 
+/** What a SWAP_TAPE filter asks /api/fills for: one venue (its id), one side,
+ *  a size floor. The server pages the matches, so a rare venue or a whale
+ *  floor is never limited to the newest page of every fill. */
+export type FillFilter = { venue?: string; side?: 'buy' | 'sell'; minUsd?: number };
+
+const filterQuery = (filter?: FillFilter): string =>
+  (filter?.venue ? `&venue=${encodeURIComponent(filter.venue)}` : '')
+  + (filter?.side ? `&side=${filter.side}` : '')
+  + (filter?.minUsd !== undefined ? `&minUsd=${filter.minUsd}` : '');
+
 /** Recent fills window (persisted) — feeds the live SWAP_TAPE. The leaderboard
  *  and outlier stats come pre-aggregated from /api/leaderboard instead (raw
  *  fills silently truncated the wide windows at any sane fetch cap). */
-export async function fetchFills(days = 1, limit = 5000): Promise<Fill[]> {
-  const r = await fetch(`/api/fills?days=${days}&limit=${limit}`);
+export async function fetchFills(days = 1, limit = 250, filter?: FillFilter): Promise<Fill[]> {
+  const r = await fetch(`/api/fills?days=${days}&limit=${limit}${filterQuery(filter)}`);
   if (!r.ok) throw new Error(`/api/fills ${r.status}`);
   return r.json();
 }
 
 /** The `limit` persisted fills just older than `before` (newest-first keyset
- *  page, any age the store retains) — SWAP_TAPE "load older". */
-export async function fetchFillsBefore(before: FillCursor, limit = 1000): Promise<Fill[]> {
-  const r = await fetch(`/api/fills?before=${encodeURIComponent(fillCursor(before))}&limit=${limit}`);
+ *  page) — SWAP_TAPE "load older". Any age the store retains, or only the
+ *  last `days` when given. */
+export async function fetchFillsBefore(before: FillCursor, limit = 250, days?: number, filter?: FillFilter): Promise<Fill[]> {
+  const since = days === undefined ? '' : `&days=${days}`;
+  const r = await fetch(`/api/fills?before=${encodeURIComponent(fillCursor(before))}&limit=${limit}${since}${filterQuery(filter)}`);
   if (!r.ok) throw new Error(`/api/fills ${r.status}`);
   return r.json();
 }

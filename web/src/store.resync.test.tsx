@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Fill, MarketsResponse, QuoteSnapshot } from '@shared';
+import type { Fill, GasDay, GasResponse, MarketsResponse, QuoteSnapshot, StreamMessage, StreamTopic } from '@shared';
 import * as api from './lib/api';
 import { DashboardProvider, useDashboard } from './store';
 
@@ -13,8 +13,12 @@ vi.mock('./lib/api', () => ({
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
 let dashboard: ReturnType<typeof useDashboard>;
-let message: Parameters<typeof api.connectDashboardStream>[1];
-let status: Parameters<typeof api.connectDashboardStream>[2];
+type Listener = { topics: StreamTopic[]; receive: Parameters<typeof api.connectDashboardStream>[1]; change: Parameters<typeof api.connectDashboardStream>[2] };
+/** The open stream listeners. As the hub does, a message reaches the ones
+ *  subscribed to its channel and a status change reaches every one. */
+let listeners: Listener[] = [];
+const message = (m: StreamMessage) => { for (const l of [...listeners]) if (l.topics.some((t) => t.channel === m.ch)) l.receive(m); };
+const status = (s: 'live' | 'reconnecting') => { for (const l of [...listeners]) l.change(s); };
 const fill = (id: string, usd = 100): Fill => ({ id, usd, ts: Date.now(), venueId: 'venue', market: 'MON/USDC', side: 'buy', category: 'DIRECT', baseAmount: 1000, execPx: .1, blockNumber: 1, txHash: '0x1', to: 'direct', pool: 'pool', markoutsBps: [1, null, null, null, null] });
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -42,9 +46,11 @@ beforeEach(() => {
   vi.mocked(api.fetchGas).mockResolvedValue({ days: [], approx: [] });
   vi.mocked(api.fetchQuoteHistory).mockResolvedValue([]);
   vi.mocked(api.fetchQuoteStats).mockImplementation(async (market, sizeUsd) => ({ market, sizeUsd, asOf: Date.now(), windowMs: 300_000, revision: 0, rows: [] }));
-  vi.mocked(api.connectDashboardStream).mockImplementation((_topics, receive, change) => {
-    message = receive; status = change;
-    return () => {};
+  listeners = [];
+  vi.mocked(api.connectDashboardStream).mockImplementation((topics, receive, change) => {
+    const listener = { topics, receive, change };
+    listeners.push(listener);
+    return () => { listeners = listeners.filter((l) => l !== listener); };
   });
 });
 afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); vi.useRealTimers(); });
@@ -73,6 +79,55 @@ describe('state and quote history demand', () => {
     else expect(dashboard.fills.map((f) => f.id)).toEqual(['old', 'during-startup']);
     await act(async () => vi.advanceTimersByTimeAsync(2_000));
     expect(api.fetchMarkets).toHaveBeenCalledTimes(2);
+  });
+
+  it('loads the burn series on Volume with its per-day estimate marks and exact-gas cutover', async () => {
+    window.history.replaceState(null, '', '/volume');
+    const gas: GasResponse = {
+      days: [
+        { utcDay: '2026-11-27', byVenue: { venue: { mon: 9, txs: 30 } }, partial: false, approx: ['venue'] },
+        { utcDay: '2026-11-28', byVenue: { venue: { mon: 1.5, txs: 3 } }, partial: true },
+      ],
+      approx: [], exactFromUtc: '2026-11-28',
+    };
+    vi.mocked(api.fetchGas).mockResolvedValue(structuredClone(gas));
+    await mount();
+    expect(dashboard.gas).toEqual(gas);
+  });
+
+  const gasDay = (utcDay: string, mon: number, partial = true): GasDay => ({ utcDay, byVenue: { venue: { mon, txs: 1 } }, partial });
+  const burns = () => dashboard.gas?.days.map((d) => [d.utcDay, d.byVenue.venue?.mon, d.partial]);
+
+  it('keeps the burn series live from the stream on Volume instead of polling it', async () => {
+    vi.useFakeTimers(); window.history.replaceState(null, '', '/volume');
+    vi.mocked(api.fetchGas).mockResolvedValue({ days: [gasDay('2026-11-27', 9, false), gasDay('2026-11-28', 2)], approx: [] });
+    await mount();
+    expect(vi.mocked(api.connectDashboardStream).mock.calls.at(-1)![0]).toEqual(
+      [{ channel: 'state' }, { channel: 'volume' }, { channel: 'gas' }]);
+    await act(async () => message({ ch: 'gas', data: gasDay('2026-11-28', 3) }));
+    await act(async () => message({ ch: 'gas', data: gasDay('2026-11-29', 0.5) }));
+    expect(burns()).toEqual([['2026-11-27', 9, false], ['2026-11-28', 3, false], ['2026-11-29', 0.5, true]]);
+    await act(async () => vi.advanceTimersByTimeAsync(180_000));
+    expect(api.fetchGas).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads the burn series alone on a gas resync and a reconnect, retrying a load that fails', async () => {
+    vi.useFakeTimers(); window.history.replaceState(null, '', '/volume');
+    vi.mocked(api.fetchGas).mockRejectedValueOnce(new Error('/api/gas 503'))
+      .mockResolvedValueOnce({ days: [gasDay('2026-11-28', 2)], approx: [] })
+      .mockResolvedValueOnce({ days: [gasDay('2026-11-27', 8, false), gasDay('2026-11-28', 2)], approx: [] })
+      .mockResolvedValue({ days: [gasDay('2026-11-28', 5)], approx: [] });
+    await mount();
+    await act(async () => message({ ch: 'gas', data: gasDay('2026-11-28', 1) }));
+    expect(dashboard.gas).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(burns()).toEqual([['2026-11-28', 2, true]]);
+    await act(async () => message({ ch: 'gas', resync: true }));
+    expect(burns()).toEqual([['2026-11-27', 8, false], ['2026-11-28', 2, true]]);
+    expect(api.fetchMarkets).toHaveBeenCalledTimes(1);
+    await reconnect();
+    expect(burns()).toEqual([['2026-11-28', 5, true]]);
+    expect(api.fetchGas).toHaveBeenCalledTimes(4);
   });
 
   it('retains the last catalog on unchanged ticks, accepts changes and accepts an empty catalog', async () => {
@@ -105,6 +160,32 @@ describe('state and quote history demand', () => {
     await act(async () => dashboard.set('size', 1000));
     await reconnect();
     expect(api.fetchQuoteHistory).not.toHaveBeenCalled();
+  });
+
+  it('moves only the quotes topic on a pair, size or baseline change; tabs and reconnects reload the snapshot', async () => {
+    window.history.replaceState(null, '', '/');
+    const bootstrap = await vi.mocked(api.fetchMarkets)();
+    bootstrap.state.venues = [{ id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } },
+      { id: 'uni', name: 'Uniswap', kind: 'amm', role: 'baseline', color: { dark: '#fff', light: '#000' } }];
+    vi.mocked(api.fetchMarkets).mockClear();
+    await mount();
+    const quoteTopics = () => listeners.flatMap((l) => l.topics).filter((t) => t.channel === 'quotes');
+    expect(quoteTopics()).toEqual([{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }]);
+    vi.mocked(api.fetchQuoteHistory).mockClear(); vi.mocked(api.fetchQuoteStats).mockClear();
+    await act(async () => dashboard.set('pair', 'BTC/USDC'));
+    await act(async () => dashboard.set('size', 100));
+    await act(async () => dashboard.toggleVenue('uni'));
+    expect(quoteTopics()).toEqual([{ channel: 'quotes', market: 'BTC/USDC', sizeUsd: 100, baseline: true }]);
+    expect(api.fetchMarkets).toHaveBeenCalledTimes(1);
+    // one history request per change, never a second from a snapshot reseed
+    expect(vi.mocked(api.fetchQuoteHistory).mock.calls).toEqual([['BTC/USDC', 1000], ['BTC/USDC', 100], ['BTC/USDC', 100]]);
+    expect(vi.mocked(api.fetchQuoteStats).mock.calls).toEqual([['BTC/USDC', 1000], ['BTC/USDC', 100]]);
+    await act(async () => dashboard.set('tab', 'markouts'));
+    expect(quoteTopics()).toEqual([]);
+    expect(api.fetchMarkets).toHaveBeenCalledTimes(2);
+    expect(api.fetchFills).toHaveBeenLastCalledWith(1, 250);
+    await reconnect();
+    expect(api.fetchMarkets).toHaveBeenCalledTimes(3);
   });
 
   it('ignores history completing after leaving Execution and fetches it on return', async () => {
@@ -255,6 +336,30 @@ describe('fill snapshot resynchronization', () => {
     await act(async () => newer.resolve([fill('new-snapshot')]));
     await act(async () => older.resolve([fill('obsolete-snapshot')]));
     expect(dashboard.fills.map((f) => f.id)).toEqual(['new-snapshot', 'between', 'latest']);
+  });
+
+  it('reloads back into the fills it holds on a resync, up to 5,000; a cold start or a tab entry loads one page', async () => {
+    // 600 fills a second apart, newest first as /api/fills sends them
+    const held = Array.from({ length: 600 }, (_, i) => ({ ...fill(`f-${i}`), ts: Date.now() - i * 1000, blockNumber: 600 - i }));
+    vi.mocked(api.fetchFills).mockResolvedValue(held);
+    await mount();
+    expect(vi.mocked(api.fetchFills).mock.calls).toEqual([[1, 250]]);
+    // a reconnect, then a fill resync: both reach the 250th newest fill held
+    await reconnect();
+    await act(async () => message({ ch: 'fill', resync: true }));
+    for (const [days, limit] of vi.mocked(api.fetchFills).mock.calls.slice(1)) {
+      expect(limit).toBe(5000);
+      expect(Date.now() - (days ?? 0) * 86_400_000).toBeLessThanOrEqual(held[249].ts);
+    }
+    expect(api.fetchFills).toHaveBeenCalledTimes(3);
+    await act(async () => dashboard.set('tab', 'volume'));
+    await act(async () => dashboard.set('tab', 'markouts'));
+    expect(api.fetchFills).toHaveBeenLastCalledWith(1, 250);
+    // a resync that emptied the buffer leaves nothing to reach back into
+    vi.mocked(api.fetchFills).mockResolvedValue([]);
+    await reconnect();
+    await reconnect();
+    expect(api.fetchFills).toHaveBeenLastCalledWith(1, 250);
   });
 
   it('preserves live fills on a failed history fetch and respects an empty successful snapshot', async () => {
@@ -419,7 +524,38 @@ describe('shared rolling statistics', () => {
     expect(dashboard.series.venue.points.map((point) => point.block)).toEqual([10]);
   });
 
-  it('starts a new request when bootstrap advances the revision before the first stream frame', async () => {
+  it.each(['before bootstrap', 'between bootstrap and its render', 'after bootstrap renders'] as const)('asks for history and statistics once on a cold load at revision 1, history landing %s', async (landing) => {
+    window.history.replaceState(null, '', '/');
+    const snapshot = await vi.mocked(api.fetchMarkets)();
+    snapshot.state.venues = [{ id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } }];
+    snapshot.quotes = { ...snapshot.quotes, block: 10, revision: 1 };
+    const bootstrap = deferred<MarketsResponse>(), history = deferred<QuoteSnapshot[]>(), stats = deferred<ReturnType<typeof summary>>();
+    vi.mocked(api.fetchMarkets).mockReturnValue(bootstrap.promise);
+    vi.mocked(api.fetchQuoteHistory).mockReturnValue(history.promise);
+    vi.mocked(api.fetchQuoteStats).mockReturnValue(stats.promise);
+    const requests = () => [api.fetchQuoteHistory, api.fetchQuoteStats].map((f) => vi.mocked(f).mock.calls.length);
+    // A valid ancestor of the replacement may carry revision 0.
+    const answer = () => history.resolve([{ ...snapshot.quotes, block: 8, revision: 0 }, { ...snapshot.quotes, block: 9 }]);
+    await mount();
+    expect(requests()).toEqual([1, 1]);
+    // Statistics that land first wait for bootstrap's revision; they are not taken for revision 0.
+    await act(async () => stats.resolve(summary('MON/USDC', 1000, 1000, 1)));
+    expect(dashboard.quoteStats).toBeNull();
+    if (landing === 'before bootstrap') await act(async () => answer());
+    // act renders when its callback returns. A browser renders in a later
+    // task, after the history that landed meanwhile has been merged.
+    const drain = () => new Promise((done) => setTimeout(done));
+    await act(async () => { bootstrap.resolve(snapshot); if (landing === 'between bootstrap and its render') { await drain(); answer(); await drain(); } });
+    if (landing === 'after bootstrap renders') await act(async () => answer());
+    expect(dashboard.quoteStats).toMatchObject({ revision: 1, rows: [{ n: 1000 }] });
+    expect(dashboard.series.venue.points.map((point) => point.block)).toEqual([8, 9]);
+    // The stream opening on bootstrap's revision asks for neither again.
+    await act(async () => { status('live'); message({ ch: 'quotes', data: { ...snapshot.quotes, block: 10 } }); });
+    expect(dashboard.series.venue.points.map((point) => point.block)).toEqual([8, 9, 10]);
+    expect(requests()).toEqual([1, 1]);
+  });
+
+  it('drops history asked for on load that answers from a revision older than bootstrap\'s, and asks again', async () => {
     window.history.replaceState(null, '', '/');
     const snapshot = await vi.mocked(api.fetchMarkets)();
     snapshot.state.venues = [{ id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } }];
@@ -429,10 +565,113 @@ describe('shared rolling statistics', () => {
     await mount();
     snapshot.quotes = { ...snapshot.quotes, block: 10, revision: 1 };
     await act(async () => bootstrap.resolve(snapshot));
+    expect(api.fetchQuoteHistory).toHaveBeenCalledTimes(1);
+    await act(async () => old.resolve([{ ...snapshot.quotes, block: 11, revision: 0 }]));
     expect(api.fetchQuoteHistory).toHaveBeenCalledTimes(2);
     await act(async () => current.resolve([{ ...snapshot.quotes, block: 8, revision: 0 }, { ...snapshot.quotes, block: 9 }]));
-    await act(async () => old.resolve([{ ...snapshot.quotes, block: 11, revision: 0 }]));
     expect(dashboard.series.venue.points.map((point) => point.block)).toEqual([8, 9]);
+  });
+
+  it('asks for history and statistics again on each replacement, dropping answers from the revision it replaced', async () => {
+    window.history.replaceState(null, '', '/');
+    const snapshot = await vi.mocked(api.fetchMarkets)();
+    snapshot.state.venues = [{ id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } }];
+    snapshot.quotes = { ...snapshot.quotes, block: 10, revision: 1 };
+    const history = [0, 1, 2].map(() => deferred<QuoteSnapshot[]>()), stats = [0, 1, 2].map(() => deferred<ReturnType<typeof summary>>());
+    for (const h of history) vi.mocked(api.fetchQuoteHistory).mockReturnValueOnce(h.promise);
+    for (const s of stats) vi.mocked(api.fetchQuoteStats).mockReturnValueOnce(s.promise);
+    const quote = (block: number, revision: number): QuoteSnapshot => ({ ...snapshot.quotes, block, revision });
+    const requests = () => [api.fetchQuoteHistory, api.fetchQuoteStats].map((f) => vi.mocked(f).mock.calls.length);
+    const points = () => dashboard.series.venue.points.map((point) => point.block);
+    await mount();
+    // The stream opens on a replacement made since bootstrap, with both load requests still out.
+    await act(async () => message({ ch: 'quotes', data: quote(10, 2) }));
+    expect(requests()).toEqual([2, 2]);
+    await act(async () => { history[0].resolve([quote(10, 1)]); stats[0].resolve(summary('MON/USDC', 1000, 1000, 1)); });
+    await act(async () => { history[1].resolve([quote(9, 1), quote(10, 2)]); stats[1].resolve(summary('MON/USDC', 1000, 999, 2)); });
+    expect(points()).toEqual([9, 10]);
+    expect(dashboard.quoteStats).toMatchObject({ revision: 2, rows: [{ n: 999 }] });
+    // And one while frames flow.
+    await act(async () => message({ ch: 'quotes', data: quote(11, 2) }));
+    await act(async () => message({ ch: 'quotes', data: quote(11, 3) }));
+    expect(requests()).toEqual([3, 3]);
+    expect(dashboard.quoteStats).toBeNull();
+    await act(async () => { history[2].resolve([quote(10, 2), quote(11, 3)]); stats[2].resolve(summary('MON/USDC', 1000, 998, 3)); });
+    expect(points()).toEqual([10, 11]);
+    expect(dashboard.quoteStats).toMatchObject({ revision: 3, rows: [{ n: 998 }] });
+  });
+
+  it('holds history for the registry when the stream names the revision before state and bootstrap', async () => {
+    window.history.replaceState(null, '', '/');
+    const snapshot = await vi.mocked(api.fetchMarkets)();
+    snapshot.state.venues = [{ id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } }];
+    snapshot.quotes = { ...snapshot.quotes, block: 10, revision: 1 };
+    const bootstrap = deferred<MarketsResponse>(), history = deferred<QuoteSnapshot[]>();
+    vi.mocked(api.fetchMarkets).mockReturnValue(bootstrap.promise);
+    vi.mocked(api.fetchQuoteHistory).mockReturnValue(history.promise);
+    const quote = (block: number, revision = 1): QuoteSnapshot => ({ ...snapshot.quotes, block, revision });
+    const points = () => dashboard.series.venue?.points.map((point) => point.block);
+    await mount();
+    await act(async () => { status('live'); message({ ch: 'quotes', data: quote(10) }); });
+    await act(async () => history.resolve([quote(8, 0), quote(9)]));
+    await act(async () => message({ ch: 'state', data: { ...snapshot.state, block: 10 } }));
+    expect(points()).toEqual([8, 9, 10]);
+    await act(async () => bootstrap.resolve(snapshot));
+    expect(points()).toEqual([8, 9, 10]);
+    expect(api.fetchQuoteHistory).toHaveBeenCalledTimes(1);
+  });
+
+  // A second tab: its shared worker replays the cached state and quotes before any answer lands.
+  it.each([[0, 'before'], [0, 'after'], [1, 'before'], [1, 'after']] as const)('keeps the one history a second tab asks for at revision %i, landing %s bootstrap', async (revision, landing) => {
+    window.history.replaceState(null, '', '/');
+    const snapshot = await vi.mocked(api.fetchMarkets)();
+    snapshot.state.venues = [{ id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } }];
+    snapshot.quotes = { ...snapshot.quotes, block: 10, revision };
+    const bootstrap = deferred<MarketsResponse>(), history = deferred<QuoteSnapshot[]>();
+    vi.mocked(api.fetchMarkets).mockReturnValue(bootstrap.promise);
+    vi.mocked(api.fetchQuoteHistory).mockReturnValue(history.promise);
+    const quote = (block: number): QuoteSnapshot => ({ ...snapshot.quotes, block });
+    await mount();
+    await act(async () => { status('live'); message({ ch: 'state', data: { ...snapshot.state, block: 10 } }); message({ ch: 'quotes', data: quote(10) }); });
+    if (landing === 'before') await act(async () => history.resolve([quote(8), quote(9)]));
+    await act(async () => bootstrap.resolve(snapshot));
+    if (landing === 'after') await act(async () => history.resolve([quote(8), quote(9)]));
+    expect(dashboard.series.venue.points.map((point) => point.block)).toEqual([8, 9, 10]);
+    expect(api.fetchQuoteHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again at once for statistics asked for on load that answer from a revision older than bootstrap\'s', async () => {
+    window.history.replaceState(null, '', '/');
+    const snapshot = await vi.mocked(api.fetchMarkets)();
+    snapshot.quotes = { ...snapshot.quotes, block: 10, revision: 1 };
+    const bootstrap = deferred<MarketsResponse>();
+    vi.mocked(api.fetchMarkets).mockReturnValue(bootstrap.promise);
+    vi.mocked(api.fetchQuoteStats).mockResolvedValueOnce(summary('MON/USDC', 1000, 1000, 0)).mockResolvedValueOnce(summary('MON/USDC', 1000, 999, 1));
+    await mount();
+    await act(async () => bootstrap.resolve(snapshot));
+    expect(api.fetchQuoteStats).toHaveBeenCalledTimes(2);
+    expect(dashboard.quoteStats).toMatchObject({ revision: 1, rows: [{ n: 999 }] });
+  });
+
+  // At revision 1 a replacement was made during the drop, and the stream's
+  // frame asks for the history before bootstrap lands.
+  it.each([0, 1])('reloads history once after a drop, reconnecting at revision %i', async (revision) => {
+    window.history.replaceState(null, '', '/');
+    const snapshot = await vi.mocked(api.fetchMarkets)();
+    snapshot.state.venues = [{ id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } }];
+    const quote = (block: number, revision = 0): QuoteSnapshot => ({ ...snapshot.quotes, block, revision });
+    const points = () => dashboard.series.venue.points.map((point) => point.block);
+    vi.mocked(api.fetchQuoteHistory).mockResolvedValueOnce([quote(8), quote(9)]);
+    await mount();
+    await act(async () => message({ ch: 'quotes', data: quote(10) }));
+    expect(points()).toEqual([8, 9, 10]);
+    const bootstrap = deferred<MarketsResponse>();
+    vi.mocked(api.fetchMarkets).mockReturnValue(bootstrap.promise);
+    vi.mocked(api.fetchQuoteHistory).mockResolvedValue([quote(9), quote(10, revision)]);
+    await act(async () => { status('reconnecting'); status('live'); message({ ch: 'quotes', data: quote(11, revision) }); });
+    await act(async () => bootstrap.resolve(snapshot));
+    expect(points()).toEqual([9, 10, 11]);
+    expect(api.fetchQuoteHistory).toHaveBeenCalledTimes(2);
   });
 
   it('reloads valid ancestors after a replacement and discards the previous revision request', async () => {
@@ -466,5 +705,20 @@ describe('shared rolling statistics', () => {
     await act(async () => message({ ch: 'quotes', data: quote(5) }));
     await act(async () => pending.resolve([quote(2), quote(3), quote(4)]));
     expect(dashboard.series.venue.points.map((point) => point.block)).toEqual([2, 3, 4, 5]);
+  });
+
+  it('keeps samples older than one window across a reseed so a held view can pan back', async () => {
+    window.history.replaceState(null, '', '/');
+    const bootstrap = await vi.mocked(api.fetchMarkets)();
+    bootstrap.state.venues = [{ id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } }];
+    bootstrap.quotes.ts = Date.now() - 150_000;
+    const quote = (block: number, ageMs: number): QuoteSnapshot => ({ ...bootstrap.quotes, block, ts: Date.now() - ageMs });
+    await mount();
+    await act(async () => message({ ch: 'quotes', data: quote(10, 100_000) }));
+    await act(async () => message({ ch: 'quotes', data: quote(11, 0) }));
+    vi.mocked(api.fetchQuoteHistory).mockResolvedValue([quote(11, 0)]);
+    await act(async () => dashboard.set('tab', 'volume'));
+    await act(async () => dashboard.set('tab', 'exec'));
+    expect(dashboard.series.venue.points.map((point) => point.block)).toEqual([10, 11]);
   });
 });

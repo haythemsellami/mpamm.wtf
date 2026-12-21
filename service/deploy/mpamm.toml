@@ -1,0 +1,60 @@
+# Settings for the binaries mpamm.service runs on the node host, installed as
+# /var/lib/mpamm/mpamm.toml by service/scripts/deploy.sh. Flags on the command
+# line override these. No secrets here: they come from the unit's environment
+# files, DevOps' (/var/lib/mpamm/mpamm.env: the archive URLs) and ours
+# (/var/lib/mpamm/mpamm.local.env, owned by mpamm; loaded second, so it wins).
+
+[reader]
+# The one core no node daemon is pinned to on the first node host.
+cpu = 0
+
+[service]
+# The ring reader thread's core (the rest of the service runs unpinned until
+# DevOps sets a CPU set for it).
+reader_cpu = 0
+# The dashboard served beside the API (web/dist, copied to the host).
+web_dist = "/var/lib/mpamm/web/dist"
+# Each depth pass starts a 500 ms interval: a block executed inside it
+# waits, and past it a pass waits for the next block and starts as it
+# executes, so its AMM state is as fresh as the CEX frame it takes. If none
+# executes before a second after the pass before, the newest block from
+# inside the interval goes out then, and the next block passes as it
+# executes. 500 is between one block and two: in 630 s of MON/USDC block
+# executions recorded on 2026-12-19, two blocks spanned 380 to 827 ms
+# (median 603), so depth passed about every other block, 1.57 times a
+# second (2 at most on average, up to 3 within one second). Values between
+# 500 and 1,000 don't lower the rate much, since a held block that goes out
+# at the deadline frees the next: 600 passed 1.33 times a second, 700 1.25,
+# 800 1.30 and 900 1.52. 1,000 does: it passes exactly as a 1 s timer did,
+# once a second. Snapshots go out with each bps to a hundredth, 54% of a
+# full-precision snapshot's stream bytes on a 6-curve MON/USDC market, so a
+# viewer's depth costs less a second than one pass a second did (0.85
+# times: 1.79 KB/s where 2.11). Passes run on the EVM's depth thread (one
+# of evm_threads), beside the quote threads, so neither waits for the
+# other: a pass takes 5 to 25 ms, every watched market shares it, and the
+# quote deadline caps each venue's part of it at 150 ms.
+depth_min_interval_ms = 500
+# The archive pool, first choice first. The environment file names the two
+# hosted archives the other way round from the order chosen on 2026-11-28: the
+# first choice is the one a few ms away that takes 8 requests in flight; the
+# other (~90 ms, refuses at about 8) covers a block range the first lacks, so
+# it is the backup. Swap these back if the file's names are swapped.
+archive_url_env = "MPAMM_ARCHIVE_RPC_BACKUP_URL"
+archive_backup_url_env = "MPAMM_ARCHIVE_RPC_URL"
+# Replication: the service runs Litestream (its pinned binary, fetched by
+# scripts/fetch-litestream.sh) with /var/lib/mpamm/litestream.yml. It copies
+# once mpamm.local.env holds MPAMM_REPLICA_URL and the bucket's keys;
+# until then health reports `replication_down` ("no replica URL").
+litestream = "/var/lib/mpamm/bin/litestream"
+# In-process quoting (docs/runbooks.md → In-process quoting): every
+# venue's quote and depth reads run on monad-evm2 over the state mirror, never
+# on the node's RPC. The EVM's threads, all of them, shared by every venue (the
+# code's default is 4): 2 start every batch and run the short ones, 3 run the
+# calls of batches longer than 64, and 1 runs depth passes. They share the
+# node's cores: each one more takes CPU from the node.
+evm_threads = 6
+# The fraction of in-process batches the local node answers too, compared
+# read by read: a difference raises `evm_mismatch` on /api/health, and quotes
+# stay in process. 0: no eth_call reaches the node. A diagnostic: raise it
+# (0.01, say) only to check a suspected difference, then set it back.
+evm_shadow_sample = 0.0
