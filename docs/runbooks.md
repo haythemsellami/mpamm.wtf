@@ -25,7 +25,8 @@ block is held, under 30 s); `held` (held 30 s or more: 503); `stalled` (no ring 
 for `stall_secs`: 503); `no_ring` (the ring can't be opened: 503); `fallback` (the ring
 is down or stalled but fallback mode does its work: a final block committed in the last
 30 s; 200, so `deploy.sh` keeps a deploy made during a node outage, though quotes wait for
-the ring).
+the ring; it rolls back a release that answers `fallback` where the set it replaced
+answered `ok` or `holding` just before the restart).
 
 | Alert | Means | Do |
 | --- | --- | --- |

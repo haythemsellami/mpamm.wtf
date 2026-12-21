@@ -3,8 +3,10 @@
 //! needs a human: the ring can't be opened, execution has gone quiet, or the
 //! pipeline has been held for 30 s. Fallback mode serving through a node
 //! outage (final blocks committing from the hosted node; quotes wait for the
-//! ring) answers 200 with status `fallback`: the outage is the node's, and a
-//! deploy during it is healthy (deploy.sh rolls back on anything else).
+//! ring) answers 200 with status `fallback`, so a deploy made during the
+//! outage is healthy. A build that can't read the ring answers the same, so
+//! deploy.sh takes `fallback` only from a release that replaced one answering
+//! neither `ok` nor `holding`, and rolls back on anything else.
 
 use std::{sync::Arc, time::Instant};
 

@@ -19,11 +19,15 @@
 # .gz copies keep one Last-Modified.
 #
 # Then the unit restarts and the gate waits up to TIMEOUT (default 120 s)
-# for the unit to be active and /api/health to answer 200 with a committed
-# block (any status but `starting`) and the release's version, then for
-# PUBLIC (default https://mpamm.wtf; `none` skips it) to upgrade /stream to
-# mpamm.v2.gzip and send depth curves on /api/depth/stream. If the gate never
-# passes, the previous set goes back and is checked the same way. A restart
+# for the unit to be active and /api/health to answer 200 with the release's
+# version and a committed block: `ok` or `holding`, or `fallback` when the
+# set it replaces answered neither just before the restart. A deploy made
+# during a node outage is kept on purpose, but a release that can't read the
+# ring answers `fallback` too once the hosted node commits for it, and would
+# keep production without quotes. Then the gate waits for PUBLIC (default
+# https://mpamm.wtf; `none` skips it) to upgrade /stream to mpamm.v2.gzip and
+# send depth curves on /api/depth/stream. If the gate never passes, the
+# previous set goes back and is checked the same way. A restart
 # resumes from the ring at the cursor + 1 and commits within seconds. History
 # repairs a release brings (HistoryRevision, GasRevision) don't hold that
 # back: they run beside the pipeline, read the archives off the one writer
@@ -41,6 +45,7 @@ arg=${2:?$usage}
 port=${PORT:-8787}
 timeout=${TIMEOUT:-120}
 public=${PUBLIC:-https://mpamm.wtf}
+before=none
 cd "$(dirname "$0")/../.."
 for c in gh jq ssh scp shasum; do
   command -v "$c" > /dev/null || { echo "deploy.sh needs $c" >&2; exit 1; }
@@ -121,8 +126,9 @@ restart() {
 }
 
 # The service on the host: the unit active, and /api/health answering 200
-# with a committed block and the version expected (when one is). Sets
-# `status` and `seen`, what the check found.
+# with a committed block and the version expected (when one is), in
+# `fallback` only if the set before the restart was in neither `ok` nor
+# `holding` (`before`). Sets `status` and `seen`, what the check found.
 check_local() {
   local out code body version
   status=
@@ -135,7 +141,20 @@ check_local() {
   status=$(jq -r '.status // "none"' <<< "$body" 2> /dev/null || echo none)
   version=$(jq -r '.version // "none"' <<< "$body" 2> /dev/null || echo none)
   seen="HTTP $code, status $status, version $version"
-  [[ $code == 200 && $status != starting && (-z $1 || $version == "$1") ]]
+  [[ $code == 200 && $status != starting && (-z $1 || $version == "$1") ]] || return 1
+  if [[ $status == fallback && ($before == ok || $before == holding) ]]; then
+    seen="$seen ($before before the restart)"
+    return 1
+  fi
+}
+
+# Before a restart: what the running set answers (`none`: nothing), which
+# says whether the set going in may pass in fallback. Sets `before`.
+read_before() {
+  before=none
+  check_local "" || true
+  before=${status:-none}
+  echo "$host before the restart: $seen"
 }
 
 # Through the public name: the stream's upgrade, then the depth stream's
@@ -159,7 +178,11 @@ check_public() {
     seen="$public/api/depth/stream: no depth curves in 5 s"
     return 1
   fi
-  seen="$public: the stream upgrades, depth curves arrive"
+  if [[ $status == fallback ]]; then
+    seen="$public: the stream upgrades; the depth stream opens, its curves wait for the ring"
+  else
+    seen="$public: the stream upgrades, depth curves arrive"
+  fi
 }
 
 # Restarts the unit and waits for the set it runs (the version expected, or
@@ -173,7 +196,7 @@ restart_and_check() {
     sleep 2
   done
   echo "$host: $seen"
-  [[ $status != fallback ]] || echo "warning: fallback mode: trades count from the hosted node; quotes wait for the ring" >&2
+  [[ $status != fallback ]] || echo "warning: fallback mode, and $before before the restart: trades count from the hosted node; quotes wait for the ring" >&2
   [[ $public != none ]] || return 0
   until check_public; do
     ((SECONDS < deadline)) || { echo "not healthy after ${timeout}s: $seen" >&2; return 1; }
@@ -190,6 +213,7 @@ prev=$(sed -n 's/^prev=//p' <<< "$state")
 if [[ $arg == --rollback ]]; then
   host_run host_restore
   echo "rolled back from ${live:-?} to ${prev:-the set before the first release} on $host"
+  read_before
   restart_and_check "$prev" || { echo "rolled back, but not healthy" >&2; exit 1; }
   exit 0
 fi
@@ -226,6 +250,7 @@ host_run host_stage "$remote" "$version"
 ssh "$host" "rm -f '$remote'"
 remote=
 host_run host_switch
+read_before
 if restart_and_check "$version"; then
   echo "$version is live on $host"
   exit 0

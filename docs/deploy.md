@@ -273,16 +273,20 @@ one, not a 304.
 
 Then the unit restarts (down about 2 s) and the gate waits up to `TIMEOUT` for:
 
-1. the unit active, and `GET /api/health` on `127.0.0.1:8787` answering 200 with a
-   committed block (any status but `starting`: `ok`, `holding` or `fallback`) and the
-   release's `version`;
+1. the unit active, and `GET /api/health` on `127.0.0.1:8787` answering 200 with the
+   release's `version` and a committed block: `ok` or `holding`, or `fallback` when the
+   set it replaces answered neither just before the restart;
 2. the public origin (`PUBLIC`) upgrading `/stream` to `mpamm.v2.gzip`, and sending depth
    curves on `/api/depth/stream` (only its opening line in fallback mode, when quotes wait
    for the ring).
 
 If it never passes, the previous set goes back, restarts and is checked the same way, and
 the slot is used up. A deploy made during a node outage passes in `fallback`, on purpose
-([runbooks.md](runbooks.md) → *Health and alerts*). A restart resumes from the ring at the
+([runbooks.md](runbooks.md) → *Health and alerts*), but only then: with the hosted node
+configured, a release that can't read the ring answers `fallback` with 200 too, once the
+hosted node commits for it, and production would keep it without quotes. So the gate reads
+the live set's status before the restart, and when that was `ok` or `holding`, waits for
+one of them and rolls back if it never comes. A restart resumes from the ring at the
 cursor + 1 and commits within seconds. History repairs a release brings (a
 `HistoryRevision` or `GasRevision`) don't hold that back: they run beside the pipeline,
 read the archives off the one writer and write a venue-day per transaction, so the first
