@@ -56,12 +56,14 @@ roll back*.
 
 The check passes only when the unit is active and `/api/health` answers with the release's
 version, so a hand-started run left on the port can't pass for a unit that failed: stop
-any such run first. A deploy cut off part way (a dropped connection, a laptop gone to
-sleep) prints the `--rollback` command to run before the next deploy, which is refused
-until then. A download that gives up has changed nothing on the host: run the deploy
-again. A restart is down about 2 s, since the files are in place before it, and resumes at
-the cursor + 1 from the ring (rehearsed 2026-12-01: a deploy, a rollback in 9 s and a
-deploy again).
+any such run first. One deploy runs at a time: from staging until its check passes, a
+deploy holds the host, and another is refused, naming it and its phase. One cut off part
+way (a dropped connection, a laptop gone to sleep) prints the `--rollback` command, which
+lets go of it, or puts back the release before it once its switch began; one cut off
+during its check can also be run again, which checks it again. A download that gives up
+has changed nothing on the host: run the deploy again. A restart is down about 2 s, since
+the files are in place before it, and resumes at the cursor + 1 from the ring (rehearsed
+2026-12-01: a deploy, a rollback in 9 s and a deploy again).
 
 Every venue must discover before the first block (fail-closed), so a protocol upgrade that
 breaks a venue's discovery stays hidden while the service runs (rediscovery only merges)

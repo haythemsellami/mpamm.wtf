@@ -117,6 +117,8 @@ Everything the service owns is under `/var/lib/mpamm`, owned by `mpamm`:
   archives/          the exchanges' archives, cached (~7 MB a day, pruned after 9 days)
   *.prev             the rollback slot: the release before, every file of it
                      (web/dist.prev for the dashboard)
+  release.*          a deploy or rollback under way or cut off, deploy.sh's alone
+                     (Deploy and roll back)
 ```
 
 A deploy installs a release's files (the binaries, the settings, `RELEASE` and the
@@ -311,14 +313,19 @@ so a second one is refused until the next deploy. A release built for another no
 than the live one's gets a warning: deploy it once the node runs that version
 ([runbooks.md](runbooks.md) → *Node upgrade*).
 
-A deploy cut off part way, by a dropped connection or a laptop gone to sleep, prints the
-`--rollback` command, and until it runs, deploys are refused. The switch only links,
-renames and removes files, and `release.switching` on the host names its phase (`staged`,
-`linking` the slot, `moving` the new set in), so `--rollback` puts back exactly the set
-that ran before from any step. When the deploy hadn't changed a live file yet, it changes
-nothing either, restarts nothing and says so. A rollback cut off itself is finished by
-running it again (`release.restoring` lists what it removes). A deploy is also refused
-while the service runs another version than the files on disk name: a deploy or a
+One deploy runs at a time. From staging its bundle until its gate passes or the set before
+it is back, a deploy holds the host: `release.switching`, created only where there is
+none, names the release and its phase (`staging`, `staged`, `linking` the slot, `moving`
+the new set in, then `checking` it). Every other deploy is refused while it is there,
+with that release and phase, whether the deploy holding it still runs or was cut off by
+a dropped connection or a laptop gone to sleep. A deploy that fails before its switch lets
+go itself; one cut off prints the `--rollback` command. Before the switch, `--rollback`
+only lets go, restarts nothing and says so. From the switch on, which only links, renames
+and removes files, it puts back exactly the set that ran before from any step. A deploy
+cut off once its switch finished (`checking`) can also be run again, which restarts and
+checks it again, against what the set before it answered. A rollback cut off itself is
+finished by running it again (`release.restoring` lists what it removes). A deploy is
+also refused while the service runs another version than the files on disk name: a
 rollback that stopped before its restart, whose set the next restart would start
 unchecked. One whose service doesn't answer at all goes ahead, so a release that fails at
 boot can be replaced by a fixed one.
