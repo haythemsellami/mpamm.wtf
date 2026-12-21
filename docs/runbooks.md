@@ -25,8 +25,8 @@ block is held, under 30 s); `held` (held 30 s or more: 503); `stalled` (no ring 
 for `stall_secs`: 503); `no_ring` (the ring can't be opened: 503); `fallback` (the ring
 is down or stalled but fallback mode does its work: a final block committed in the last
 30 s; 200, so `deploy.sh` keeps a deploy made during a node outage, though quotes wait for
-the ring; it rolls back a release that answers `fallback` where the set it replaced
-answered `ok` or `holding` just before the restart).
+the ring). `deploy.sh`'s gate takes `ok`, `holding` only where the set it replaced was
+holding too just before the restart, and `fallback` only where that set answered neither.
 
 | Alert | Means | Do |
 | --- | --- | --- |
@@ -50,8 +50,9 @@ service/scripts/deploy.sh <node-host> v2.0.1      # installs it, restarts, check
 service/scripts/deploy.sh <node-host> --rollback  # the release before it
 ```
 
-What the check waits for and the script's settings (`TIMEOUT`, `PORT`, `PUBLIC`) are in
-[deploy.md](deploy.md) → *Deploy and roll back*.
+What the check waits for and the script's settings (`MPAMM_DEPLOY_TIMEOUT`,
+`MPAMM_DEPLOY_PORT`, `MPAMM_DEPLOY_PUBLIC`) are in [deploy.md](deploy.md) → *Deploy and
+roll back*.
 
 The check passes only when the unit is active and `/api/health` answers with the release's
 version, so a hand-started run left on the port can't pass for a unit that failed: stop

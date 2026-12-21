@@ -18,16 +18,20 @@
 # from the server otherwise, and keeps that page; and a file and its .br and
 # .gz copies keep one Last-Modified.
 #
-# Then the unit restarts and the gate waits up to TIMEOUT (default 120 s)
-# for the unit to be active and /api/health to answer 200 with the release's
-# version and a committed block: `ok` or `holding`, or `fallback` when the
-# set it replaces answered neither just before the restart. A deploy made
-# during a node outage is kept on purpose, but a release that can't read the
-# ring answers `fallback` too once the hosted node commits for it, and would
-# keep production without quotes. Then the gate waits for PUBLIC (default
-# https://mpamm.wtf; `none` skips it) to upgrade /stream to mpamm.v2.gzip and
-# send depth curves on /api/depth/stream. If the gate never passes, the
-# previous set goes back and is checked the same way. A restart
+# Then the unit restarts and the gate waits up to MPAMM_DEPLOY_TIMEOUT
+# (default 120 s) for the unit to be active and /api/health to answer 200
+# with the release's version and a committed block: `ok`; `holding` only
+# when the set it replaces was holding too just before the restart, since a
+# release that holds after its first commit answers `held` (503) 30 s later;
+# `fallback` only when that set answered neither. A deploy made during a
+# node outage is kept on purpose, but a release that can't read the ring
+# answers `fallback` too once the hosted node commits for it, and would keep
+# production without quotes. Then the gate waits for MPAMM_DEPLOY_PUBLIC
+# (default https://mpamm.wtf; `none` skips it) to answer /api/health with the
+# release's version, upgrade /stream to mpamm.v2.gzip and send depth curves
+# on /api/depth/stream. If the gate never passes, the previous set goes back
+# and is checked the same way, for its own version (`none` for the set from
+# before the first release, whose build reports none). A restart
 # resumes from the ring at the cursor + 1 and commits within seconds. History
 # repairs a release brings (HistoryRevision, GasRevision) don't hold that
 # back: they run beside the pipeline, read the archives off the one writer
@@ -35,19 +39,20 @@
 # such write at most. What can hold it is a venue's discovery, which comes
 # first and is retried 1, 2, 4 … s apart: 120 s lets it fail six times.
 #
-# Needs gh (signed in), jq, ssh and scp here; on the host, running commands as
-# mpamm and restarting mpamm.service. Never builds anything.
+# Needs gh (signed in), jq, curl, ssh and scp here; on the host, running
+# commands as mpamm and restarting mpamm.service. Never builds anything.
 set -euo pipefail
 
 usage='usage: deploy.sh <node-host> <vMAJOR.MINOR.PATCH | --rollback>'
 host=${1:?$usage}
 arg=${2:?$usage}
-port=${PORT:-8787}
-timeout=${TIMEOUT:-120}
-public=${PUBLIC:-https://mpamm.wtf}
+[[ $arg == --rollback || $arg =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "$usage" >&2; exit 2; }
+repo=haythemsellami/mpamm.wtf
+port=${MPAMM_DEPLOY_PORT:-8787}
+timeout=${MPAMM_DEPLOY_TIMEOUT:-120}
+public=${MPAMM_DEPLOY_PUBLIC:-https://mpamm.wtf}
 before=none
-cd "$(dirname "$0")/../.."
-for c in gh jq ssh scp shasum; do
+for c in gh jq curl ssh scp shasum; do
   command -v "$c" > /dev/null || { echo "deploy.sh needs $c" >&2; exit 1; }
 done
 
@@ -61,7 +66,6 @@ host_state() {
   cd /var/lib/mpamm
   sed -n 's/^version=/live=/p; s/^node=/node=/p' RELEASE 2> /dev/null || true
   sed -n 's/^version=/prev=/p' RELEASE.prev 2> /dev/null || true
-  if [ -e bin/mpamm.prev ]; then echo slot=1; fi
 }
 
 # Unpacks a bundle into release.new, beside what it replaces, and checks it:
@@ -121,17 +125,12 @@ host_run() {
   { declare -p unit; declare -f "$1"; printf '%q ' "$@"; echo; } | ssh "$host" 'sudo -u mpamm bash -s'
 }
 
-restart() {
-  ssh "$host" 'sudo systemctl restart mpamm.service'
-}
-
-# The service on the host: the unit active, and /api/health answering 200
-# with a committed block and the version expected (when one is), in
-# `fallback` only if the set before the restart was in neither `ok` nor
-# `holding` (`before`). Sets `status` and `seen`, what the check found.
-check_local() {
-  local out code body version
-  status=
+# What the service on the host answers: sets `code`, `status` and `ran` (the
+# version; `none` when it reports none, as builds from before releases do)
+# and `seen`. Fails when the unit isn't active or /api/health doesn't answer.
+probe() {
+  local out body
+  code='' status=none ran=none
   if ! out=$(ssh "$host" "systemctl is-active --quiet mpamm.service && curl -s --max-time 2 -w '\n%{http_code}' http://127.0.0.1:$port/api/health" 2> /dev/null); then
     seen="the unit is not active, or /api/health doesn't answer"
     return 1
@@ -139,29 +138,41 @@ check_local() {
   code=${out##*$'\n'}
   body=${out%$'\n'*}
   status=$(jq -r '.status // "none"' <<< "$body" 2> /dev/null || echo none)
-  version=$(jq -r '.version // "none"' <<< "$body" 2> /dev/null || echo none)
-  seen="HTTP $code, status $status, version $version"
-  [[ $code == 200 && $status != starting && (-z $1 || $version == "$1") ]] || return 1
-  if [[ $status == fallback && ($before == ok || $before == holding) ]]; then
-    seen="$seen ($before before the restart)"
-    return 1
-  fi
+  ran=$(jq -r '.version // "none"' <<< "$body" 2> /dev/null || echo none)
+  seen="HTTP $code, status $status, version $ran"
+}
+
+# The gate on the host: the unit active, /api/health answering 200 with
+# version $1 and a committed block: `ok`; `holding` only where the set before
+# the restart was holding (`before`); `fallback` only where it answered
+# neither.
+check_local() {
+  probe && [[ $code == 200 && $ran == "$1" ]] || return 1
+  case $status/$before in
+    ok/* | holding/holding) ;;
+    holding/* | fallback/ok | fallback/holding) seen="$seen ($before before the restart)"; return 1 ;;
+    fallback/*) ;;
+    *) return 1 ;;
+  esac
 }
 
 # Before a restart: what the running set answers (`none`: nothing), which
-# says whether the set going in may pass in fallback. Sets `before`.
+# says what the set going in may pass in. Sets `before`.
 read_before() {
-  before=none
-  check_local "" || true
-  before=${status:-none}
+  if probe; then before=$status; else before=none; fi
   echo "$host before the restart: $seen"
 }
 
-# Through the public name: the stream's upgrade, then the depth stream's
-# curves (only its opening line in fallback mode, when quotes wait for the
-# ring). Sets `seen`.
+# Through the public name: /api/health with version $1, the stream's
+# upgrade, then the depth stream's curves (only its opening line in fallback
+# mode, when quotes wait for the ring). Sets `seen`.
 check_public() {
-  local up sse
+  local v up sse
+  v=$(curl -sf --max-time 3 "$public/api/health" 2> /dev/null | jq -r '.version // "none"' 2> /dev/null) || v=
+  if [[ $v != "$1" ]]; then
+    seen="$public/api/health: ${v:+version }${v:-no answer} (want $1)"
+    return 1
+  fi
   up=$(curl -si --http1.1 --max-time 3 "$public/stream" -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
     -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
     -H 'Sec-WebSocket-Protocol: mpamm.v2.gzip' 2> /dev/null || true)
@@ -185,10 +196,10 @@ check_public() {
   fi
 }
 
-# Restarts the unit and waits for the set it runs (the version expected, or
-# any for the set before the first release) to pass both checks.
+# Restarts the unit and waits for the set it runs to pass both checks with
+# version $1.
 restart_and_check() {
-  restart
+  ssh "$host" 'sudo systemctl restart mpamm.service' || { echo "the restart failed" >&2; return 1; }
   local deadline=$((SECONDS + timeout))
   sleep 2
   until check_local "$1"; do
@@ -198,7 +209,7 @@ restart_and_check() {
   echo "$host: $seen"
   [[ $status != fallback ]] || echo "warning: fallback mode, and $before before the restart: trades count from the hosted node; quotes wait for the ring" >&2
   [[ $public != none ]] || return 0
-  until check_public; do
+  until check_public "$1"; do
     ((SECONDS < deadline)) || { echo "not healthy after ${timeout}s: $seen" >&2; return 1; }
     sleep 2
   done
@@ -211,19 +222,18 @@ live_node=$(sed -n 's/^node=//p' <<< "$state")
 prev=$(sed -n 's/^prev=//p' <<< "$state")
 
 if [[ $arg == --rollback ]]; then
+  read_before
   host_run host_restore
   echo "rolled back from ${live:-?} to ${prev:-the set before the first release} on $host"
-  read_before
-  restart_and_check "$prev" || { echo "rolled back, but not healthy" >&2; exit 1; }
+  restart_and_check "${prev:-none}" || { echo "rolled back, but not healthy" >&2; exit 1; }
   exit 0
 fi
 
 version=$arg
-semver='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
-[[ $version =~ $semver ]] || { echo "$usage" >&2; exit 2; }
-[[ $version != "$live" ]] || { echo "$version is live on $host already (--rollback goes to ${prev:-the set before it})" >&2; exit 1; }
+[[ $version != "$live" ]] || { echo "$version is live on $host already" >&2; exit 1; }
+draft=$(gh release view "$version" -R "$repo" --json isDraft --jq .isDraft)
+[[ $draft == false ]] || { echo "$version is a draft: release.sh waits for its run to publish it" >&2; exit 1; }
 
-repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 tmp=$(mktemp -d)
 remote=
 cleanup() {
@@ -249,15 +259,15 @@ scp -q "$tmp/$bundle" "$host:$remote"
 host_run host_stage "$remote" "$version"
 ssh "$host" "rm -f '$remote'"
 remote=
-host_run host_switch
 read_before
+host_run host_switch
 if restart_and_check "$version"; then
   echo "$version is live on $host"
   exit 0
 fi
 echo "rolling back to ${live:-the set before the first release}" >&2
 host_run host_restore
-if restart_and_check "$live"; then
+if restart_and_check "${live:-none}"; then
   echo "${live:-the set before the first release} restored, and healthy" >&2
 else
   echo "${live:-the set before the first release} restored, not healthy either" >&2

@@ -258,53 +258,57 @@ service/scripts/deploy.sh <node-host> v2.0.1      # that release
 service/scripts/deploy.sh <node-host> --rollback  # the release before it
 ```
 
-The operator's machine runs it, with `gh` (signed in), `jq`, `ssh` and `scp`. A deploy
-downloads the release's bundle into a temporary directory there, checks it against the
-release's `SHA256SUMS` and its attestation (from `release.yml`, on that tag), copies it to
-the host, checks every file there again, and deletes it from both. It installs the whole
-set at the paths the unit and `mpamm.toml` name, so neither changes: the three binaries,
-Litestream, both settings files, the dashboard and `RELEASE`. What each file replaces
-becomes the rollback slot (`*.prev`, `web/dist.prev`), and a file the previous set lacked
-has none, so a rollback puts back exactly the set that ran before. The set moves together
-because an older binary can refuse a newer settings file (an unknown key stops the boot)
-and the dashboard must match its API. The dashboard's files get one new modification time
-as they go live, so after a rollback a browser holding the newer page gets the restored
-one, not a 304.
+The operator's machine runs it, with `gh` (signed in), `jq`, `curl`, `ssh` and `scp`. A
+deploy refuses a release that is still a draft, then downloads the release's bundle into a
+temporary directory there, checks it against the release's `SHA256SUMS` and its
+attestation (from `release.yml`, on that tag), copies it to the host, checks every file
+there again, and deletes it from both. It installs the whole set at the paths the unit and
+`mpamm.toml` name, so neither changes: the three binaries, Litestream, both settings
+files, the dashboard and `RELEASE`. What each file replaces becomes the rollback slot
+(`*.prev`, `web/dist.prev`), and a file the previous set lacked has none, so a rollback
+puts back exactly the set that ran before. The set moves together because an older binary
+can refuse a newer settings file (an unknown key stops the boot) and the dashboard must
+match its API. The dashboard's files get one new modification time as they go live, so
+after a rollback a browser holding the newer page gets the restored one, not a 304.
 
-Then the unit restarts (down about 2 s) and the gate waits up to `TIMEOUT` for:
+Then the unit restarts (down about 2 s) and the gate waits up to `MPAMM_DEPLOY_TIMEOUT`
+for:
 
 1. the unit active, and `GET /api/health` on `127.0.0.1:8787` answering 200 with the
-   release's `version` and a committed block: `ok` or `holding`, or `fallback` when the
-   set it replaces answered neither just before the restart;
-2. the public origin (`PUBLIC`) upgrading `/stream` to `mpamm.v2.gzip`, and sending depth
-   curves on `/api/depth/stream` (only its opening line in fallback mode, when quotes wait
-   for the ring).
+   release's `version` and a committed block: `ok`; `holding` only when the set it
+   replaces was holding too just before the restart, since a release that holds after
+   its first commit answers `held` (503) 30 s later; `fallback` only when that set
+   answered neither;
+2. the public origin (`MPAMM_DEPLOY_PUBLIC`) answering `/api/health` with the release's
+   `version`, upgrading `/stream` to `mpamm.v2.gzip`, and sending depth curves on
+   `/api/depth/stream` (only its opening line in fallback mode, when quotes wait for the
+   ring).
 
 If it never passes, the previous set goes back, restarts and is checked the same way, and
 the slot is used up. A deploy made during a node outage passes in `fallback`, on purpose
 ([runbooks.md](runbooks.md) → *Health and alerts*), but only then: with the hosted node
 configured, a release that can't read the ring answers `fallback` with 200 too, once the
 hosted node commits for it, and production would keep it without quotes. So the gate reads
-the live set's status before the restart, and when that was `ok` or `holding`, waits for
-one of them and rolls back if it never comes. A restart resumes from the ring at the
-cursor + 1 and commits within seconds. History repairs a release brings (a
+the live set's status before the switch, and when that was `ok` or `holding`, waits for
+`ok` (or `holding` again) and rolls back if it never comes. A restart resumes from the
+ring at the cursor + 1 and commits within seconds. History repairs a release brings (a
 `HistoryRevision` or `GasRevision`) don't hold that back: they run beside the pipeline,
 read the archives off the one writer and write a venue-day per transaction, so the first
 commit waits for one such write at most. What can hold it is discovery, which every venue
-must pass before the first block, retried 1, 2, 4 … s apart: the default `TIMEOUT` lets a
-venue fail six times.
+must pass before the first block, retried 1, 2, 4 … s apart: the default
+`MPAMM_DEPLOY_TIMEOUT` lets a venue fail six times.
 
-`--rollback` restores the slot the same way, checks the restored release (any version for
-the set from before the first release) and uses the slot up, so a second one is refused
-until the next deploy. A release built for another node tag than the live one's gets a
-warning: deploy it once the node runs that version ([runbooks.md](runbooks.md) → *Node
-upgrade*).
+`--rollback` restores the slot the same way, checks the restored release (version `none`
+for the set from before the first release, whose build reports none) and uses the slot up,
+so a second one is refused until the next deploy. A release built for another node tag
+than the live one's gets a warning: deploy it once the node runs that version
+([runbooks.md](runbooks.md) → *Node upgrade*).
 
 | Variable | Effect |
 | --- | --- |
-| `TIMEOUT` | Seconds the gate waits (120) |
-| `PORT` | The service's local port for the check (8787) |
-| `PUBLIC` | The public origin for the stream checks (`https://mpamm.wtf`); `none` skips them |
+| `MPAMM_DEPLOY_TIMEOUT` | Seconds the gate waits (120) |
+| `MPAMM_DEPLOY_PORT` | The service's local port for the check (8787) |
+| `MPAMM_DEPLOY_PUBLIC` | The public origin for its checks (`https://mpamm.wtf`); `none` skips them |
 
 Two things a rollback can't fix, both in [runbooks.md](runbooks.md) → *Deploy and roll
 back*: a hand-started run left on the port (stop it first), and a venue whose discovery
