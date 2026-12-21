@@ -320,8 +320,121 @@ Building and testing the crates, and every `mpamm-tools` command: [service/READM
 
 ## The cutover
 
-`beta.mpamm.wtf` has been served by the host since 2026-12-14. The cutover adds `mpamm.wtf`
-and `www.mpamm.wtf` to the proxy with their certificate, then moves their DNS to the host;
-rolling it back is moving the DNS back. Until then, `service/scripts/parity-loop.sh` diffs
-the service against `mpamm.wtf`'s public API every 4 hours ([runbooks.md](runbooks.md) →
-*Parity before the cutover*).
+`beta.mpamm.wtf` has been served by the host since 2026-12-14. `mpamm.wtf` and
+`www.mpamm.wtf` are still the TypeScript app on Railway, deployed from `main`: two CNAME
+records at Namecheap with a 30-minute TTL, both names answering 200 with HSTS. The cutover
+serves both names from the host as the same site as `beta.mpamm.wtf`, then moves their
+records. The Railway app keeps running untouched, so rolling back is moving the records
+back. Until the move, `service/scripts/parity-loop.sh` diffs the service against
+`mpamm.wtf`'s public API every 4 hours ([runbooks.md](runbooks.md) → *Parity before the
+cutover*).
+
+Take the steps in order, each with its check before the next.
+`curl --connect-to <name>:443:beta.mpamm.wtf:443` sends a request for a name to the host
+whatever its DNS says, so the proxy and the certificate are checked before the move, and the
+`server` header names the side that answered (`nginx` is the host, `railway-hikari` is
+Railway).
+
+1. **Turn off Railway's auto-deploy of `main`.** Merging PR #176 makes `main` this service
+   and deletes the `Dockerfile`, `.railway/` and `server/` that main's Railway build uses,
+   so with auto-deploy on, the merge starts a Railway build of a tree without them, on the
+   service that is the rollback. In the service's settings on Railway, turn Auto-deploy
+   off. Railway stages the change; apply it with Alt (Option) held on Deploy, which commits
+   it without a redeploy (a redeploy would restart today's app for nothing).
+   Check: the settings show Auto-deploy off, and the deployments list shows nothing new.
+
+2. **Copy the two records, then lower their TTL.** In Namecheap's Advanced DNS for
+   `mpamm.wtf`, copy the values of the `@` and `www` records (Railway's targets: rolling
+   back puts them back), then set both TTLs to 1 minute, at least 30 minutes (the old TTL)
+   before step 7.
+
+   ```bash
+   dig +noall +answer mpamm.wtf www.mpamm.wtf
+   # the mpamm.wtf. and www.mpamm.wtf. lines: TTL (second column) 60 or less
+   ```
+
+3. **HSTS on the beta site.** DevOps adds the `Strict-Transport-Security` header from *The
+   public endpoint* to the site's `listen 443` block; `beta.mpamm.wtf` sends none yet.
+
+   ```bash
+   curl -sI https://beta.mpamm.wtf/ | grep -i strict-transport-security
+   # strict-transport-security: max-age=31536000; includeSubDomains
+   ```
+
+4. **A certificate for the two names.** HTTP-01 validation reaches the host only once the
+   names point at it, so DevOps either:
+   - issues it with DNS-01 now, adding at Namecheap the `_acme-challenge` TXT records its
+     ACME client asks for (with certbot, `certbot certonly --manual --preferred-challenges
+     dns -d mpamm.wtf -d www.mpamm.wtf`). A manual certificate doesn't renew itself, so
+     after step 7 DevOps issues it again over HTTP-01, as beta's renews;
+   - or issues it over HTTP-01 right after the records move (step 7), and the viewers the
+     new records reach first get about a minute of certificate errors. A browser that has
+     been to `mpamm.wtf` holds its HSTS and offers no way past the error.
+
+   Check (DNS-01): `openssl x509 -noout -ext subjectAltName -in <certificate>` lists
+   `mpamm.wtf` and `www.mpamm.wtf`.
+
+5. **The two names on the proxy.** DevOps adds `mpamm.wtf` and `www.mpamm.wtf` to both
+   `server_name` lines of the beta site, so they get its proxying and its HSTS, with a
+   certificate that covers the three names (or a copy of the site's `listen 443` block for
+   the two, with their own). `www` is the same site, not a redirect: on Railway it answers
+   200 too.
+
+   ```bash
+   for n in mpamm.wtf www.mpamm.wtf; do
+     curl -sI --connect-to $n:80:beta.mpamm.wtf:80 http://$n/ | grep -i -E '^(http|location)'
+     curl -sI --connect-to $n:443:beta.mpamm.wtf:443 https://$n/ | grep -i -E '^(http|server|strict)'
+   done
+   # each name: 301 to https://<name>/, then HTTP/2 200, server: nginx,
+   # strict-transport-security: max-age=31536000; includeSubDomains
+   ```
+
+   With the HTTP-01 certificate the HTTPS half waits for step 7: until the certificate
+   holds the name, curl refuses it.
+
+6. **The last parity run and health.** By hand on the host, over the last 16 hours:
+
+   ```bash
+   ssh <node-host> 'sudo -u mpamm /var/lib/mpamm/bin/mpamm-tools parity --db /var/lib/mpamm/data/mpamm.db --hours 16 --margin 50'
+   ssh <node-host> 'curl -s 127.0.0.1:8787/api/health | jq "{status, alerts, lagBlocks}"'
+   ```
+
+   The report shows no trade on one side only, no stable-quoted USD difference and
+   `VOLUME IDENTICAL`; USD apart on crypto-quoted markets is the expected difference
+   ([runbooks.md](runbooks.md) → *Parity before the cutover*). Health is `ok`.
+
+7. **Move the records.** In Namecheap, replace the `@` and `www` records with A records
+   holding the host's address, the one `beta.mpamm.wtf`'s A record holds, both at TTL
+   1 minute. The host has no IPv6 address, so neither name gets an AAAA record. With the
+   HTTP-01 certificate (step 4), DevOps issues it now.
+
+   ```bash
+   dig +short mpamm.wtf www.mpamm.wtf beta.mpamm.wtf     # one address, three times
+   for n in mpamm.wtf www.mpamm.wtf; do curl -sI https://$n/ | grep -i -E '^(http|server|strict)'; done
+   # each name: HTTP/2 200, server: nginx,
+   # strict-transport-security: max-age=31536000; includeSubDomains
+   ```
+
+   Then the checks after a deploy (*Deploy and roll back*) with `mpamm.wtf` for
+   `beta.mpamm.wtf`: the stream's upgrade and the depth stream through the new name. Tabs
+   already open keep their stream to Railway until they reconnect.
+
+8. **Stop the parity loop.** It reads `mpamm.wtf`'s API, which is now the service itself.
+
+   ```bash
+   ssh <node-host> 'sudo -u mpamm pkill -f "^bash /var/lib/mpamm/parity-loop.sh"'
+   ssh <node-host> 'pgrep -f "^bash /var/lib/mpamm/parity-loop.sh" || echo stopped'   # stopped
+   ```
+
+9. **Merge PR #176** once the checks of step 7 pass. Merging deploys nothing: the host runs
+   what `deploy.sh` put there, and Railway's auto-deploy is off (step 1).
+   Check: Railway's deployments list shows nothing new, and `curl -sI https://mpamm.wtf/`
+   still answers `server: nginx`.
+
+**Rolling back** is step 7 the other way: put back the `@` and `www` values copied in
+step 2. At a 1-minute TTL, viewers are back on Railway within minutes (`server:
+railway-hikari`), with current data, since the app kept indexing throughout. Restart the
+parity loop before trying again. Keep the Railway app as it is (running, auto-deploy off,
+both custom domains attached) until the owner retires it; its certificates for the two names
+are valid until 2027-03-13 (`mpamm.wtf`) and 2027-03-15 (`www`). Once the host has served
+a day without a rollback, set the two TTLs back to 30 minutes.
