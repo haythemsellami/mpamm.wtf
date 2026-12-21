@@ -209,19 +209,23 @@ service/scripts/release.sh v2.0.1 <commit>    # another pushed commit
 ```
 
 `release.sh` checks that the commit is on a branch of origin and has the release workflow,
-tags it (`vMAJOR.MINOR.PATCH`, annotated), pushes the tag, waits for the run the push
-starts and prints the release's URL. It needs git that can push tags and `gh` signed in;
-only admins can create, move or delete `v*` tags. Run it again with the same version to
-wait for a run it lost track of.
+tags it (`vMAJOR.MINOR.PATCH`, annotated; a pre-release suffix would publish as the latest
+release, so none is taken), pushes the tag, waits for the run that push starts and prints
+the release's URL. It needs git that can push tags and `gh` signed in; only admins can
+create, move or delete `v*` tags. A tag deleted and pushed again keeps its earlier runs,
+and the script waits for the new push's own. Run it again with the same version to wait for
+a run it lost track of: it waits for the tag's newest run. If a run fails after the release
+was published, it says so and prints the release's URL.
 
 The tag push runs `.github/workflows/release.yml` as the tagged commit has it (a dispatched
 workflow would have to be on the default branch):
 
-1. CI's checks, whatever paths the commit touched: `ci.yml` (the dashboard's typecheck,
+1. The tag, checked before anything else: `vMAJOR.MINOR.PATCH` only.
+2. CI's checks, whatever paths the commit touched: `ci.yml` (the dashboard's typecheck,
    unit tests and build) and `service.yml` (fmt, clippy, the Rust tests, the `x86-64-v3`
    release build of `mpamm`, `mpamm-tools` and `mpamm-reader`, and the dashboard's browser
    suite against the API).
-2. The bundle, `mpamm-<version>-node-<tag>.tar.gz`, made of what those checks built: the
+3. The bundle, `mpamm-<version>-node-<tag>.tar.gz`, made of what those checks built: the
    three binaries, the dashboard the browser suite ran against, the pinned Litestream
    (`service/scripts/fetch-litestream.sh`: v0.5.18, checked against its SHA-256) and both
    settings files (`service/deploy/`), laid out as they go under `/var/lib/mpamm`, with
@@ -230,11 +234,11 @@ workflow would have to be on the default branch):
    (`service/Cargo.toml`): a build for another node release can't read the ring
    (`no_ring`). Beside the bundle go `SHA256SUMS` (the tarball's) and a build provenance
    attestation.
-3. The GitHub Release, created as a draft with both files and notes (the commits since
+4. The GitHub Release, created as a draft with both files and notes (the commits since
    the previous tag), checked, then published. A published release is immutable: a run
-   that fails publishes nothing. Rerun it when a step flaked (`gh run rerun <run> --failed`,
-   then `release.sh` with the same version waits for it); otherwise the fix ships as the
-   next version.
+   that fails publishes nothing. Rerun it when a step flaked (`gh run rerun <run> --failed`
+   within 7 days, while the run's intermediate artifacts last; then `release.sh` with the
+   same version waits for it); otherwise the fix ships as the next version.
 
 A push to a branch that changes `release.yml`, `ci.yml`, `service.yml`, `package.sh` or
 `fetch-litestream.sh` runs the same jobs as a dry run: the bundle

@@ -9,13 +9,13 @@
 #
 # Needs git that can push tags to origin and gh signed in to the repository.
 # Run it again with the same version to wait for a run it lost track of: a
-# tag already on that commit is kept.
+# tag already on that commit is kept. Only vMAJOR.MINOR.PATCH: a pre-release
+# suffix would publish as the latest release.
 set -euo pipefail
 
 usage='usage: release.sh vMAJOR.MINOR.PATCH [commit]'
 version=${1:?$usage}
-semver='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
-[[ $version =~ $semver ]] || { echo "$version is not a release version ($usage)" >&2; exit 2; }
+[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "$version is not a release version ($usage)" >&2; exit 2; }
 cd "$(dirname "$0")/../.."
 
 git fetch --quiet origin
@@ -31,9 +31,17 @@ git cat-file -e "$commit:.github/workflows/release.yml" 2>/dev/null \
   || { echo "$commit has no .github/workflows/release.yml: nothing would build it" >&2; exit 1; }
 node=$(git show "$commit:service/Cargo.toml" | sed -n 's/^monad-event-ring = .*tag = "\([^"]*\)".*/\1/p')
 
+# The release runs tag pushes started on the commit, newest first: their
+# head branch is the tag's name.
+runs() {
+  gh run list --workflow release.yml --branch "$version" --commit "$commit" --event push \
+    --json databaseId --jq '.[].databaseId'
+}
+
 # The commit an existing tag names (an annotated tag's peeled line first).
 tagged=$(git ls-remote origin "refs/tags/$version" "refs/tags/$version^{}" | awk -v t="refs/tags/$version" '
   $2 == t "^{}" { peeled = $1 } $2 == t { plain = $1 } END { print peeled ? peeled : plain }')
+known=
 if [[ -n $tagged ]]; then
   [[ $tagged == "$commit" ]] || { echo "$version is on origin already, at $tagged" >&2; exit 1; }
   echo "$version is on origin already, at $commit: waiting for its run"
@@ -46,14 +54,17 @@ else
   else
     git tag -a "$version" -m "mpamm $version" "$commit"
   fi
+  # A tag deleted and pushed again keeps its earlier runs, which GitHub lists
+  # until the push's own run appears: that one is waited for.
+  known=$(runs | tr '\n' ' ')
   git push --quiet origin "refs/tags/$version"
 fi
 
-# The run the tag push started: its head branch is the tag's name.
 run=
 for _ in $(seq 60); do
-  run=$(gh run list --workflow release.yml --branch "$version" --commit "$commit" --event push --limit 1 \
-    --json databaseId --jq '.[0].databaseId // empty')
+  for id in $(runs); do
+    [[ " $known " == *" $id "* ]] || { run=$id; break; }
+  done
   [[ -n $run ]] && break
   sleep 5
 done
@@ -61,6 +72,11 @@ done
 url=$(gh run view "$run" --json url --jq .url)
 echo "building: $url"
 if ! gh run watch "$run" --exit-status --compact --interval 30; then
+  if [[ $(gh release view "$version" --json isDraft --jq .isDraft 2> /dev/null || true) == false ]]; then
+    echo "the release run failed after it published $version: $url" >&2
+    gh release view "$version" --json url --jq .url
+    exit 0
+  fi
   echo "the release run failed, so nothing was published: $url" >&2
   echo "a step that flaked: gh run rerun $run --failed, then run this again to wait for it" >&2
   echo "otherwise fix it and release the next version (or, as an admin, delete the tag and run this again)" >&2

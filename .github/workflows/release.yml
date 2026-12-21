@@ -4,8 +4,10 @@ name: Release
 # v* tag (service/scripts/release.sh). A tag push runs this file as the tagged
 # commit has it; a dispatch would run only a workflow on the default branch.
 #
-# CI's checks run first, called from ci.yml and service.yml, so a release
-# never depends on which paths its commit touched. The bundle is made of
+# The tag is checked first: vMAJOR.MINOR.PATCH only, since a pre-release
+# suffix would publish as the latest release. CI's checks run next, called
+# from ci.yml and service.yml, so a release never depends on which paths its
+# commit touched. The bundle is made of
 # what they checked: the three binaries (reporting the tag), the dashboard
 # the browser suite ran against, the pinned Litestream and both settings
 # files, with SHA-256 sums and a build provenance attestation. The release
@@ -30,10 +32,24 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    name: version
+    runs-on: ubuntu-24.04
+    steps:
+      - name: vMAJOR.MINOR.PATCH
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            || { echo "::error::$TAG is not a release version (vMAJOR.MINOR.PATCH)"; exit 1; }
+
   ci:
+    needs: version
     uses: ./.github/workflows/ci.yml
 
   service:
+    needs: version
     uses: ./.github/workflows/service.yml
     with:
       version: ${{ github.ref_type == 'tag' && github.ref_name || 'dry-run' }}
@@ -52,12 +68,6 @@ jobs:
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dry-run' }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Version
-        if: github.ref_type == 'tag'
-        run: |
-          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
-            || { echo "::error::$VERSION is not a release version (vMAJOR.MINOR.PATCH)"; exit 1; }
 
       - uses: actions/download-artifact@v8
         with:
@@ -155,4 +165,3 @@ jobs:
           have=$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)
           [[ $want == "$have" ]] || { echo "::error::assets attached: $have; wanted: $want"; exit 1; }
           gh release edit "$TAG" --draft=false
-          gh release view "$TAG" --json url --jq .url

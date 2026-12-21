@@ -98,7 +98,7 @@ jobs:
           name: mpamm-binaries
           path: service/dist/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   dashboard:
     name: dashboard on the Rust API (browser suite)
@@ -144,4 +144,4 @@ jobs:
           name: mpamm-dashboard
           path: web/dist/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
