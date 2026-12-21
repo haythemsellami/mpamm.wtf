@@ -258,18 +258,21 @@ service/scripts/deploy.sh <node-host> v2.0.1      # that release
 service/scripts/deploy.sh <node-host> --rollback  # the release before it
 ```
 
-The operator's machine runs it, with `gh` (signed in), `jq`, `curl`, `ssh` and `scp`. A
-deploy refuses a release that is still a draft, then downloads the release's bundle into a
-temporary directory there, checks it against the release's `SHA256SUMS` and its
-attestation (from `release.yml`, on that tag), copies it to the host, checks every file
-there again, and deletes it from both. It installs the whole set at the paths the unit and
-`mpamm.toml` name, so neither changes: the three binaries, Litestream, both settings
-files, the dashboard and `RELEASE`. What each file replaces becomes the rollback slot
-(`*.prev`, `web/dist.prev`), and a file the previous set lacked has none, so a rollback
-puts back exactly the set that ran before. The set moves together because an older binary
-can refuse a newer settings file (an unknown key stops the boot) and the dashboard must
-match its API. The dashboard's files get one new modification time as they go live, so
-after a rollback a browser holding the newer page gets the restored one, not a 304.
+The operator's machine runs it, with `gh` (signed in), `jq`, `curl`, `shasum`, `ssh` and
+`scp`. A deploy refuses a release that is still a draft, then downloads the release's
+bundle into a temporary directory there from the release's public URL. Each attempt
+resumes where the one before stopped, an attempt that stalls under 1 KB/s for a minute is
+cut, and five in a row that get nothing give up, having changed nothing on the host. Then
+it checks the bundle against the release's `SHA256SUMS` and its attestation (from
+`release.yml`, on that tag), copies it to the host, checks every file there again, and
+deletes it from both. It installs the whole set at the paths the unit and `mpamm.toml`
+name, so neither changes: the three binaries, Litestream, both settings files, the
+dashboard and `RELEASE`. What each file replaces becomes the rollback slot (`*.prev`,
+`web/dist.prev`), and a file the previous set lacked has none, so a rollback puts back
+exactly the set that ran before. The set moves together because an older binary can refuse
+a newer settings file (an unknown key stops the boot) and the dashboard must match its
+API. The dashboard's files get one new modification time as they go live, so after a
+rollback a browser holding the newer page gets the restored one, not a 304.
 
 Then the unit restarts (down about 2 s) and the gate waits up to `MPAMM_DEPLOY_TIMEOUT`
 for:

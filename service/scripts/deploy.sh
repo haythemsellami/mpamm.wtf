@@ -5,18 +5,19 @@
 #   service/scripts/deploy.sh <node-host> v2.0.0      # the release with that tag
 #   service/scripts/deploy.sh <node-host> --rollback  # the release before it
 #
-# The bundle is downloaded into a temporary directory here, checked against
-# the release's SHA256SUMS and its build provenance attestation (made by
-# release.yml for that tag), copied to the host, checked there again file by
-# file, and deleted from both. It goes in as one unit, every file at the path
-# mpamm.service and mpamm.toml name: RELEASE, the binaries, the tools, the
-# reader, Litestream, both settings files and the dashboard. What each
-# replaces stays beside it as the rollback slot (*.prev, web/dist.prev), and
-# a file the previous set lacked has no slot, so a rollback puts back exactly
-# the set that ran before. The dashboard's files get one new mtime as they go
-# live: a browser revalidating a page newer than the restored one gets a 304
-# from the server otherwise, and keeps that page; and a file and its .br and
-# .gz copies keep one Last-Modified.
+# The bundle is downloaded into a temporary directory here from the
+# release's public URL, resuming after a stall or a dropped connection, then
+# checked against the release's SHA256SUMS and its build provenance
+# attestation (made by release.yml for that tag), copied to the host,
+# checked there again file by file, and deleted from both. It goes in as one
+# unit, every file at the path mpamm.service and mpamm.toml name: RELEASE,
+# the binaries, the tools, the reader, Litestream, both settings files and
+# the dashboard. What each replaces stays beside it as the rollback slot
+# (*.prev, web/dist.prev), and a file the previous set lacked has no slot, so
+# a rollback puts back exactly the set that ran before. The dashboard's files
+# get one new mtime as they go live: a browser revalidating a page newer than
+# the restored one gets a 304 from the server otherwise, and keeps that page;
+# and a file and its .br and .gz copies keep one Last-Modified.
 #
 # Then the unit restarts and the gate waits up to MPAMM_DEPLOY_TIMEOUT
 # (default 120 s) for the unit to be active and /api/health to answer 200
@@ -39,13 +40,13 @@
 # such write at most. What can hold it is a venue's discovery, which comes
 # first and is retried 1, 2, 4 … s apart: 120 s lets it fail six times.
 #
-# A deploy cut off once its switch began is undone by --rollback, which
-# changes nothing live when the deploy hadn't, and until then another deploy
-# is refused. So is one while RELEASE names another version than the service
-# runs: a deploy or a rollback that stopped before its restart, whose set
-# the next restart would start unchecked. One while the service doesn't
-# answer at all goes ahead, so a release that fails at boot can be replaced
-# by a fixed one.
+# A download that gives up has changed nothing on the host. A deploy cut off
+# once its switch began is undone by --rollback, which changes nothing live
+# when the deploy hadn't, and until then another deploy is refused. So is
+# one while RELEASE names another version than the service runs: a deploy
+# or a rollback that stopped before its restart, whose set the next restart
+# would start unchecked. One while the service doesn't answer at all goes
+# ahead, so a release that fails at boot can be replaced by a fixed one.
 #
 # Needs gh (signed in), jq, curl, shasum, ssh and scp here; on the host,
 # running commands as mpamm and restarting mpamm.service. Never builds
@@ -267,6 +268,30 @@ check_public() {
   fi
 }
 
+# Downloads release asset $1 into $tmp from its public URL. Each attempt
+# resumes where the one before stopped (curl's own --retry starts over), an
+# attempt that stalls under 1 KB/s for a minute is cut, and five in a row
+# that get nothing give up.
+fetch() {
+  local url size have=0 got stuck=0 meter=-sS
+  url=$(jq -r --arg f "$1" '.assets[] | select(.name == $f) | .url' <<< "$rel")
+  size=$(jq -r --arg f "$1" '.assets[] | select(.name == $f) | .size' <<< "$rel")
+  [[ -n $url ]] || { echo "$version has no $1" >&2; return 1; }
+  [[ ! -t 2 ]] || meter=-#
+  while ((have < size)); do
+    ((have == 0)) || echo "$1: $((have * 100 / size))% so far, resuming" >&2
+    curl "$meter" -fL -C - --connect-timeout 30 --speed-limit 1024 --speed-time 60 -o "$tmp/$1" "$url" || true
+    got=$(wc -c 2> /dev/null < "$tmp/$1" || echo 0)
+    if ((got > have)); then
+      have=$got stuck=0
+    elif ((++stuck < 5)); then
+      sleep $((stuck * 5))
+    else
+      return 1
+    fi
+  done
+}
+
 # Restarts the unit and waits for the set it runs to pass both checks with
 # version $1.
 restart_and_check() {
@@ -336,8 +361,10 @@ if probe && [[ $ran != "${live:-none}" ]]; then
   exit 1
 fi
 [[ $version != "$live" ]] || { echo "$version is live on $host already" >&2; exit 1; }
-draft=$(gh release view "$version" -R "$repo" --json isDraft --jq .isDraft)
-[[ $draft == false ]] || { echo "$version is a draft: release.sh waits for its run to publish it" >&2; exit 1; }
+rel=$(gh release view "$version" -R "$repo" --json isDraft,assets)
+[[ $(jq -r .isDraft <<< "$rel") == false ]] || { echo "$version is a draft: release.sh waits for its run to publish it" >&2; exit 1; }
+bundle=$(jq -r --arg p "mpamm-$version-node-" '.assets[].name | select(startswith($p) and endswith(".tar.gz"))' <<< "$rel")
+[[ -n $bundle && $bundle != *$'\n'* ]] || { echo "$version has no bundle to deploy" >&2; exit 1; }
 
 tmp=$(mktemp -d)
 remote='' hint=''
@@ -350,12 +377,14 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
-gh release download "$version" -R "$repo" -D "$tmp" -p 'mpamm-*.tar.gz' -p SHA256SUMS
-bundle=$(cd "$tmp" && ls mpamm-"$version"-node-*.tar.gz)
-(cd "$tmp" && shasum -a 256 -c SHA256SUMS > /dev/null) || { echo "$bundle doesn't match SHA256SUMS" >&2; exit 1; }
+for f in SHA256SUMS "$bundle"; do
+  fetch "$f" || { echo "downloading $f stopped getting anywhere: nothing on $host changed; run this again" >&2; exit 1; }
+done
+(cd "$tmp" && shasum -a 256 -c SHA256SUMS > /dev/null) \
+  || { echo "$bundle doesn't match SHA256SUMS: nothing on $host changed" >&2; exit 1; }
 gh attestation verify "$tmp/$bundle" -R "$repo" --signer-workflow "$repo/.github/workflows/release.yml" \
   --source-ref "refs/tags/$version" --deny-self-hosted-runners > /dev/null \
-  || { echo "$bundle has no attestation from release.yml on $version" >&2; exit 1; }
+  || { echo "$bundle has no attestation from release.yml on $version: nothing on $host changed" >&2; exit 1; }
 node=${bundle#mpamm-"$version"-node-}
 node=${node%.tar.gz}
 echo "deploying $version ($bundle, verified) to $host; live: ${live:-the set from before the first release}"
