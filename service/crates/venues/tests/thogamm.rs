@@ -14,7 +14,7 @@ use mpamm_types::{FillCategory, Side};
 use mpamm_venues::{
     thogamm::{
         index_markets, markets_for_tokens, select_pool_id, upgrade_note, CategoryMetadata, MakerPageUpdated,
-        MakerSwapExecuted, MakerTokenAdded, MakerTokenRetired, Thogamm, TokenMetadata, Upgraded, ID, PROXY,
+        MakerSwapExecuted, MakerTokenAdded, MakerTokenRetired, Reads, Thogamm, TokenMetadata, Upgraded, ID, PROXY,
     },
     util::to_addr,
 };
@@ -416,6 +416,56 @@ fn follows_registry_events_stops_quoting_retired_tokens_and_keeps_their_decode_t
     let fills = decode(&v, &prices(), &b).unwrap();
     assert!(!v.markets().contains(&"MON/USDC".to_string()));
     assert_eq!(fills.len(), 1, "a retired token's market still decodes");
+}
+
+/// One discovery's reads of a pool listing `tokens`, each token's decimals as
+/// the registry has them (18 for a token it doesn't know).
+fn discovery_reads(tokens: &[Address]) -> Reads {
+    let dec = |t: &Address| reg().token_by_address(&to_addr(*t)).map_or(18, |(_, k)| k.decimals);
+    Reads { block: REAL_BLOCK, tokens: tokens.to_vec(), decimals: tokens.iter().map(|t| Ok(dec(t))).collect() }
+}
+
+/// The pool can retire every token: a list naming no registered pair, fewer
+/// than two tokens included, is a discovery with nothing to quote, not a
+/// failure (a failed discovery holds the service's boot). Swaps stop waiting
+/// on discovery, the markets listed before still decode, and a listing brings
+/// a pair back.
+#[test]
+fn discovery_finds_no_market_when_the_pool_retires_its_pairs() {
+    let unregistered = address!("00000000000000000000000000000000000000aa");
+    let swap = block(REAL_BLOCK, REAL_TS, vec![log_of(&real_swap(), REAL_TX, 50)]);
+    for tokens in [vec![tok("USDC"), unregistered], vec![tok("USDC")], vec![]] {
+        let v = Thogamm::default();
+        v.apply(reg(), discovery_reads(&tokens)).unwrap();
+        assert!(v.markets().is_empty());
+        // WMON isn't listed, so its swap is no market of the pool's: nothing
+        // to count, and nothing held.
+        assert_eq!(decode(&v, &prices(), &swap).unwrap(), vec![]);
+    }
+
+    let v = Thogamm::with_tokens(reg(), &live_tokens()).unwrap();
+    v.apply(reg(), discovery_reads(&[])).unwrap();
+    assert!(v.markets().is_empty());
+    assert_eq!(decode(&v, &prices(), &swap).unwrap().len(), 1, "MON/USDC stays in the decode table");
+    decode(&v, &prices(), &block(REAL_BLOCK + 1, 0, vec![added(tok("WMON"), 0), added(tok("USDC"), 1)])).unwrap();
+    assert_eq!(v.markets(), ["MON/USDC"]);
+}
+
+/// What still fails discovery, applying nothing: a token listed twice (a
+/// misread), and a registered token whose decimals differ or can't be read.
+#[test]
+fn discovery_fails_loud_on_a_token_listed_twice_or_other_decimals() {
+    let v = Thogamm::default();
+    let twice = discovery_reads(&[tok("WMON"), tok("USDC"), tok("WMON")]);
+    assert!(v.apply(reg(), twice).unwrap_err().to_string().contains("invalid 3-token registry"));
+    let mut other = discovery_reads(&[tok("WMON"), tok("USDC")]);
+    other.decimals[1] = Ok(18);
+    assert!(v.apply(reg(), other).unwrap_err().to_string().contains("ThogAMM USDC decimals mismatch"));
+    let mut failed = discovery_reads(&[tok("WMON"), tok("USDC")]);
+    failed.decimals[0] = Err(VenueError::Chain("decimals(): rpc error".into()));
+    assert!(v.apply(reg(), failed).unwrap_err().to_string().contains("ThogAMM WMON decimals mismatch"));
+    let swap = block(REAL_BLOCK, REAL_TS, vec![log_of(&real_swap(), REAL_TX, 50)]);
+    assert!(matches!(decode(&v, &prices(), &swap), Err(VenueError::NotReady(_))));
 }
 
 /// A real cross fill, recorded (the TS fixture): tx 0x7a9ad43d…, block

@@ -415,9 +415,13 @@ impl Thogamm {
 
     /// Applies one discovery's reads: validates the token list and the
     /// registered tokens' decimals, then merges (never replaces) the markets.
+    /// A list naming no registered pair, fewer than two tokens included, is a
+    /// discovery with nothing to quote: the pool can retire every token, and
+    /// a discovery that fails at boot holds the whole service.
     pub fn apply(&self, registry: &Registry, reads: Reads) -> Result<(), VenueError> {
         let tokens: Vec<Addr> = reads.tokens.iter().map(|a| to_addr(*a)).collect();
-        if tokens.len() < 2 || tokens.iter().collect::<HashSet<_>>().len() != tokens.len() {
+        // The pool lists a token once: twice is a misread.
+        if tokens.iter().collect::<HashSet<_>>().len() != tokens.len() {
             return Err(VenueError::Chain(format!("ThogAMM returned an invalid {}-token registry", tokens.len())));
         }
         for (i, addr) in tokens.iter().enumerate() {
@@ -434,20 +438,28 @@ impl Thogamm {
                 _ => return Err(VenueError::Chain(format!("ThogAMM {key} decimals mismatch"))),
             }
         }
-        if markets_for_tokens(registry, &tokens).is_empty() {
-            return Err(VenueError::Chain("ThogAMM discovered no registered markets".into()));
-        }
         let mut inner = self.inner.write();
         let prior = std::mem::replace(&mut inner.tokens, tokens);
         match inner.relist(registry) {
             Ok(n) => {
                 inner.discovered = true;
-                tracing::info!(
-                    target: "venues",
-                    "ThogAMM: {n} registered market(s) across {} on-chain token(s) at block {}",
-                    inner.tokens.len(),
-                    reads.block
-                );
+                if n == 0 {
+                    // Swaps still decode against every market listed before,
+                    // and a MakerTokenAdded or a rediscovery lists a pair
+                    // again. No block number: a verbatim repeat is one note.
+                    tracing::warn!(
+                        target: "venues",
+                        "ThogAMM: no registered market among the pool's {} on-chain token(s)",
+                        inner.tokens.len()
+                    );
+                } else {
+                    tracing::info!(
+                        target: "venues",
+                        "ThogAMM: {n} registered market(s) across {} on-chain token(s) at block {}",
+                        inner.tokens.len(),
+                        reads.block
+                    );
+                }
                 Ok(())
             }
             Err(e) => {
