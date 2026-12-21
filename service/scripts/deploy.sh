@@ -94,7 +94,9 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 web=${WEB:-$root/web/dist}
 if [[ "$web" != none ]]; then
   [[ -f "$web/index.html" ]] || { echo "no dashboard build at $web (npm run build, or WEB=none)" >&2; exit 1; }
-  newer=$(find "$root/web/src" "$root/web/index.html" "$root/web/public" "$root/shared/src" -type f -newer "$web/index.html" 2>/dev/null | head -1)
+  # -quit, not `| head -1`: a find that head stops reading dies of SIGPIPE,
+  # and under pipefail that ends this script with 141 and no message.
+  newer=$(find "$root/web/src" "$root/web/index.html" "$root/web/public" "$root/shared/src" -type f -newer "$web/index.html" -print -quit 2>/dev/null)
   if [[ -n "$newer" && -z "${FORCE_WEB:-}" ]]; then
     echo "web/dist is older than ${newer#"$root"/} (npm run build, or FORCE_WEB=1)" >&2; exit 1
   fi
