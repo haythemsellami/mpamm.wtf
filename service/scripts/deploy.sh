@@ -1,152 +1,240 @@
 #!/usr/bin/env bash
-# Deploys a built binary to the node host as the one thing mpamm.service runs
-# (/var/lib/mpamm/bin/mpamm), with its settings (service/deploy/mpamm.toml and
-# litestream.yml), the dashboard it serves (web/dist) and the operator tools
-# (dist/mpamm-tools), restarts the unit, waits for the service to report
-# healthy, and puts the previous set back if it doesn't. They go back together:
-# an older binary can refuse a newer settings file (unknown keys stop it at
-# boot), and the dashboard must match the API it talks to.
+# Installs a release of the service on the node host and checks it, or puts
+# the previous release back (docs/deploy.md → Deploy and roll back).
 #
-#   npm run build && service/scripts/build-linux.sh
-#   service/scripts/deploy.sh <ssh-host> [binary]          # default binary: dist/mpamm
-#   service/scripts/deploy.sh <ssh-host> --rollback        # back to the previous set
+#   service/scripts/deploy.sh <node-host> v2.0.0      # the release with that tag
+#   service/scripts/deploy.sh <node-host> --rollback  # the release before it
 #
-# WEB=none deploys without touching the dashboard. A web/dist older than the
-# web or shared sources is refused (rebuild it, or FORCE_WEB=1).
+# The bundle is downloaded into a temporary directory here, checked against
+# the release's SHA256SUMS and its build provenance attestation (made by
+# release.yml for that tag), copied to the host, checked there again file by
+# file, and deleted from both. It goes in as one unit, every file at the path
+# mpamm.service and mpamm.toml name: the binaries, the tools, the reader,
+# Litestream, both settings files, the dashboard and RELEASE. What each
+# replaces stays beside it as the rollback slot (*.prev, web/dist.prev), and
+# a file the previous set lacked has no slot, so a rollback puts back exactly
+# the set that ran before. The dashboard's files get one new mtime as they go
+# live: a browser revalidating a page newer than the restored one gets a 304
+# from the server otherwise, and keeps that page; and a file and its .br and
+# .gz copies keep one Last-Modified.
 #
-# HEALTH picks the check: `service` (the default: the unit active and GET
-# /api/health answering on the service's local port, PORT, default 8787) or
-# `reader` (mpamm-reader's health.json). TIMEOUT is how long the new
-# binary has to become healthy (default 60 s).
+# Then the unit restarts and the gate waits up to TIMEOUT (default 120 s)
+# for the unit to be active and /api/health to answer 200 with a committed
+# block (any status but `starting`) and the release's version, then for
+# PUBLIC (default https://mpamm.wtf; `none` skips it) to upgrade /stream to
+# mpamm.v2.gzip and send depth curves on /api/depth/stream. If the gate never
+# passes, the previous set goes back and is checked the same way. A restart
+# resumes from the ring at the cursor + 1 and commits within seconds. History
+# repairs a release brings (HistoryRevision, GasRevision) don't hold that
+# back: they run beside the pipeline, read the archives off the one writer
+# and write a venue-day per transaction, so the first commit waits for one
+# such write at most. What can hold it is a venue's discovery, which comes
+# first and is retried 1, 2, 4 … s apart: 120 s lets it fail six times.
 #
-# Needs only what the host grants the deploying user: running commands as
-# `mpamm`, and start/stop/restart of mpamm.service. Never builds on the host.
+# Needs gh (signed in), jq, ssh and scp here; on the host, running commands as
+# mpamm and restarting mpamm.service. Never builds anything.
 set -euo pipefail
 
-host=${1:?usage: deploy.sh <ssh-host> [binary|--rollback]}
-arg=${2:-}
-health=${HEALTH:-service}
+usage='usage: deploy.sh <node-host> <vMAJOR.MINOR.PATCH | --rollback>'
+host=${1:?$usage}
+arg=${2:?$usage}
 port=${PORT:-8787}
-timeout=${TIMEOUT:-60}
-bin=/var/lib/mpamm/bin/mpamm
+timeout=${TIMEOUT:-120}
+public=${PUBLIC:-https://mpamm.wtf}
+cd "$(dirname "$0")/../.."
+for c in gh jq ssh scp shasum; do
+  command -v "$c" > /dev/null || { echo "deploy.sh needs $c" >&2; exit 1; }
+done
 
-check_health() {
-  case "$health" in
-    reader)
-      # health.json is rewritten every second while the reader runs.
-      ssh "$host" "sudo -u mpamm python3 -c '
-import json, time, sys
-h = json.load(open(\"/var/lib/mpamm/reader/health.json\"))
-fresh = time.time() - h[\"at_unix\"] < 5
-sys.exit(0 if fresh and h[\"status\"] in (\"ok\", \"repairing\") else 1)
-'" 2>/dev/null
-      ;;
-    service)
-      # The unit must be the one answering: another process on the port
-      # (a hand-started run) would pass the check for a unit that failed.
-      ssh "$host" "systemctl is-active --quiet mpamm.service && curl -fsS --max-time 2 http://127.0.0.1:$port/api/health >/dev/null" 2>/dev/null
-      ;;
-    *) echo "unknown HEALTH=$health" >&2; exit 2 ;;
-  esac
+# The files a release installs under /var/lib/mpamm, besides web/dist.
+unit="bin/mpamm bin/mpamm-tools bin/mpamm-reader bin/litestream mpamm.toml litestream.yml RELEASE"
+
+# ── On the host, as mpamm (host_run sends them) ────────────────────────────
+
+# What is live and what the rollback slot holds.
+host_state() {
+  cd /var/lib/mpamm
+  sed -n 's/^version=/live=/p; s/^node=/node=/p' RELEASE 2> /dev/null || true
+  sed -n 's/^version=/prev=/p' RELEASE.prev 2> /dev/null || true
+  if [ -e bin/mpamm.prev ]; then echo slot=1; fi
 }
 
-wait_healthy() {
-  local deadline=$((SECONDS + timeout))
-  sleep 3
-  until check_health; do
-    if ((SECONDS >= deadline)); then return 1; fi
-    sleep 2
+# Unpacks a bundle into release.new, beside what it replaces, and checks it:
+# every file against its sums, the whole unit there, and its version.
+host_stage() {
+  cd /var/lib/mpamm || return 1
+  rm -rf release.new && mkdir release.new || return 1
+  if tar -xzf "$1" -C release.new --strip-components=1 \
+    && (cd release.new && sha256sum --quiet --strict -c SHA256SUMS) \
+    && (cd release.new && for f in $unit web/dist/index.html; do [ -e "$f" ] || exit 1; done) \
+    && grep -qx "version=$2" release.new/RELEASE; then
+    return 0
+  fi
+  echo "the bundle isn't a whole $2 matching its SHA256SUMS" >&2
+  rm -rf release.new
+  return 1
+}
+
+# Puts release.new live, keeping what it replaces as the rollback slot.
+host_switch() {
+  set -euo pipefail
+  cd /var/lib/mpamm
+  [ -d release.new ] || { echo "nothing staged" >&2; exit 1; }
+  for f in $unit; do
+    if [ -e "$f" ]; then ln -f "$f" "$f.prev"; else rm -f "$f.prev"; fi
   done
+  rm -rf web/dist.prev
+  mkdir -p bin web
+  for f in $unit; do mv -f "release.new/$f" "$f"; done
+  if [ -d web/dist ]; then mv web/dist web/dist.prev; fi
+  mv release.new/web/dist web/dist
+  rm -rf release.new
+  find web/dist -type f -exec touch -d "@$(date +%s)" {} +
+}
+
+# Puts the rollback slot live, and uses it up. Only a set a release deploy
+# installed has one: the older per-file slot never comes back.
+host_restore() {
+  set -euo pipefail
+  cd /var/lib/mpamm
+  [ -e RELEASE ] || { echo "no release deploy to undo on this host" >&2; exit 1; }
+  [ -e bin/mpamm.prev ] || { echo "nothing to roll back to: a rollback used the slot, or nothing ran before" >&2; exit 1; }
+  for f in $unit; do
+    if [ -e "$f.prev" ]; then mv -f "$f.prev" "$f"; else rm -f "$f"; fi
+  done
+  if [ -d web/dist.prev ]; then
+    rm -rf web/dist
+    mv web/dist.prev web/dist
+  fi
+  find web/dist -type f -exec touch -d "@$(date +%s)" {} +
+}
+
+# ── Here ───────────────────────────────────────────────────────────────────
+
+# Runs one of the host_* functions on the host as mpamm, with its arguments.
+host_run() {
+  { declare -p unit; declare -f "$1"; printf '%q ' "$@"; echo; } | ssh "$host" 'sudo -u mpamm bash -s'
 }
 
 restart() {
   ssh "$host" 'sudo systemctl restart mpamm.service'
 }
 
-# The files a deploy replaces, relative to /var/lib/mpamm; each keeps a .prev.
-# The dashboard (web/dist, a directory) keeps web/dist.prev the same way.
-files="bin/mpamm mpamm.toml litestream.yml"
-tools_src=$(dirname "$0")/../dist/mpamm-tools
-[[ -x "$tools_src" ]] && files="$files bin/mpamm-tools"
-
-# Puts the previous binary back, with the settings, tools and dashboard
-# deployed with it.
-restore_prev() {
-  ssh "$host" "cd /var/lib/mpamm && for f in bin/mpamm mpamm.toml litestream.yml bin/mpamm-tools; do \
-    if sudo -u mpamm test -e \$f.prev; then sudo -u mpamm mv -f \$f.prev \$f; fi; done \
-    && if sudo -u mpamm test -d web/dist.prev; then sudo -u mpamm rm -rf web/dist && sudo -u mpamm mv web/dist.prev web/dist; fi"
+# The service on the host: the unit active, and /api/health answering 200
+# with a committed block and the version expected (when one is). Sets
+# `status` and `seen`, what the check found.
+check_local() {
+  local out code body version
+  status=
+  if ! out=$(ssh "$host" "systemctl is-active --quiet mpamm.service && curl -s --max-time 2 -w '\n%{http_code}' http://127.0.0.1:$port/api/health" 2> /dev/null); then
+    seen="the unit is not active, or /api/health doesn't answer"
+    return 1
+  fi
+  code=${out##*$'\n'}
+  body=${out%$'\n'*}
+  status=$(jq -r '.status // "none"' <<< "$body" 2> /dev/null || echo none)
+  version=$(jq -r '.version // "none"' <<< "$body" 2> /dev/null || echo none)
+  seen="HTTP $code, status $status, version $version"
+  [[ $code == 200 && $status != starting && (-z $1 || $version == "$1") ]]
 }
 
-if [[ "$arg" == "--rollback" ]]; then
-  ssh "$host" "sudo -u mpamm test -x $bin.prev" || { echo "no previous binary on $host" >&2; exit 1; }
-  restore_prev
+# Through the public name: the stream's upgrade, then the depth stream's
+# curves (only its opening line in fallback mode, when quotes wait for the
+# ring). Sets `seen`.
+check_public() {
+  local up sse
+  up=$(curl -si --http1.1 --max-time 3 "$public/stream" -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+    -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+    -H 'Sec-WebSocket-Protocol: mpamm.v2.gzip' 2> /dev/null || true)
+  if ! grep -q '^HTTP/1.1 101' <<< "$up" || ! grep -qi '^sec-websocket-protocol: mpamm.v2.gzip' <<< "$up"; then
+    seen="$public/stream: no upgrade to mpamm.v2.gzip ($(head -1 <<< "$up" | tr -d '\r'))"
+    return 1
+  fi
+  sse=$(curl -sN --max-time 5 "$public/api/depth/stream?market=MON%2FUSDC" 2> /dev/null || true)
+  if ! grep -q '^retry: 1000' <<< "$sse"; then
+    seen="$public/api/depth/stream: no event stream"
+    return 1
+  fi
+  if [[ $status != fallback ]] && ! grep -q '^data: ' <<< "$sse"; then
+    seen="$public/api/depth/stream: no depth curves in 5 s"
+    return 1
+  fi
+  seen="$public: the stream upgrades, depth curves arrive"
+}
+
+# Restarts the unit and waits for the set it runs (the version expected, or
+# any for the set before the first release) to pass both checks.
+restart_and_check() {
   restart
-  wait_healthy && echo "rolled back; healthy" || { echo "rolled back, but not healthy after ${timeout}s" >&2; exit 1; }
+  local deadline=$((SECONDS + timeout))
+  sleep 2
+  until check_local "$1"; do
+    ((SECONDS < deadline)) || { echo "not healthy after ${timeout}s: $seen" >&2; return 1; }
+    sleep 2
+  done
+  echo "$host: $seen"
+  [[ $status != fallback ]] || echo "warning: fallback mode: trades count from the hosted node; quotes wait for the ring" >&2
+  [[ $public != none ]] || return 0
+  until check_public; do
+    ((SECONDS < deadline)) || { echo "not healthy after ${timeout}s: $seen" >&2; return 1; }
+    sleep 2
+  done
+  echo "$seen"
+}
+
+state=$(host_run host_state)
+live=$(sed -n 's/^live=//p' <<< "$state")
+live_node=$(sed -n 's/^node=//p' <<< "$state")
+prev=$(sed -n 's/^prev=//p' <<< "$state")
+
+if [[ $arg == --rollback ]]; then
+  host_run host_restore
+  echo "rolled back from ${live:-?} to ${prev:-the set before the first release} on $host"
+  restart_and_check "$prev" || { echo "rolled back, but not healthy" >&2; exit 1; }
   exit 0
 fi
 
-src=${arg:-$(dirname "$0")/../dist/mpamm}
-[[ -x "$src" ]] || { echo "no executable at $src (build with service/scripts/build-linux.sh)" >&2; exit 1; }
-sum=$(shasum -a 256 "$src" | cut -c1-12)
-tmp=/tmp/mpamm-deploy-$sum
+version=$arg
+semver='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+[[ $version =~ $semver ]] || { echo "$usage" >&2; exit 2; }
+[[ $version != "$live" ]] || { echo "$version is live on $host already (--rollback goes to ${prev:-the set before it})" >&2; exit 1; }
 
-root=$(cd "$(dirname "$0")/../.." && pwd)
-web=${WEB:-$root/web/dist}
-if [[ "$web" != none ]]; then
-  [[ -f "$web/index.html" ]] || { echo "no dashboard build at $web (npm run build, or WEB=none)" >&2; exit 1; }
-  # -quit, not `| head -1`: a find that head stops reading dies of SIGPIPE,
-  # and under pipefail that ends this script with 141 and no message.
-  newer=$(find "$root/web/src" "$root/web/index.html" "$root/web/public" "$root/shared/src" -type f -newer "$web/index.html" -print -quit 2>/dev/null)
-  if [[ -n "$newer" && -z "${FORCE_WEB:-}" ]]; then
-    echo "web/dist is older than ${newer#"$root"/} (npm run build, or FORCE_WEB=1)" >&2; exit 1
-  fi
+repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
+tmp=$(mktemp -d)
+remote=
+cleanup() {
+  rm -rf "$tmp"
+  if [[ -n $remote ]]; then ssh "$host" "rm -f '$remote'" || true; fi
+}
+trap cleanup EXIT
+gh release download "$version" -R "$repo" -D "$tmp" -p 'mpamm-*.tar.gz' -p SHA256SUMS
+bundle=$(cd "$tmp" && ls mpamm-"$version"-node-*.tar.gz)
+(cd "$tmp" && shasum -a 256 -c SHA256SUMS > /dev/null) || { echo "$bundle doesn't match SHA256SUMS" >&2; exit 1; }
+gh attestation verify "$tmp/$bundle" -R "$repo" --signer-workflow "$repo/.github/workflows/release.yml" \
+  --source-ref "refs/tags/$version" --deny-self-hosted-runners > /dev/null \
+  || { echo "$bundle has no attestation from release.yml on $version" >&2; exit 1; }
+node=${bundle#mpamm-"$version"-node-}
+node=${node%.tar.gz}
+echo "deploying $version ($bundle, verified) to $host; live: ${live:-the set before the first release}"
+if [[ -n $live_node && $node != "$live_node" ]]; then
+  echo "warning: built for node $node, the live release for $live_node: deploy it once the node runs $node (docs/runbooks.md → Node upgrade)" >&2
 fi
 
-echo "deploying $(basename "$src") ($sum) to $host"
-scp -q "$src" "$host:$tmp"
-[[ -x "$tools_src" ]] && scp -q "$tools_src" "$host:$tmp.tools"
-if [[ "$web" != none ]]; then
-  # No macOS metadata: AppleDouble `._*` files would be served as pages.
-  COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --exclude='._*' --exclude=.DS_Store \
-    -C "$web" -czf - . | ssh "$host" "cat > $tmp.web.tgz"
+remote=/tmp/$bundle
+scp -q "$tmp/$bundle" "$host:$remote"
+host_run host_stage "$remote" "$version"
+ssh "$host" "rm -f '$remote'"
+remote=
+host_run host_switch
+if restart_and_check "$version"; then
+  echo "$version is live on $host"
+  exit 0
 fi
-# Settings travel with the binary (no secrets): Litestream's config always.
-scp -q "$(dirname "$0")/../deploy/mpamm.toml" "$host:$tmp.toml"
-scp -q "$(dirname "$0")/../deploy/litestream.yml" "$host:$tmp.litestream.yml"
-# Litestream's pinned binary (scripts/fetch-litestream.sh) when fetched and not
-# already on the host; it isn't rolled back (the config names no version).
-ls_bin=$(dirname "$0")/../dist/litestream
-if [[ -x "$ls_bin" ]]; then
-  want=$(shasum -a 256 "$ls_bin" | cut -d' ' -f1)
-  have=$(ssh "$host" "sudo -u mpamm sha256sum /var/lib/mpamm/bin/litestream 2>/dev/null | cut -d' ' -f1" || true)
-  if [[ "$want" != "$have" ]]; then
-    scp -q "$ls_bin" "$host:$tmp.litestream"
-    ssh "$host" "sudo -u mpamm install -D -m 0755 $tmp.litestream /var/lib/mpamm/bin/litestream && rm -f $tmp.litestream"
-  fi
-fi
-# Staged as .new, the current files copied to .prev, then each moved in place.
-ssh "$host" "cd /var/lib/mpamm \
-  && sudo -u mpamm install -D -m 0755 $tmp bin/mpamm.new \
-  && sudo -u mpamm install -m 0644 $tmp.toml mpamm.toml.new \
-  && sudo -u mpamm install -m 0644 $tmp.litestream.yml litestream.yml.new \
-  && { test ! -e $tmp.tools || sudo -u mpamm install -m 0755 $tmp.tools bin/mpamm-tools.new; } \
-  && { test ! -e $tmp.web.tgz || { sudo -u mpamm rm -rf web/dist.new && sudo -u mpamm mkdir -p web/dist.new \
-       && sudo -u mpamm tar --warning=no-unknown-keyword -xzf $tmp.web.tgz -C web/dist.new; }; } \
-  && rm -f $tmp $tmp.toml $tmp.litestream.yml $tmp.tools $tmp.web.tgz \
-  && for f in $files; do if sudo -u mpamm test -e \$f; then sudo -u mpamm cp -f \$f \$f.prev; fi; done \
-  && for f in $files; do sudo -u mpamm mv -f \$f.new \$f; done \
-  && if sudo -u mpamm test -d web/dist.new; then sudo -u mpamm rm -rf web/dist.prev \
-       && { ! sudo -u mpamm test -d web/dist || sudo -u mpamm mv web/dist web/dist.prev; } \
-       && sudo -u mpamm mv web/dist.new web/dist; fi"
-restart
-if wait_healthy; then
-  echo "healthy on $host"
+echo "rolling back to ${live:-the set before the first release}" >&2
+host_run host_restore
+if restart_and_check "$live"; then
+  echo "${live:-the set before the first release} restored, and healthy" >&2
 else
-  echo "not healthy after ${timeout}s; rolling back" >&2
-  if ssh "$host" "sudo -u mpamm test -x $bin.prev"; then
-    restore_prev
-    restart
-    wait_healthy && echo "previous binary restored and healthy" >&2 || echo "previous binary restored, not healthy either" >&2
-  fi
-  exit 1
+  echo "${live:-the set before the first release} restored, not healthy either" >&2
 fi
+exit 1
