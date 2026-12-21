@@ -293,7 +293,9 @@ for:
 2. the public origin (`MPAMM_DEPLOY_PUBLIC`) answering `/api/health` with the release's
    `version`, upgrading `/stream` to `mpamm.v2.gzip`, and sending depth curves on
    `/api/depth/stream` (only its opening line in fallback mode, when quotes wait for the
-   ring).
+   ring);
+3. the first check passing again: the depth stream gives a new viewer its last curve at
+   once, which a release that lost the ring after one pass still has.
 
 If it never passes, the previous set goes back, restarts and is checked the same way, and
 the slot is used up. A deploy made during a node outage passes in `fallback`, on purpose

@@ -32,15 +32,18 @@
 # production without quotes. Then the gate waits for MPAMM_DEPLOY_PUBLIC
 # (default https://mpamm.wtf; `none` skips it) to answer /api/health with the
 # release's version, upgrade /stream to mpamm.v2.gzip and send depth curves
-# on /api/depth/stream. If the gate never passes, the previous set goes back
-# and is checked the same way, for its own version (`none` for the set from
-# before the first release, whose build reports none). A restart
-# resumes from the ring at the cursor + 1 and commits within seconds. History
-# repairs a release brings (HistoryRevision, GasRevision) don't hold that
-# back: they run beside the pipeline, read the archives off the one writer
-# and write a venue-day per transaction, so the first commit waits for one
-# such write at most. What can hold it is a venue's discovery, which comes
-# first and is retried 1, 2, 4 … s apart: 120 s lets it fail six times.
+# on /api/depth/stream, then for the local check to pass again: the depth
+# stream gives a new viewer its last curve at once, which a release that
+# lost the ring after one pass still has. If the gate never passes, the
+# previous set goes back and is checked the same way, for its own version
+# (`none` for the set from before the first release, whose build reports
+# none). A restart resumes from the ring at the cursor + 1 and commits
+# within seconds. History repairs a release brings (HistoryRevision,
+# GasRevision) don't hold that back: they run beside the pipeline, read the
+# archives off the one writer and write a venue-day per transaction, so the
+# first commit waits for one such write at most. What can hold it is a
+# venue's discovery, which comes first and is retried 1, 2, 4 … s apart:
+# 120 s lets it fail six times.
 #
 # A deploy holds the host from its staging until its gate passes or the set
 # before it is back: release.switching, created only where there is none,
@@ -362,6 +365,14 @@ restart_and_check() {
     sleep 2
   done
   echo "$seen"
+  # The depth stream gives a new viewer the last curve at once, so the
+  # public checks can pass a release that lost the ring after one pass: it
+  # must still pass here.
+  until check_local "$1"; do
+    ((SECONDS < deadline)) || { echo "not healthy after ${timeout}s, after its public checks: $seen" >&2; return 1; }
+    sleep 2
+  done
+  echo "$host, after them: $seen"
 }
 
 # Restarts the unit and gates $version: lets go of the host once it passes,
