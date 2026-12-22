@@ -408,8 +408,10 @@ export function DashboardProvider({
       // at the same block and retain every newer one when rebuilding buffers.
       // Server invalidation already removed replaced descendants. Older
       // revisions may still contain valid ancestors within the chart window.
+      // Frames streamed with the baseline off lack its venues' rows: the
+      // history's go first, as a venue's last row is the one drawn.
       const merged = new Map(hist.map((q) => [q.block, q]));
-      for (const q of recentQuotesRef.current) merged.set(q.block, q);
+      for (const q of recentQuotesRef.current) merged.set(q.block, { ...q, rows: [...(merged.get(q.block)?.rows ?? []), ...q.rows] });
       for (const q of [...merged.values()].sort((a, b) => a.block - b.block)) {
         appendQuoteSnapshot(S, idsRef.current, q, pair, Number(sizeS), QUOTE_WINDOW_MS, QUOTE_SAMPLE_MAX);
       }
