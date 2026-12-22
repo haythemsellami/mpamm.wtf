@@ -263,20 +263,35 @@ For v2.0.0 and v2.0.1, verify the bundle's attestation instead of `SHA256SUMS`'.
 ## Deploy and roll back
 
 ```bash
-service/scripts/deploy.sh <node-host> v2.0.1      # that release
+service/scripts/deploy.sh <node-host> v2.0.2      # that release
 service/scripts/deploy.sh <node-host> --rollback  # the release before it
 ```
 
-The operator's machine runs it, with `gh` (signed in), `jq`, `curl`, `shasum` and `ssh`.
-A deploy refuses a release that is still a draft, then downloads the release's bundle
-into a temporary directory there from the release's public URL. Each attempt resumes
-where the one before stopped, an attempt that stalls under 1 KB/s for a minute is cut,
-and five in a row that get nothing give up, having changed nothing on the host. Then it
-checks the bundle against the release's `SHA256SUMS` and its attestation (from
-`release.yml`, on that tag) and streams it into `/var/lib/mpamm` as `mpamm`, where only
-`mpamm` and root can write. There it checks the bundle against the digest it verified
-before unpacking it, then every file against its sums, and deletes it from both machines.
-It installs the whole set at the paths the unit and `mpamm.toml` name, so neither
+The operator's machine runs it, with `gh` (signed in), `jq`, `curl` and `ssh`. The bundle
+goes straight from GitHub to the host, so a slow connection on that machine doesn't slow a
+deploy: only small files and the steps' scripts cross it.
+
+A deploy refuses a release that is still a draft, then downloads the release's
+`SHA256SUMS` and verifies its attestation (from `release.yml`, on that tag, on a GitHub
+runner). That happens on the operator's machine because the host has no `gh`. The host
+then downloads the bundle as `mpamm` from the release's public URL (`github.com`, which
+redirects to `release-assets.githubusercontent.com`) into `/var/lib/mpamm`, where only
+`mpamm` and root can write. Each attempt resumes where the one before stopped, an attempt
+that stalls under 1 KB/s for a minute is cut, and five in a row that get nothing give up,
+having changed nothing live. The host checks the bundle against the digest in the verified
+`SHA256SUMS` before unpacking it, then every file against its sums, and deletes it.
+
+v2.0.0 and v2.0.1 were published without an attestation of their `SHA256SUMS`, so
+`deploy.sh` refuses to install them (`--rollback` to one still works). Deploy one with the
+script of its own tag, which sends the bundle through the operator's machine:
+
+```bash
+git fetch origin tag v2.0.1
+git show v2.0.1:service/scripts/deploy.sh > deploy-v2.0.1.sh
+bash deploy-v2.0.1.sh <node-host> v2.0.1
+```
+
+A deploy installs the whole set at the paths the unit and `mpamm.toml` name, so neither
 changes: the three binaries, Litestream, both settings files, the dashboard and
 `RELEASE`. What each file replaces becomes the rollback slot (`*.prev`, `web/dist.prev`),
 and a file the previous set lacked has none, so a rollback puts back exactly the set that
@@ -322,15 +337,18 @@ cut off before its restart. A release built for another node tag than the live o
 a warning: deploy it once the node runs that version ([runbooks.md](runbooks.md) → *Node
 upgrade*).
 
-One deploy runs at a time. From staging its bundle until its gate passes or the set before
+One deploy runs at a time. From its download until its gate passes or the set before
 it is back, a deploy holds the host: `release.switching`, created only where there is
 none, names the release and its phase (`staging`, `staged`, `linking` the slot, `moving`
 the new set in, then `checking` it). Every other deploy is refused while it is there,
 with that release and phase, whether the deploy holding it still runs or was cut off by
 a dropped connection or a laptop gone to sleep. A deploy that fails before its switch lets
-go itself; one cut off prints the `--rollback` command. Before the switch, `--rollback`
-only lets go, restarts nothing and says so. From the switch on, which only links, renames
-and removes files, it puts back exactly the set that ran before from any step. A deploy
+go itself. When it can't reach the host to do that, run it again: it is refused only while
+the host is held, and says how to let go. Don't start with `--rollback`, which on a host
+that isn't held puts back the release before the live one. On a host held before the
+switch, `--rollback` only lets go, restarts nothing and says so. From the switch on, which
+only links, renames and removes files, it puts back exactly the set that ran before from
+any step, and a deploy cut off there prints the `--rollback` command. A deploy
 cut off once its switch finished (`checking`) can also be run again, which restarts and
 checks it again, against what the set before it answered. A rollback cut off itself is
 finished by running it again (`release.restoring` lists what it removes). A deploy is
@@ -341,7 +359,11 @@ boot can be replaced by a fixed one.
 
 `deploy.sh` is for one operator, one invocation at a time. Each of its steps on the host
 holds `release.lock` (`flock`), so no two steps interleave, and the lock goes with the
-step: a client cut off never leaves it behind. A second deploy is refused by the hold
+step: a client cut off never leaves it behind. The download lets go of the lock once it
+has created its file, so `--rollback` never waits for one. When the operator's connection
+drops, the host's download can run on by itself. It writes only to the file it created, so
+once `--rollback` has deleted that file, the download can't bring it back or write into a
+later deploy's, and it stops at its next attempt. A second deploy is refused by the hold
 above; a `--rollback` run during another invocation aborts that one, and at worst restarts
 the service once more. Neither loses or mixes files.
 

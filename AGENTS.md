@@ -23,8 +23,8 @@ bun run --cwd web dev                                    # … for the dashboard
 bun run typecheck && bun run build                       # web and shared
 bun run fmt                                              # formats both in place; CI runs it with --check
 bun run --cwd web test:e2e                               # the dashboard's browser suite against the Rust API
-service/scripts/release.sh v2.0.1                        # tag a pushed commit; GitHub Actions checks, builds and publishes it
-service/scripts/deploy.sh <node-host> v2.0.1             # install that release on the host, checked; --rollback: the one before
+service/scripts/release.sh v2.0.2                        # tag a pushed commit; GitHub Actions checks, builds and publishes it
+service/scripts/deploy.sh <node-host> v2.0.2             # install that release on the host, checked; --rollback: the one before
 ```
 
 Bun (the version `package.json` pins) installs, runs the scripts and typechecks; Vite,
