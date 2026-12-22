@@ -338,6 +338,7 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     let (s, health) = get(&router, "/api/health").await;
     assert_eq!(s, 503);
     assert_eq!(health["status"], "no_ring");
+    assert_eq!(health["version"], crate::VERSION, "deploy.sh's gate waits for the release it installed");
     assert!(health["stream"].is_object(), "the router adds the stream's counters");
 
     // A history repair rewrote stored trades and closed days: the tape is

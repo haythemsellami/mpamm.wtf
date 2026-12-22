@@ -12,7 +12,11 @@ use clap::Parser;
 use serde::Deserialize;
 
 #[derive(Debug, Parser)]
-#[command(name = "mpamm", about = "The mpamm.wtf service: event reader, trade pipeline, store and API")]
+#[command(
+    name = "mpamm",
+    version = crate::VERSION_TEXT.as_str(),
+    about = "The mpamm.wtf service: event reader, trade pipeline, store and API"
+)]
 pub struct Cli {
     /// Settings file; its `[service]` table fills in any flag not given.
     #[arg(long, env = "MPAMM_CONFIG", default_value = "/var/lib/mpamm/mpamm.toml")]

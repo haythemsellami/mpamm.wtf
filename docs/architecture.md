@@ -426,7 +426,7 @@ Dated, one-shot repairs ship with the venue change they describe: a `HistoryRevi
 
 ## Data migration and history
 
-The database began as a copy of the previous service's, migrated from its 2026-11-27 16:09 UTC snapshot by `mpamm-tools migrate` and verified against it, and the service has costed every block since. From then on every trade is kept, so nothing is ever pruned again.
+The database began as a copy of the previous service's, migrated from its 2026-11-27 16:09 UTC snapshot and verified against it, and the service has costed every block since. From then on every trade is kept, so nothing is ever pruned again.
 
 ### What the migration kept
 

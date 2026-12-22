@@ -23,8 +23,8 @@ bun run --cwd web dev                                    # … for the dashboard
 bun run typecheck && bun run build                       # web and shared
 bun run fmt                                              # formats both in place; CI runs it with --check
 bun run --cwd web test:e2e                               # the dashboard's browser suite against the Rust API
-service/scripts/build-linux.sh                           # release binaries → service/dist/ (never build on the node host)
-service/scripts/deploy.sh <node-host>                    # binary, settings, dashboard and tools; --rollback
+service/scripts/release.sh v2.0.1                        # tag a pushed commit; GitHub Actions checks, builds and publishes it
+service/scripts/deploy.sh <node-host> v2.0.1             # install that release on the host, checked; --rollback: the one before
 ```
 
 Bun (the version `package.json` pins) installs, runs the scripts and typechecks; Vite,
@@ -85,7 +85,7 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   shape. Migrations are additive only. **The cursor commits in the same transaction as
   its block's trades, volume, gas and venue state**, which is what makes every restart
   resume exactly; keep that invariant in anything new. Never boot on an empty database:
-  migrate or restore one (docs/runbooks.md).
+  restore one (docs/runbooks.md → *Replication and restore*).
 - **Notes are developer telemetry**: `state.notes` on `/api/markets` and the log, one
   event each with a code, URLs stripped, never on the stream. Numbers that move every
   block (lag, quote timings, the archive pool, fallback mode) are on `/api/health`:
@@ -123,13 +123,14 @@ Follow **[docs/venues.md](docs/venues.md)** exactly. The non-negotiables:
   to a tracked path, never quote it in commits, docs, PRs or issues. A fresh clone has
   no `internal/`: ask the user for it rather than guessing.
 - Commands run as `mpamm`; the service is `mpamm.service`, which we may only start, stop
-  and restart. Settings: `/var/lib/mpamm/mpamm.toml`, installed by `deploy.sh` from
+  and restart. Settings: `/var/lib/mpamm/mpamm.toml`, installed with each release from
   `service/deploy/mpamm.toml`. Secrets: `mpamm.env` (DevOps', root-only: the archive
   URLs) and `mpamm.local.env` (ours, owned by `mpamm`, loaded second so it wins). Never
   print or copy either.
-- Never build on the host: a release build takes the node's cores.
-- The host's layout, the TLS proxy, every setting and how a build gets there are in
-  [docs/deploy.md](docs/deploy.md). Everything operational (health, alerts, deploy and
+- What the host runs comes only from a release, built by GitHub Actions: never build on
+  the host (a build takes the node's cores), and never deploy a local build.
+- The host's layout, the TLS proxy, every setting, and cutting and deploying a release
+  are in [docs/deploy.md](docs/deploy.md). Everything operational (health, alerts, deploy and
   rollback, node upgrades, fallback mode, history repairs, replication, host loss) is in
   [docs/runbooks.md](docs/runbooks.md).
 
