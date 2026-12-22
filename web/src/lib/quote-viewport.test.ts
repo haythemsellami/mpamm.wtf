@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { CLOCK_MAX_LAG_MS, CLOCK_SMOOTHING, QuoteClock, SPAN_EASE_MS, SPAN_SETTLE_MS, EPOCH_MS, SpanTracker, dashCell, dashesOf, easeSpan } from './quote-viewport';
+import {
+  CLOCK_MAX_LAG_MS,
+  CLOCK_SMOOTHING,
+  QuoteClock,
+  SPAN_EASE_MS,
+  SPAN_SETTLE_MS,
+  EPOCH_MS,
+  SpanTracker,
+  dashCell,
+  dashesOf,
+  easeSpan,
+} from './quote-viewport';
 
 describe('QuoteClock', () => {
   it('has no offset before the first frame, so the window sits on wall time', () => {
@@ -15,7 +26,9 @@ describe('QuoteClock', () => {
   it('glides the right edge with wall time between frames (no per-frame jumps)', () => {
     const c = new QuoteClock();
     c.observe(10_000, 10_000);
-    const a = c.endAt(10_100), b = c.endAt(10_116), e = c.endAt(10_500);
+    const a = c.endAt(10_100),
+      b = c.endAt(10_116),
+      e = c.endAt(10_500);
     expect(b - a).toBeCloseTo(16, 6);
     expect(e - a).toBeCloseTo(400, 6);
   });
@@ -96,7 +109,8 @@ describe('easeSpan', () => {
     let span = { mn: 0, mx: 10 };
     const target = { mn: 4, mx: 6 };
     let prevGap = Infinity;
-    for (let i = 0; i < 200; i++) { // 200 × 16 ms ≈ 10 time constants
+    for (let i = 0; i < 200; i++) {
+      // 200 × 16 ms ≈ 10 time constants
       span = easeSpan(span, target, 16);
       const gap = span.mx - span.mn;
       expect(gap).toBeLessThanOrEqual(prevGap);
@@ -119,7 +133,11 @@ describe('dashes', () => {
   it('keep a cell of whole epochs (4-8 px) or an exact fraction of one', () => {
     expect(dashCell(0.1)).toBe(EPOCH_MS / 7); // 50 px per epoch -> 7.1 px cells
     expect(dashCell(0.001)).toBe(EPOCH_MS * 8); // 0.5 px per epoch -> 4 px cells
-    for (const px of [0.0005, 0.003, 0.0166, 0.25]) { const c = dashCell(px) * px; expect(c).toBeGreaterThanOrEqual(4); expect(c).toBeLessThanOrEqual(8.01); }
+    for (const px of [0.0005, 0.003, 0.0166, 0.25]) {
+      const c = dashCell(px) * px;
+      expect(c).toBeGreaterThanOrEqual(4);
+      expect(c).toBeLessThanOrEqual(8.01);
+    }
   });
   it('sit on absolute time: the same dashes however the segment is cut', () => {
     const cut = (t0: number, t1: number) => [...dashesOf(t0, t1, 100, [])];
@@ -135,7 +153,8 @@ describe('dashes', () => {
 });
 
 describe('SpanTracker', () => {
-  const far = { mn: 10, mx: 20 }, near = { mn: 100, mx: 110 };
+  const far = { mn: 10, mx: 20 },
+    near = { mn: 100, mx: 110 };
 
   it('snaps the first span of a key to its target, with no animation', () => {
     const t = new SpanTracker();
@@ -160,8 +179,10 @@ describe('SpanTracker', () => {
     t.step('A', far, 1_000);
     t.step('A', far, 1_000 + SPAN_SETTLE_MS + 100);
     const shrunk = t.step('A', { mn: 12, mx: 18 }, 1_000 + SPAN_SETTLE_MS + 150);
-    expect(shrunk.mn).toBeGreaterThan(10); expect(shrunk.mn).toBeLessThan(12);
-    expect(shrunk.mx).toBeLessThan(20); expect(shrunk.mx).toBeGreaterThan(18);
+    expect(shrunk.mn).toBeGreaterThan(10);
+    expect(shrunk.mn).toBeLessThan(12);
+    expect(shrunk.mx).toBeLessThan(20);
+    expect(shrunk.mx).toBeGreaterThan(18);
     expect(t.step('A', { mn: 5, mx: 25 }, 1_000 + SPAN_SETTLE_MS + 200)).toEqual({ mn: 5, mx: 25 });
   });
 
@@ -171,6 +192,7 @@ describe('SpanTracker', () => {
     const s = { mn: 12, mx: 18 };
     expect(t.step('A', far, 1_000 + SPAN_SETTLE_MS - 1)).toEqual(far); // last snapping ms
     const e = t.step('A', s, 1_000 + SPAN_SETTLE_MS); // first easing ms: shrink eases
-    expect(e.mn).toBeGreaterThan(10); expect(e.mn).toBeLessThan(12);
+    expect(e.mn).toBeGreaterThan(10);
+    expect(e.mn).toBeLessThan(12);
   });
 });

@@ -12,7 +12,9 @@ describe('createHover', () => {
       frames.set(id, cb);
       return id;
     });
-    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      frames.delete(id);
+    });
   });
 
   afterEach(() => vi.unstubAllGlobals());

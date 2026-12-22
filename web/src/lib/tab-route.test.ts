@@ -19,7 +19,6 @@ describe('tab routes', () => {
   });
 
   it('preserves the current query and hash when building a tab URL', () => {
-    expect(urlForTab('markouts', '?pair=MON%2FUSDC', '#outliers'))
-      .toBe('/markouts?pair=MON%2FUSDC#outliers');
+    expect(urlForTab('markouts', '?pair=MON%2FUSDC', '#outliers')).toBe('/markouts?pair=MON%2FUSDC#outliers');
   });
 });

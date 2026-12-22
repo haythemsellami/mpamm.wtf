@@ -19,8 +19,15 @@ import { searchMarkets } from './pairSearch';
  * pattern), so options are never focusable themselves.
  */
 
-export interface PairGroup { base: string; markets: string[] }
-export interface PairVenue { id: string; name: string; color: string }
+export interface PairGroup {
+  base: string;
+  markets: string[];
+}
+export interface PairVenue {
+  id: string;
+  name: string;
+  color: string;
+}
 
 /** The matching markets grouped by their displayed base token. With a query,
  *  markets are ranked (see pairSearch) and groups ordered by their best hit;
@@ -40,7 +47,12 @@ export function groupPairs(markets: readonly string[], query = ''): PairGroup[] 
 // keeps an option scrolled into view clear of the sticky group header above it
 const GROUP_HEAD_H = 24;
 
-export function PairPicker({ markets, value, onChange, venuesFor }: {
+export function PairPicker({
+  markets,
+  value,
+  onChange,
+  venuesFor,
+}: {
   markets: readonly string[];
   value: string;
   onChange: (market: string) => void;
@@ -61,9 +73,19 @@ export function PairPicker({ markets, value, onChange, venuesFor }: {
   const trigger = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
 
-  const show = () => { setQuery(''); setActive(value); setOpen(true); };
-  const hide = (refocus: boolean) => { setOpen(false); if (refocus) trigger.current?.focus(); };
-  const choose = (market: string) => { onChange(market); hide(true); };
+  const show = () => {
+    setQuery('');
+    setActive(value);
+    setOpen(true);
+  };
+  const hide = (refocus: boolean) => {
+    setOpen(false);
+    if (refocus) trigger.current?.focus();
+  };
+  const choose = (market: string) => {
+    onChange(market);
+    hide(true);
+  };
   const scrollTo = (market: string | undefined, block: ScrollLogicalPosition) => {
     if (market) document.getElementById(optionId(market))?.scrollIntoView?.({ block });
   };
@@ -72,14 +94,18 @@ export function PairPicker({ markets, value, onChange, venuesFor }: {
     if (!open) return;
     input.current?.focus();
     scrollTo(value, 'center');
-    const outside = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) hide(false); };
+    const outside = (e: PointerEvent) => {
+      if (!root.current?.contains(e.target as Node)) hide(false);
+    };
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   // `query`, not list identity: callers may rebuild markets per frame, and a
   // filter change can move the highlighted row without changing which it is.
-  useEffect(() => { if (open) scrollTo(highlighted, 'nearest'); }, [highlighted, query]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (open) scrollTo(highlighted, 'nearest');
+  }, [highlighted, query]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onInputKey = (e: KeyboardEvent<HTMLInputElement>) => {
     const i = highlighted ? flat.indexOf(highlighted) : -1;
@@ -98,55 +124,137 @@ export function PairPicker({ markets, value, onChange, venuesFor }: {
 
   const [base, quote] = value.split('/');
   return (
-    <div ref={root} style={{ position: 'relative' }}
+    <div
+      ref={root}
+      style={{ position: 'relative' }}
       // Tab (or any focus move) out of the picker closes it; a press inside
       // the popup keeps focus in the input (below), so it stays open.
-      onBlur={(e) => { if (open && e.relatedTarget && !root.current?.contains(e.relatedTarget)) hide(false); }}>
-      <button ref={trigger} type="button" aria-haspopup="listbox" aria-expanded={open} aria-label={`Asset pair: ${value}`}
+      onBlur={(e) => {
+        if (open && e.relatedTarget && !root.current?.contains(e.relatedTarget)) hide(false);
+      }}
+    >
+      <button
+        ref={trigger}
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`Asset pair: ${value}`}
         onClick={() => (open ? hide(true) : show())}
-        onKeyDown={(e) => { if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); show(); } }}
+        onKeyDown={(e) => {
+          if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault();
+            show();
+          }
+        }}
         style={{
-          display: 'inline-flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, minWidth: 128,
-          padding: '4px 9px', borderRadius: 4, cursor: 'pointer', fontSize: 11, whiteSpace: 'nowrap',
-          border: `1px solid ${open ? C.accent : 'var(--pill-border)'}`, color: C.text,
-        }}>
-        <span><span style={{ fontWeight: 600 }}>{base}</span><span style={{ color: C.dim2 }}>/{quote}</span></span>
-        <span aria-hidden="true" style={{ color: open ? C.accent : C.faint2, fontSize: 9 }}>{open ? '▴' : '▾'}</span>
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          minWidth: 128,
+          padding: '4px 9px',
+          borderRadius: 4,
+          cursor: 'pointer',
+          fontSize: 11,
+          whiteSpace: 'nowrap',
+          border: `1px solid ${open ? C.accent : 'var(--pill-border)'}`,
+          color: C.text,
+        }}
+      >
+        <span>
+          <span style={{ fontWeight: 600 }}>{base}</span>
+          <span style={{ color: C.dim2 }}>/{quote}</span>
+        </span>
+        <span aria-hidden="true" style={{ color: open ? C.accent : C.faint2, fontSize: 9 }}>
+          {open ? '▴' : '▾'}
+        </span>
       </button>
       {open && (
         // a press anywhere but the input (an option, a group heading, the
         // footer) would blur it, taking the arrow keys and Esc with it and
         // handing digits back to the global tab shortcuts; the click still fires.
-        <div onMouseDown={(e) => { if (e.target !== input.current) e.preventDefault(); }} style={{
-          position: 'absolute', top: 'calc(100% + 4px)', left: 0, zIndex: 30, width: 252,
-          background: C.panel, border: `1px solid ${C.line}`, boxShadow: '0 10px 28px rgba(0,0,0,0.18)',
-        }}>
+        <div
+          onMouseDown={(e) => {
+            if (e.target !== input.current) e.preventDefault();
+          }}
+          style={{
+            position: 'absolute',
+            top: 'calc(100% + 4px)',
+            left: 0,
+            zIndex: 30,
+            width: 252,
+            background: C.panel,
+            border: `1px solid ${C.line}`,
+            boxShadow: '0 10px 28px rgba(0,0,0,0.18)',
+          }}
+        >
           <i style={cornerTL} />
-          <input ref={input} role="combobox" aria-expanded="true" aria-autocomplete="list"
-            aria-controls={`${id}-list`} aria-activedescendant={highlighted ? optionId(highlighted) : undefined}
-            aria-label="Filter pairs" placeholder="filter · nvda · btc/ · /mon" spellCheck={false} autoComplete="off"
-            value={query} onChange={(e) => { setQuery(e.target.value); setActive(e.target.value.trim() ? '' : value); }} onKeyDown={onInputKey}
+          <input
+            ref={input}
+            role="combobox"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-controls={`${id}-list`}
+            aria-activedescendant={highlighted ? optionId(highlighted) : undefined}
+            aria-label="Filter pairs"
+            placeholder="filter · nvda · btc/ · /mon"
+            spellCheck={false}
+            autoComplete="off"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActive(e.target.value.trim() ? '' : value);
+            }}
+            onKeyDown={onInputKey}
             style={{
-              display: 'block', width: '100%', padding: '9px 11px', border: 0, borderBottom: `1px solid ${C.line2}`,
-              background: 'transparent', color: C.text, font: 'inherit', fontSize: 11, outline: 'none',
-            }} />
+              display: 'block',
+              width: '100%',
+              padding: '9px 11px',
+              border: 0,
+              borderBottom: `1px solid ${C.line2}`,
+              background: 'transparent',
+              color: C.text,
+              font: 'inherit',
+              fontSize: 11,
+              outline: 'none',
+            }}
+          />
           <div id={`${id}-list`} role="listbox" aria-label="Asset pairs" style={{ maxHeight: 340, overflowY: 'auto', paddingBottom: 4 }}>
             {groups.map((g) => (
               <div key={g.base} role="group" aria-labelledby={`${id}-g-${g.base}`}>
                 <div id={`${id}-g-${g.base}`} style={groupHead}>
                   <span>{g.base}</span>
-                  <span aria-hidden="true" style={{ color: C.ghost }}>{g.markets.length}</span>
+                  <span aria-hidden="true" style={{ color: C.ghost }}>
+                    {g.markets.length}
+                  </span>
                 </div>
                 {g.markets.map((market) => (
-                  <PairOption key={market} id={optionId(market)} market={market}
-                    selected={market === value} highlighted={market === highlighted} venues={venuesFor?.(market) ?? []}
-                    onHover={() => setActive(market)} onPick={() => choose(market)} />
+                  <PairOption
+                    key={market}
+                    id={optionId(market)}
+                    market={market}
+                    selected={market === value}
+                    highlighted={market === highlighted}
+                    venues={venuesFor?.(market) ?? []}
+                    onHover={() => setActive(market)}
+                    onPick={() => choose(market)}
+                  />
                 ))}
               </div>
             ))}
             {!flat.length && <div style={{ padding: '12px 11px', fontSize: 10.5, color: C.faint2 }}>no pair matches “{query.trim()}”</div>}
           </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 11px', borderTop: `1px solid ${C.line3}`, fontSize: 9, color: C.faint2, letterSpacing: '.04em' }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              padding: '6px 11px',
+              borderTop: `1px solid ${C.line3}`,
+              fontSize: 9,
+              color: C.faint2,
+              letterSpacing: '.04em',
+            }}
+          >
             <span>{flat.length === markets.length ? `${markets.length} pairs` : `${flat.length} of ${markets.length}`}</span>
             <span aria-hidden="true">↑↓ move · ↵ pick · esc</span>
           </div>
@@ -157,33 +265,72 @@ export function PairPicker({ markets, value, onChange, venuesFor }: {
 }
 
 const groupHead: CSSProperties = {
-  position: 'sticky', top: 0, zIndex: 1, height: GROUP_HEAD_H, display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-  padding: '0 11px', background: C.panel, fontSize: 9, letterSpacing: '.08em', color: C.faint2, borderTop: `1px solid ${C.line3}`,
+  position: 'sticky',
+  top: 0,
+  zIndex: 1,
+  height: GROUP_HEAD_H,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  padding: '0 11px',
+  background: C.panel,
+  fontSize: 9,
+  letterSpacing: '.08em',
+  color: C.faint2,
+  borderTop: `1px solid ${C.line3}`,
 };
 
-function PairOption({ id, market, selected, highlighted, venues, onHover, onPick }: {
-  id: string; market: string; selected: boolean; highlighted: boolean; venues: PairVenue[];
-  onHover: () => void; onPick: () => void;
+function PairOption({
+  id,
+  market,
+  selected,
+  highlighted,
+  venues,
+  onHover,
+  onPick,
+}: {
+  id: string;
+  market: string;
+  selected: boolean;
+  highlighted: boolean;
+  venues: PairVenue[];
+  onHover: () => void;
+  onPick: () => void;
 }) {
   const [base, quote] = market.split('/');
   const names = venues.map((v) => v.name).join(', ');
   return (
-    <div id={id} role="option" aria-selected={selected} aria-describedby={venues.length ? `${id}-v` : undefined}
+    <div
+      id={id}
+      role="option"
+      aria-selected={selected}
+      aria-describedby={venues.length ? `${id}-v` : undefined}
       // mousemove, not mouseenter: arrow keys scroll the list under a resting
       // pointer, and mouseenter would steal the highlight back on every step.
-      onMouseMove={highlighted ? undefined : onHover} onClick={onPick}
+      onMouseMove={highlighted ? undefined : onHover}
+      onClick={onPick}
       style={{
-        display: 'flex', alignItems: 'center', gap: 8, padding: '5px 11px 5px 9px', cursor: 'pointer', fontSize: 11,
-        scrollMarginTop: GROUP_HEAD_H, background: highlighted ? 'var(--accent-dim)' : 'transparent',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 8,
+        padding: '5px 11px 5px 9px',
+        cursor: 'pointer',
+        fontSize: 11,
+        scrollMarginTop: GROUP_HEAD_H,
+        background: highlighted ? 'var(--accent-dim)' : 'transparent',
         borderLeft: `2px solid ${selected ? C.accent : 'transparent'}`,
-      }}>
+      }}
+    >
       <span style={{ flex: 1, minWidth: 0, color: selected ? C.accent : C.text2, fontWeight: selected ? 600 : 400 }}>
-        {base}<span style={{ color: selected ? undefined : C.dim2 }}>/{quote}</span>
+        {base}
+        <span style={{ color: selected ? undefined : C.dim2 }}>/{quote}</span>
       </span>
       {venues.length > 0 && (
         <>
           <span aria-hidden="true" title={names} style={{ display: 'flex', gap: 3, flex: 'none' }}>
-            {venues.map((v) => <span key={v.id} style={{ width: 6, height: 6, borderRadius: '50%', background: v.color }} />)}
+            {venues.map((v) => (
+              <span key={v.id} style={{ width: 6, height: 6, borderRadius: '50%', background: v.color }} />
+            ))}
           </span>
           {/* the dots, for screen readers: a description, not part of the name,
               so the option is still announced (and matched) as just the pair. */}

@@ -23,13 +23,13 @@ export const DEPTH_Y_TICKS = Array.from({ length: DEPTH_DECADES + 1 }, (_, i) =>
 /** bps → x. Clamped, so a caller that forgets to clip still stays in frame. */
 export function depthX(bps: number): number {
   const clamped = Math.max(-DEPTH_AX_BPS, Math.min(DEPTH_AX_BPS, bps));
-  return DEPTH_VIEW_W / 2 + clamped / DEPTH_AX_BPS * (DEPTH_VIEW_W / 2);
+  return DEPTH_VIEW_W / 2 + (clamped / DEPTH_AX_BPS) * (DEPTH_VIEW_W / 2);
 }
 
 /** notional → y. Bottom of the plot is the smallest size. */
 export function depthY(notional: number): number {
   const decades = Math.log10(notional / DEPTH_MIN_USD);
-  return DEPTH_VIEW_H - decades / DEPTH_DECADES * DEPTH_VIEW_H;
+  return DEPTH_VIEW_H - (decades / DEPTH_DECADES) * DEPTH_VIEW_H;
 }
 
 export type DepthSide = 'bid' | 'ask';

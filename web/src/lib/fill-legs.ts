@@ -43,11 +43,15 @@ export function tokenDecimals(sym: string): number | undefined {
  * Fills flagged `pxApprox` have no real execPx/baseAmount, but they cannot
  * reach the leaderboard: their markouts are null and the list drops those.
  */
-export interface FillLeg { amt: string; full: string }
+export interface FillLeg {
+  amt: string;
+  full: string;
+}
 
 export function fillLegs(f: Pick<Fill, 'market' | 'side' | 'baseAmount' | 'execPx'>): { in: FillLeg; out: FillLeg } {
   const [baseSym, quoteSym] = f.market.split('/');
-  const baseDec = tokenDecimals(baseSym), quoteDec = tokenDecimals(quoteSym);
+  const baseDec = tokenDecimals(baseSym),
+    quoteDec = tokenDecimals(quoteSym);
   const quoteAmount = f.baseAmount * f.execPx;
   const base: FillLeg = {
     amt: `${fmtAmt(f.baseAmount, baseDec)} ${baseSym}`,

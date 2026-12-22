@@ -1,7 +1,28 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { MarketState, StreamState, QuoteSnapshot, QuoteStatsResponse, Fill, DailyVolume, VenueMeta, LeaderboardResponse, GasDay, GasResponse, MarkoutCurvesResponse } from '@shared';
+import type {
+  MarketState,
+  StreamState,
+  QuoteSnapshot,
+  QuoteStatsResponse,
+  Fill,
+  DailyVolume,
+  VenueMeta,
+  LeaderboardResponse,
+  GasDay,
+  GasResponse,
+  MarkoutCurvesResponse,
+} from '@shared';
 import { pairOf, refCexOf, QUOTE_STATS_REFRESH_MS } from '@shared';
-import { fetchMarkets, fetchFills, fetchLeaderboard, fetchMarkoutCurves, fetchGas, fetchQuoteHistory, fetchQuoteStats, connectDashboardStream } from './lib/api';
+import {
+  fetchMarkets,
+  fetchFills,
+  fetchLeaderboard,
+  fetchMarkoutCurves,
+  fetchGas,
+  fetchQuoteHistory,
+  fetchQuoteStats,
+  connectDashboardStream,
+} from './lib/api';
 import { trackLate, type LateState, type LateVenue } from './lib/late-venues';
 import { pathForTab, tabFromPath, urlForTab, type Tab } from './lib/tab-route';
 import { appendQuoteSnapshot, QUOTE_BUFFER_MS, quoteFrameTime, type QuoteSeries } from './lib/quote-series';
@@ -13,7 +34,11 @@ export type { Tab } from './lib/tab-route';
 /** Read the persisted theme, matching the pre-paint script in index.html.
  *  Default is bright (light); only an explicit 'dark' choice opts in. */
 const initialTheme = (): Theme => {
-  try { return localStorage.getItem('pamm-theme') === 'dark' ? 'dark' : 'light'; } catch { return 'light'; }
+  try {
+    return localStorage.getItem('pamm-theme') === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
 };
 const QUOTE_WINDOW_MS = QUOTE_BUFFER_MS; // the chart keeps three windows so a held view can pan back
 const QUOTE_SAMPLE_MAX = 4096; // emergency bound, well above three windows at block cadence
@@ -31,23 +56,38 @@ interface UiState {
   // the reference benchmark still renders when no propAMM venue has a quote.
   venueToggles: Record<string, boolean>;
   // markouts
-  mkProto: string; mkSide: string; mkSize: string; mkPaused: boolean;
+  mkProto: string;
+  mkSide: string;
+  mkSize: string;
+  mkPaused: boolean;
   // Volume tab windows — per chart, per the design. The two BAR charts are
   // brush-windowed (start/end = day indexes into d.volume; null = the default
   // trailing six-month window, derived per render so it tracks the newest
   // day), each with its own independent brush. The three date-windowed
   // charts own from→to ISO pairs (null = that bound open ⇒ full range).
   // Granularities re-bucket the two bar charts ('D'|'W'|'M').
-  volStart: number | null; volEnd: number | null;
-  burnStart: number | null; burnEnd: number | null;
-  volGran: string; burnGran: string;
-  cumFrom: string | null; cumTo: string | null;
-  msFrom: string | null; msTo: string | null;
-  brkFrom: string | null; brkTo: string | null;
+  volStart: number | null;
+  volEnd: number | null;
+  burnStart: number | null;
+  burnEnd: number | null;
+  volGran: string;
+  burnGran: string;
+  cumFrom: string | null;
+  cumTo: string | null;
+  msFrom: string | null;
+  msTo: string | null;
+  brkFrom: string | null;
+  brkTo: string | null;
   // leaderboard
-  lbWin: string; lbGroup: string; lbHz: string; lbWinners: boolean; lbTop: number;
+  lbWin: string;
+  lbGroup: string;
+  lbHz: string;
+  lbWinners: boolean;
+  lbTop: number;
   // markout curve filters (Leaderboard tab; window follows lbWin)
-  cvFlow: string; cvRoute: string; cvEntry: string;
+  cvFlow: string;
+  cvRoute: string;
+  cvEntry: string;
 }
 
 /** the leaderboard window pills → /api/leaderboard days. */
@@ -75,10 +115,10 @@ interface Dashboard extends UiState {
   // venue registry (from state.venues) + derived views. Everything venue-related
   // in the UI reads these; nothing about a venue is hardcoded client-side.
   venues: VenueMeta[];
-  displayVenues: VenueMeta[];              // role === 'venue' (propAMM makers)
-  baselines: VenueMeta[];                  // role === 'baseline' (quote-only comparisons, exec-page band)
-  reference: VenueMeta | undefined;        // default CEX benchmark (first reference)
-  references: VenueMeta[];                  // all CEX benchmarks (role === 'reference')
+  displayVenues: VenueMeta[]; // role === 'venue' (propAMM makers)
+  baselines: VenueMeta[]; // role === 'baseline' (quote-only comparisons, exec-page band)
+  reference: VenueMeta | undefined; // default CEX benchmark (first reference)
+  references: VenueMeta[]; // all CEX benchmarks (role === 'reference')
   /** the CEX benchmark for a market, routed by base asset (Bybit for MON, Binance for BTC/ETH). */
   referenceFor: (market: string) => VenueMeta | undefined;
   venuesById: Record<string, VenueMeta>;
@@ -113,18 +153,45 @@ const mergeState = (prev: MarketState | null, next: StreamState): MarketState | 
 
 /** `chartOnly`: the pop-out window. Runs the exec topics for that one pair without the 5-minute stats poll; `venues` is the
  *  opener's enabled set (`null` = the registry defaults), so the popout opens on the same venues the chart had. */
-export function DashboardProvider({ children, chartOnly }: { children: ReactNode; chartOnly?: { pair: string; size: number; venues?: string[] | null } }) {
+export function DashboardProvider({
+  children,
+  chartOnly,
+}: {
+  children: ReactNode;
+  chartOnly?: { pair: string; size: number; venues?: string[] | null };
+}) {
   const chartVenues = chartOnly?.venues ?? null;
   const [ui, setUi] = useState<UiState>(() => ({
     // size: the opening notional for QUOTE + ROLLING_STATS ($1k, one of SIZES_USD).
-    tab: chartOnly ? 'exec' : initialTab(), theme: initialTheme(), pair: chartOnly?.pair ?? 'MON/USDC', size: chartOnly?.size ?? 1000,
+    tab: chartOnly ? 'exec' : initialTab(),
+    theme: initialTheme(),
+    pair: chartOnly?.pair ?? 'MON/USDC',
+    size: chartOnly?.size ?? 1000,
     venueToggles: {},
-    mkProto: 'ALL', mkSide: 'ALL', mkSize: 'ANY', mkPaused: false,
-    volStart: null, volEnd: null, burnStart: null, burnEnd: null,
-    volGran: 'D', burnGran: 'D',
-    cumFrom: null, cumTo: null, msFrom: null, msTo: null, brkFrom: null, brkTo: null,
-    lbWin: '24H', lbGroup: 'PROTOCOL', lbHz: 'T+0S', lbWinners: true, lbTop: 25,
-    cvFlow: 'ALL', cvRoute: 'ALL', cvEntry: 'ALL',
+    mkProto: 'ALL',
+    mkSide: 'ALL',
+    mkSize: 'ANY',
+    mkPaused: false,
+    volStart: null,
+    volEnd: null,
+    burnStart: null,
+    burnEnd: null,
+    volGran: 'D',
+    burnGran: 'D',
+    cumFrom: null,
+    cumTo: null,
+    msFrom: null,
+    msTo: null,
+    brkFrom: null,
+    brkTo: null,
+    lbWin: '24H',
+    lbGroup: 'PROTOCOL',
+    lbHz: 'T+0S',
+    lbWinners: true,
+    lbTop: 25,
+    cvFlow: 'ALL',
+    cvRoute: 'ALL',
+    cvEntry: 'ALL',
   }));
   const [conn, setConn] = useState<'connecting' | 'live' | 'reconnecting'>('connecting');
   const [state, setState] = useState<MarketState | null>(null);
@@ -151,7 +218,7 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
       if (window.location.pathname !== path) {
         window.history.replaceState(window.history.state, '', urlForTab(tab, window.location.search, window.location.hash));
       }
-      setUi((state) => state.tab === tab ? state : { ...state, tab });
+      setUi((state) => (state.tab === tab ? state : { ...state, tab }));
     };
 
     syncFromLocation();
@@ -193,19 +260,23 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
   // against that revision once there is one: taking the unknown revision for
   // 0 threw both answers away whenever the service was past 0, and asked
   // again only once the stream had said so.
-  const knownRevision = () => quotesRef.current ? quotesRef.current.revision ?? 0 : null;
+  const knownRevision = () => (quotesRef.current ? (quotesRef.current.revision ?? 0) : null);
   // History waits for a registry too: merged before one, it keys no buffer,
   // and the registry's re-key asks for it again.
-  const seedRevision = () => idsRef.current.length ? knownRevision() : null;
+  const seedRevision = () => (idsRef.current.length ? knownRevision() : null);
   // `whenKnown(read)` resolves with what `read` returns once that is not
   // null, reading again whenever quotes or a registry arrive (`wake`).
   const revisionWaitersRef = useRef<(() => void)[]>([]);
-  const wake = () => { for (const resume of revisionWaitersRef.current.splice(0)) resume(); };
+  const wake = () => {
+    for (const resume of revisionWaitersRef.current.splice(0)) resume();
+  };
   const whenKnown = async (read: () => number | null): Promise<number> => {
     for (;;) {
       const revision = read();
       if (revision !== null) return revision;
-      await new Promise<void>((resume) => { revisionWaitersRef.current.push(resume); });
+      await new Promise<void>((resume) => {
+        revisionWaitersRef.current.push(resume);
+      });
     }
   };
   // Moves when the statistics must be asked for again: on a drop and on the
@@ -228,8 +299,11 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
   const keyOf = () => `${selRef.current.pair}|${selRef.current.size}`;
   const pushSnapshot = (q: QuoteSnapshot) => {
     const previous = recentQuotesRef.current.at(-1);
-    if (previous && ((previous.revision ?? 0) !== (q.revision ?? 0)
-      || (previous.block === q.block && previous.blockHash && q.blockHash && previous.blockHash !== q.blockHash))) {
+    if (
+      previous &&
+      ((previous.revision ?? 0) !== (q.revision ?? 0) ||
+        (previous.block === q.block && previous.blockHash && q.blockHash && previous.blockHash !== q.blockHash))
+    ) {
       recentQuotesRef.current = [];
       seriesRef.current = {};
       seedFetchRef.current = null;
@@ -259,8 +333,12 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
   // pre-reseed object. Clear every buffer and drop de-registered venues, for
   // the caller to refill, and record what they are now keyed to.
   const keyBuffers = () => {
-    const S = seriesRef.current, ids = idsRef.current;
-    for (const id of ids) { const s = (S[id] ??= { points: [] }); s.points.length = 0; }
+    const S = seriesRef.current,
+      ids = idsRef.current;
+    for (const id of ids) {
+      const s = (S[id] ??= { points: [] });
+      s.points.length = 0;
+    }
     for (const id of Object.keys(S)) if (!ids.includes(id)) delete S[id];
     seededRef.current = seedTag();
     return S;
@@ -299,14 +377,23 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
       const [pair, sizeS] = key.split('|');
       const hist = await fetchQuoteHistory(pair, Number(sizeS));
       const current = await whenKnown(seedRevision);
-      if (seedFetchRef.current !== request || selRef.current.tab !== 'exec' || seedKeyRef.current !== key || !hist.length
-        || (revision !== null && current !== revision)) return;
+      if (
+        seedFetchRef.current !== request ||
+        selRef.current.tab !== 'exec' ||
+        seedKeyRef.current !== key ||
+        !hist.length ||
+        (revision !== null && current !== revision)
+      )
+        return;
       // REST can observe a replacement before the stream. Only merge a
       // matching snapshot; its valid ancestors may carry earlier revisions.
       const latest = hist.reduce((max, q) => Math.max(max, q.revision ?? 0), 0);
       if (latest !== current) {
         // Sent before the revision was known, and answered from an older one.
-        if (revision === null && latest < current) { seedFetchRef.current = null; void seedFromHistory(key); }
+        if (revision === null && latest < current) {
+          seedFetchRef.current = null;
+          void seedFromHistory(key);
+        }
         return;
       }
       const S = keyBuffers();
@@ -320,8 +407,11 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
         appendQuoteSnapshot(S, idsRef.current, q, pair, Number(sizeS), QUOTE_WINDOW_MS, QUOTE_SAMPLE_MAX);
       }
       setFrame((f) => f + 1);
-    } catch { /* the current real frame stays — the stream continues live */ }
-    finally { if (seedFetchRef.current === request) seedFetchRef.current = null; }
+    } catch {
+      /* the current real frame stays — the stream continues live */
+    } finally {
+      if (seedFetchRef.current === request) seedFetchRef.current = null;
+    }
   };
 
   // adopt a fresh registry: re-key the per-venue buffers and default a toggle for
@@ -337,7 +427,10 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
       for (const v of venues) {
         // baselines (standard-DEX comparison band) default OFF — an opt-in
         // overlay, per the product decision; everything else defaults on.
-        if (!(v.id in next)) { next[v.id] = chartVenues ? chartVenues.includes(v.id) : v.role !== 'baseline'; changed = true; }
+        if (!(v.id in next)) {
+          next[v.id] = chartVenues ? chartVenues.includes(v.id) : v.role !== 'baseline';
+          changed = true;
+        }
       }
       return changed ? { ...s, venueToggles: next } : s;
     });
@@ -390,8 +483,13 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
         // A stream state newer than this snapshot wins field by field, and for
         // `tail` its ABSENCE wins too: the field is present only while the fill
         // tail is behind, so a spread alone would resurrect the snapshot's.
-        setState((previous) => previous && previous.block > m.state.block ? { ...m.state, ...previous, venues: m.state.venues, tail: previous.tail } : m.state);
-        if (!quotesRef.current) { setQuotes(m.quotes); takeQuotes(m.quotes); }
+        setState((previous) =>
+          previous && previous.block > m.state.block ? { ...m.state, ...previous, venues: m.state.venues, tail: previous.tail } : m.state,
+        );
+        if (!quotesRef.current) {
+          setQuotes(m.quotes);
+          takeQuotes(m.quotes);
+        }
         if (ui.tab === 'volume') setVolume(m.volume);
         snapshotLoaded.v = true;
         adoptVenues(m.state.venues ?? []);
@@ -400,8 +498,8 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
         // Fills broadcast while the snapshot was in flight are NOT in the
         // response — re-apply them on top instead of discarding.
         const buffered = pendingFills.current;
-        if (ui.tab === 'markouts') setFills((previous) => buffered.reduce((acc, f) => upsertFill(acc, f),
-          hist === null ? previous : [...hist].reverse()));
+        if (ui.tab === 'markouts')
+          setFills((previous) => buffered.reduce((acc, f) => upsertFill(acc, f), hist === null ? previous : [...hist].reverse()));
         // Re-key the buffers to this registry and revision unless the stream
         // or a merged history has keyed them to both already.
         if (ui.tab === 'exec' && seededRef.current !== seedTag()) reseed();
@@ -411,9 +509,11 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
         // The socket can be live before persisted history is ready. Retry
         // independently of reconnects and keep buffering deltas until success.
         if (mounted.v && request === snapshotRequest) snapshotRetry = setTimeout(loadSnapshot, 1_000);
-      }
-      finally {
-        if (loaded && request === snapshotRequest) { resyncing = false; pendingFills.current = []; }
+      } finally {
+        if (loaded && request === snapshotRequest) {
+          resyncing = false;
+          pendingFills.current = [];
+        }
       }
     };
     loadSnapshot();
@@ -444,57 +544,68 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
     const topics: import('@shared').StreamTopic[] = [{ channel: 'state' }];
     if (ui.tab === 'markouts') topics.push({ channel: 'fill' });
     if (ui.tab === 'volume') topics.push({ channel: 'volume' }, { channel: 'gas' });
-    const dispose = connectDashboardStream(topics, (msg) => {
-      if (msg.ch === 'state') {
-        if (msg.data.block < stateBlockRef.current) return;
-        stateBlockRef.current = msg.data.block;
-        setState((prev) => mergeState(prev, msg.data));
-        if (msg.data.venues) adoptVenues(msg.data.venues);
-      }
-      else if (msg.ch === 'volume') {
-        // closed days changed server-side (a history revision): reload them
-        if ('resync' in msg) { loadSnapshot(); return; }
-        if (snapshotLoaded.v) setVolume((prev) => mergeDay(prev, msg.data));
-      }
-      else if (msg.ch === 'gas') {
-        // closed days re-costed server-side (a gas revision): reload the series
-        if ('resync' in msg) { loadGas(); return; }
-        if (gasLoaded.current) setGas((prev) => prev ? mergeGasDay(prev, msg.data) : prev);
-      }
-      else if (msg.ch === 'fill') {
-        // stored fills changed server-side (deletions included): reload the tape
-        if ('resync' in msg) { loadSnapshot(); return; }
-        if (resyncing) pendingFills.current = upsertFill(pendingFills.current, msg.data);
-        setFills((prev) => upsertFill(prev, msg.data));
-      }
-    }, (s) => {
-      setConn(s);
-      // mount already fetched the snapshot; re-fetch only after a DROP (missed
-      // WS deltas), not on the initial open racing that first fetch.
-      if (s === 'reconnecting') {
-        wasDropped.v = true;
-        quotesRef.current = null;
-        quotesObservedRef.current = false;
-        lateRef.current = null;
-        setLate([]);
-        // A new connection must request fresh history, even when the previous
-        // request is pending, and re-key the buffers even to the registry and
-        // revision they hold. Pre-drop frames may belong to a replaced branch.
-        seedFetchRef.current = null;
-        seededRef.current = '';
-        recentQuotesRef.current = [];
-        setQuoteEpoch((e) => e + 1);
-      }
-      if (s === 'live' && wasDropped.v) {
-        wasDropped.v = false;
-        setQuoteEpoch((e) => e + 1);
-        loadSnapshot();
-        if (ui.tab === 'volume') loadGas();
-      }
-    });
+    const dispose = connectDashboardStream(
+      topics,
+      (msg) => {
+        if (msg.ch === 'state') {
+          if (msg.data.block < stateBlockRef.current) return;
+          stateBlockRef.current = msg.data.block;
+          setState((prev) => mergeState(prev, msg.data));
+          if (msg.data.venues) adoptVenues(msg.data.venues);
+        } else if (msg.ch === 'volume') {
+          // closed days changed server-side (a history revision): reload them
+          if ('resync' in msg) {
+            loadSnapshot();
+            return;
+          }
+          if (snapshotLoaded.v) setVolume((prev) => mergeDay(prev, msg.data));
+        } else if (msg.ch === 'gas') {
+          // closed days re-costed server-side (a gas revision): reload the series
+          if ('resync' in msg) {
+            loadGas();
+            return;
+          }
+          if (gasLoaded.current) setGas((prev) => (prev ? mergeGasDay(prev, msg.data) : prev));
+        } else if (msg.ch === 'fill') {
+          // stored fills changed server-side (deletions included): reload the tape
+          if ('resync' in msg) {
+            loadSnapshot();
+            return;
+          }
+          if (resyncing) pendingFills.current = upsertFill(pendingFills.current, msg.data);
+          setFills((prev) => upsertFill(prev, msg.data));
+        }
+      },
+      (s) => {
+        setConn(s);
+        // mount already fetched the snapshot; re-fetch only after a DROP (missed
+        // WS deltas), not on the initial open racing that first fetch.
+        if (s === 'reconnecting') {
+          wasDropped.v = true;
+          quotesRef.current = null;
+          quotesObservedRef.current = false;
+          lateRef.current = null;
+          setLate([]);
+          // A new connection must request fresh history, even when the previous
+          // request is pending, and re-key the buffers even to the registry and
+          // revision they hold. Pre-drop frames may belong to a replaced branch.
+          seedFetchRef.current = null;
+          seededRef.current = '';
+          recentQuotesRef.current = [];
+          setQuoteEpoch((e) => e + 1);
+        }
+        if (s === 'live' && wasDropped.v) {
+          wasDropped.v = false;
+          setQuoteEpoch((e) => e + 1);
+          loadSnapshot();
+          if (ui.tab === 'volume') loadGas();
+        }
+      },
+    );
 
     return () => {
-      mounted.v = false; seedFetchRef.current = null;
+      mounted.v = false;
+      seedFetchRef.current = null;
       if (snapshotRetry) clearTimeout(snapshotRetry);
       if (gasRetry) clearTimeout(gasRetry);
       dispose();
@@ -507,20 +618,26 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
   // resyncs), so this one ignores it.
   useEffect(() => {
     if (ui.tab !== 'exec') return;
-    return connectDashboardStream([{ channel: 'quotes', market: ui.pair, sizeUsd: ui.size, baseline: baselineOn }], (msg) => {
-      if (msg.ch !== 'quotes') return;
-      // Bootstrap carries the head with empty rows, not an observed quote.
-      // The latest completed frame can legitimately be one block behind it.
-      const current = quotesRef.current;
-      if (current && (msg.data.revision ?? 0) < (current.revision ?? 0)) return;
-      if (current && quotesObservedRef.current && msg.data.block < current.block
-        && (msg.data.revision ?? 0) === (current.revision ?? 0)) return;
-      quotesObservedRef.current = true;
-      const tracked = trackLate(lateRef.current, msg.data, ui.pair, ui.size);
-      lateRef.current = tracked.state;
-      setLate(tracked.late);
-      setQuotes(msg.data); pushSnapshot(msg.data); setFrame((f) => f + 1);
-    }, () => {});
+    return connectDashboardStream(
+      [{ channel: 'quotes', market: ui.pair, sizeUsd: ui.size, baseline: baselineOn }],
+      (msg) => {
+        if (msg.ch !== 'quotes') return;
+        // Bootstrap carries the head with empty rows, not an observed quote.
+        // The latest completed frame can legitimately be one block behind it.
+        const current = quotesRef.current;
+        if (current && (msg.data.revision ?? 0) < (current.revision ?? 0)) return;
+        if (current && quotesObservedRef.current && msg.data.block < current.block && (msg.data.revision ?? 0) === (current.revision ?? 0))
+          return;
+        quotesObservedRef.current = true;
+        const tracked = trackLate(lateRef.current, msg.data, ui.pair, ui.size);
+        lateRef.current = tracked.state;
+        setLate(tracked.late);
+        setQuotes(msg.data);
+        pushSnapshot(msg.data);
+        setFrame((f) => f + 1);
+      },
+      () => {},
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ui.tab, ui.pair, ui.size, baselineOn]);
 
@@ -547,15 +664,23 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
           stats = await fetchQuoteStats(ui.pair, ui.size);
           revision = await whenKnown(knownRevision);
         }
-        if (active) setQuoteStats(stats.market === ui.pair && stats.sizeUsd === ui.size
-          && stats.revision === revision ? stats : null);
-      } catch { if (active) setQuoteStats(null); }
-      finally { loading = false; }
+        if (active) setQuoteStats(stats.market === ui.pair && stats.sizeUsd === ui.size && stats.revision === revision ? stats : null);
+      } catch {
+        if (active) setQuoteStats(null);
+      } finally {
+        loading = false;
+      }
     };
     void load();
-    const id = setInterval(() => { void load(); }, QUOTE_STATS_REFRESH_MS);
+    const id = setInterval(() => {
+      void load();
+    }, QUOTE_STATS_REFRESH_MS);
     document.addEventListener('visibilitychange', load);
-    return () => { active = false; clearInterval(id); document.removeEventListener('visibilitychange', load); };
+    return () => {
+      active = false;
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', load);
+    };
   }, [ui.tab, ui.pair, ui.size, quoteEpoch]);
 
   // server-side leaderboard aggregates: fetch on tab entry + window change, then
@@ -564,39 +689,79 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
   useEffect(() => {
     if (ui.tab !== 'leaderboard') return;
     let on = true;
-    const load = () => { if (document.hidden) return; fetchLeaderboard(lbDays).then((d) => { if (on) setLb(d); }).catch(() => { /* retried on the next poll */ }); };
+    const load = () => {
+      if (document.hidden) return;
+      fetchLeaderboard(lbDays)
+        .then((d) => {
+          if (on) setLb(d);
+        })
+        .catch(() => {
+          /* retried on the next poll */
+        });
+    };
     load();
     document.addEventListener('visibilitychange', load);
     const id = setInterval(load, 30_000);
-    return () => { on = false; clearInterval(id); document.removeEventListener('visibilitychange', load); };
+    return () => {
+      on = false;
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', load);
+    };
   }, [ui.tab, lbDays]);
   // markout curves: same window, slower poll — the aggregate moves with whole
   // fills aging past +15s, and the server caches it per window anyway.
   useEffect(() => {
     if (ui.tab !== 'leaderboard') return;
     let on = true;
-    const load = () => { if (document.hidden) return; fetchMarkoutCurves(lbDays).then((d) => { if (on) setCurves(d); }).catch(() => { /* retried on the next poll */ }); };
+    const load = () => {
+      if (document.hidden) return;
+      fetchMarkoutCurves(lbDays)
+        .then((d) => {
+          if (on) setCurves(d);
+        })
+        .catch(() => {
+          /* retried on the next poll */
+        });
+    };
     load();
     document.addEventListener('visibilitychange', load);
     const id = setInterval(load, 60_000);
-    return () => { on = false; clearInterval(id); document.removeEventListener('visibilitychange', load); };
+    return () => {
+      on = false;
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', load);
+    };
   }, [ui.tab, lbDays]);
   // the Markouts tab's OUTLIER_FEED reads the 24h aggregate.
   useEffect(() => {
     if (ui.tab !== 'markouts') return;
     let on = true;
-    const load = () => { if (document.hidden) return; fetchLeaderboard(1).then((d) => { if (on) setLbDay(d); }).catch(() => { /* retried on the next poll */ }); };
+    const load = () => {
+      if (document.hidden) return;
+      fetchLeaderboard(1)
+        .then((d) => {
+          if (on) setLbDay(d);
+        })
+        .catch(() => {
+          /* retried on the next poll */
+        });
+    };
     load();
     document.addEventListener('visibilitychange', load);
     const id = setInterval(load, 30_000);
-    return () => { on = false; clearInterval(id); document.removeEventListener('visibilitychange', load); };
+    return () => {
+      on = false;
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', load);
+    };
   }, [ui.tab]);
   // Chart buffers and their REST history are needed only on Execution. Entry
   // also re-keys them after pair/registry changes made on another page, and
   // a baseline toggle reloads the history its venues' lines are drawn from.
   useEffect(() => {
     if (ui.tab !== 'exec') return;
-    reseed(); setFrame((f) => f + 1);
+    reseed();
+    setFrame((f) => f + 1);
     /* eslint-disable-next-line */
   }, [ui.tab, ui.pair, ui.size, baselineOn]);
   // A new registry or quote revision re-keys them too, unless bootstrap, the
@@ -605,7 +770,8 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
   const quoteRevision = quotes?.revision ?? 0;
   useEffect(() => {
     if (ui.tab !== 'exec' || seededRef.current === seedTag()) return;
-    reseed(); setFrame((f) => f + 1);
+    reseed();
+    setFrame((f) => f + 1);
     /* eslint-disable-next-line */
   }, [quoteRevision, venueIds(state).join(',')]);
 
@@ -624,32 +790,93 @@ export function DashboardProvider({ children, chartOnly }: { children: ReactNode
   }, [venues]);
   // the CEX benchmark for a market, routed by base asset (Bybit for MON, Binance
   // for BTC/ETH). A stable cross has none: no CEX walk, its mid is a leg ratio.
-  const referenceFor = useMemo(() => (market: string): VenueMeta | undefined => {
-    const pair = pairOf(market);
-    if (!pair) return reference;
-    const id = refCexOf(pair);
-    return id ? venuesById[id] : undefined;
-  }, [venuesById, reference]);
+  const referenceFor = useMemo(
+    () =>
+      (market: string): VenueMeta | undefined => {
+        const pair = pairOf(market);
+        if (!pair) return reference;
+        const id = refCexOf(pair);
+        return id ? venuesById[id] : undefined;
+      },
+    [venuesById, reference],
+  );
 
-  const api = useMemo<Dashboard>(() => ({
-    ...ui, conn, state, quotes, late, volume, fills, lb, lbDay, curves, gas, frame,
-    venues, displayVenues, baselines, reference, references, referenceFor, venuesById,
-    series: seriesRef.current, quoteStats,
-    set: (k, v) => setUi((s) => ({ ...s, [k]: v })),
-    toggleVenue: (id) => setUi((s) => ({ ...s, venueToggles: { ...s.venueToggles, [id]: !s.venueToggles[id] } })),
-    toggleTheme: () => {
-      const theme: Theme = ui.theme === 'dark' ? 'light' : 'dark';
-      // Side effects in the handler — NOT the state updater, which React may
-      // defer or double-invoke. Set the html attr so the DOM re-skins instantly
-      // via CSS vars, and persist the choice.
-      try { localStorage.setItem('pamm-theme', theme); } catch { /* private mode */ }
-      document.documentElement.dataset.theme = theme;
-      setUi((s) => ({ ...s, theme }));
-      // canvas colors come from JS getters (not var()), so force a repaint.
-      setFrame((f) => f + 1);
-    },
-    resetLb: () => setUi((s) => ({ ...s, lbWin: '24H', lbGroup: 'PROTOCOL', lbHz: 'T+0S', lbWinners: true, lbTop: 25, cvFlow: 'ALL', cvRoute: 'ALL', cvEntry: 'ALL' })),
-  }), [ui, conn, state, quotes, late, quoteStats, volume, fills, lb, lbDay, curves, gas, frame, venues, displayVenues, baselines, reference, references, referenceFor, venuesById]);
+  const api = useMemo<Dashboard>(
+    () => ({
+      ...ui,
+      conn,
+      state,
+      quotes,
+      late,
+      volume,
+      fills,
+      lb,
+      lbDay,
+      curves,
+      gas,
+      frame,
+      venues,
+      displayVenues,
+      baselines,
+      reference,
+      references,
+      referenceFor,
+      venuesById,
+      series: seriesRef.current,
+      quoteStats,
+      set: (k, v) => setUi((s) => ({ ...s, [k]: v })),
+      toggleVenue: (id) => setUi((s) => ({ ...s, venueToggles: { ...s.venueToggles, [id]: !s.venueToggles[id] } })),
+      toggleTheme: () => {
+        const theme: Theme = ui.theme === 'dark' ? 'light' : 'dark';
+        // Side effects in the handler — NOT the state updater, which React may
+        // defer or double-invoke. Set the html attr so the DOM re-skins instantly
+        // via CSS vars, and persist the choice.
+        try {
+          localStorage.setItem('pamm-theme', theme);
+        } catch {
+          /* private mode */
+        }
+        document.documentElement.dataset.theme = theme;
+        setUi((s) => ({ ...s, theme }));
+        // canvas colors come from JS getters (not var()), so force a repaint.
+        setFrame((f) => f + 1);
+      },
+      resetLb: () =>
+        setUi((s) => ({
+          ...s,
+          lbWin: '24H',
+          lbGroup: 'PROTOCOL',
+          lbHz: 'T+0S',
+          lbWinners: true,
+          lbTop: 25,
+          cvFlow: 'ALL',
+          cvRoute: 'ALL',
+          cvEntry: 'ALL',
+        })),
+    }),
+    [
+      ui,
+      conn,
+      state,
+      quotes,
+      late,
+      quoteStats,
+      volume,
+      fills,
+      lb,
+      lbDay,
+      curves,
+      gas,
+      frame,
+      venues,
+      displayVenues,
+      baselines,
+      reference,
+      references,
+      referenceFor,
+      venuesById,
+    ],
+  );
 
   return <Ctx.Provider value={api}>{children}</Ctx.Provider>;
 }
@@ -679,13 +906,18 @@ export function mergeGasDay(prev: GasResponse, d: GasDay): GasResponse {
   if (i === -1) days.push(d);
   else days.splice(i, days[i].utcDay === d.utcDay ? 1 : 0, d);
   let last = -1;
-  days.forEach((x, k) => { if (x.approx?.length) last = k; });
+  days.forEach((x, k) => {
+    if (x.approx?.length) last = k;
+  });
   const exactFromUtc = last === -1 ? undefined : days[last + 1]?.utcDay;
   let approx = prev.approx;
   if (days.some((x) => x.approx !== undefined)) {
     const latest = new Map<string, GasDay>();
     for (const x of days) for (const venue of Object.keys(x.byVenue)) latest.set(venue, x);
-    approx = [...latest].filter(([venue, x]) => x.approx?.includes(venue)).map(([venue]) => venue).sort();
+    approx = [...latest]
+      .filter(([venue, x]) => x.approx?.includes(venue))
+      .map(([venue]) => venue)
+      .sort();
   }
   return exactFromUtc === undefined ? { days, approx } : { days, approx, exactFromUtc };
 }

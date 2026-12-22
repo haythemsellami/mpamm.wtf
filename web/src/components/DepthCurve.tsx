@@ -3,10 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { DepthSnapshot } from '@shared';
 import { C, hexA } from '../theme';
 import { useViewport } from '../lib/viewport';
-import {
-  DEPTH_AX_BPS, DEPTH_VIEW_H, DEPTH_VIEW_W, DEPTH_X_TICKS, DEPTH_Y_TICKS,
-  depthLegPath, depthX, depthY,
-} from '../lib/depth-curve';
+import { DEPTH_AX_BPS, DEPTH_VIEW_H, DEPTH_VIEW_W, DEPTH_X_TICKS, DEPTH_Y_TICKS, depthLegPath, depthX, depthY } from '../lib/depth-curve';
 import { sizeLabel } from '../lib/format';
 import { DepthTween } from '../lib/depth-tween';
 
@@ -41,7 +38,11 @@ interface Leg {
  * venues apart. No fills either — filled areas between two venues' legs read as
  * a quantity, and the space between two spread curves is not one.
  */
-export function DepthCurveChart({ snapshot, venues, refName }: {
+export function DepthCurveChart({
+  snapshot,
+  venues,
+  refName,
+}: {
   snapshot: DepthSnapshot | null;
   /** active venues, in the order the toggle row shows them. */
   venues: DepthVenue[];
@@ -80,23 +81,34 @@ export function DepthCurveChart({ snapshot, venues, refName }: {
   const visible = useRef(true);
   const snap = useRef(() => {});
   useLayoutEffect(() => {
-    const tw = tween.current ??= new DepthTween();
+    const tw = (tween.current ??= new DepthTween());
     const curves = snapshot?.venues ?? [];
     // paths render 1:1 with legs
-    const paint = () => legs.forEach((l, i) => {
-      const curve = tw.curve(l.venueId);
-      svg.current?.children.item(i)?.setAttribute('d', (curve && depthLegPath(curve, l.side)) || '');
-    });
-    snap.current = () => { tw.set(curves, true); paint(); };
+    const paint = () =>
+      legs.forEach((l, i) => {
+        const curve = tw.curve(l.venueId);
+        svg.current?.children.item(i)?.setAttribute('d', (curve && depthLegPath(curve, l.side)) || '');
+      });
+    snap.current = () => {
+      tw.set(curves, true);
+      paint();
+    };
     const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduce || !visible.current || typeof requestAnimationFrame !== 'function') { snap.current(); return; }
+    if (reduce || !visible.current || typeof requestAnimationFrame !== 'function') {
+      snap.current();
+      return;
+    }
     tw.set(curves);
     paint();
-    let raf = 0, last = performance.now();
+    let raf = 0,
+      last = performance.now();
     const tick = (now: number) => {
       raf = 0;
       if (!visible.current) return;
-      if (now - last < FRAME_MS) { raf = requestAnimationFrame(tick); return; }
+      if (now - last < FRAME_MS) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
       const moving = tw.step(now - last);
       last = now;
       paint();
@@ -117,7 +129,7 @@ export function DepthCurveChart({ snapshot, venues, refName }: {
     return () => io.disconnect();
   }, []);
 
-  const pct = (n: number, span: number) => `${(n / span * 100).toFixed(3)}%`;
+  const pct = (n: number, span: number) => `${((n / span) * 100).toFixed(3)}%`;
   const sideLabel = { fontSize: 9, color: C.faint2, letterSpacing: '.14em', flex: 'none' } as const;
   const chips = legend.map((v) => (
     <div key={v.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: C.text3 }}>
@@ -157,54 +169,108 @@ export function DepthCurveChart({ snapshot, venues, refName }: {
             it only stretches horizontally. */}
         <div style={{ position: 'relative', height: DEPTH_VIEW_H }}>
           {DEPTH_X_TICKS.filter((t) => t !== 0).map((t) => (
-            <div key={t} style={{
-              position: 'absolute', top: 0, bottom: 0, left: pct(depthX(t), DEPTH_VIEW_W), width: 1,
-              background: `repeating-linear-gradient(to bottom, ${C.line} 0 2px, transparent 2px 6px)`,
-            }} />
+            <div
+              key={t}
+              style={{
+                position: 'absolute',
+                top: 0,
+                bottom: 0,
+                left: pct(depthX(t), DEPTH_VIEW_W),
+                width: 1,
+                background: `repeating-linear-gradient(to bottom, ${C.line} 0 2px, transparent 2px 6px)`,
+              }}
+            />
           ))}
-          <div style={{ position: 'absolute', top: 0, bottom: 0, left: pct(depthX(0), DEPTH_VIEW_W), width: 1, background: 'var(--green-line)' }} />
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              bottom: 0,
+              left: pct(depthX(0), DEPTH_VIEW_W),
+              width: 1,
+              background: 'var(--green-line)',
+            }}
+          />
           {DEPTH_Y_TICKS.map((n) => (
-            <div key={n} style={{
-              position: 'absolute', right: 'calc(100% + 10px)', top: pct(depthY(n), DEPTH_VIEW_H),
-              transform: 'translateY(-50%)', fontSize: 10, color: C.faint2, whiteSpace: 'nowrap',
-            }}>{sizeLabel(n)}</div>
+            <div
+              key={n}
+              style={{
+                position: 'absolute',
+                right: 'calc(100% + 10px)',
+                top: pct(depthY(n), DEPTH_VIEW_H),
+                transform: 'translateY(-50%)',
+                fontSize: 10,
+                color: C.faint2,
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {sizeLabel(n)}
+            </div>
           ))}
           {/* Axis labels are HTML, never SVG <text>: preserveAspectRatio="none"
               shears anything drawn inside this viewBox. */}
           <svg
             ref={svg}
-            viewBox={`0 0 ${DEPTH_VIEW_W} ${DEPTH_VIEW_H}`} preserveAspectRatio="none"
-            role="img" aria-label={`Executable spread in bps versus ${refName} mid across trade size, per venue`}
+            viewBox={`0 0 ${DEPTH_VIEW_W} ${DEPTH_VIEW_H}`}
+            preserveAspectRatio="none"
+            role="img"
+            aria-label={`Executable spread in bps versus ${refName} mid across trade size, per venue`}
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', overflow: 'visible' }}
           >
             {legs.map((l) => (
               // non-scaling-stroke: the horizontal stretch would otherwise
               // thicken every line as the panel widens.
-              <path key={l.key} fill="none" stroke={l.stroke} strokeWidth={1.6} opacity={stale ? 0.35 : 1}
-                strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+              <path
+                key={l.key}
+                fill="none"
+                stroke={l.stroke}
+                strokeWidth={1.6}
+                opacity={stale ? 0.35 : 1}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+              />
             ))}
           </svg>
           {!legs.length && (
-            <div style={{
-              position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: 10, color: C.faint2, letterSpacing: '.04em',
-            }}>
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 10,
+                color: C.faint2,
+                letterSpacing: '.04em',
+              }}
+            >
               {snapshot ? `no venue quotes ${snapshot.market} inside ±${DEPTH_AX_BPS} bps` : 'sampling depth…'}
             </div>
           )}
         </div>
         <div style={{ position: 'relative', height: 18, marginTop: 8 }}>
           {DEPTH_X_TICKS.map((t) => (
-            <div key={t} style={{
-              position: 'absolute', top: 0, left: pct(depthX(t), DEPTH_VIEW_W), transform: 'translateX(-50%)',
-              fontSize: 9.5, color: t === 0 ? C.green : C.faint2,
-            }}>{t === 0 ? '0' : (t > 0 ? '+' : '') + t}</div>
+            <div
+              key={t}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: pct(depthX(t), DEPTH_VIEW_W),
+                transform: 'translateX(-50%)',
+                fontSize: 9.5,
+                color: t === 0 ? C.green : C.faint2,
+              }}
+            >
+              {t === 0 ? '0' : (t > 0 ? '+' : '') + t}
+            </div>
           ))}
         </div>
       </div>
 
       <div style={{ fontSize: 9, color: C.faint3, margin: `2px 0 4px ${mobile ? 0 : GUTTER}px`, lineHeight: 1.5 }}>
-        each leg = executable spread at that notional · a leg ends where the venue stops quoting size · x = bps vs {refName} mid, y = log notional
+        each leg = executable spread at that notional · a leg ends where the venue stops quoting size · x = bps vs {refName} mid, y = log
+        notional
         {snapshot ? ` · sampled block ${snapshot.asOfBlock.toLocaleString()}` : ''}
       </div>
     </div>

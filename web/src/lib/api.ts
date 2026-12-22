@@ -1,7 +1,19 @@
 import { subscribeTopics } from './subscriptions';
 import type { StreamTopic } from '@shared';
 import { COMPACT_QUOTE_SCALE, fillCursor, type FillCursor } from '@shared';
-import type { MarketsResponse, StreamMessage, DepthSnapshot, Fill, QuoteSnapshot, QuoteStatsResponse, LeaderboardResponse, GasResponse, MarkoutCurvesResponse, CompactQuoteFrame, CompactQuoteHistory } from '@shared';
+import type {
+  MarketsResponse,
+  StreamMessage,
+  DepthSnapshot,
+  Fill,
+  QuoteSnapshot,
+  QuoteStatsResponse,
+  LeaderboardResponse,
+  GasResponse,
+  MarkoutCurvesResponse,
+  CompactQuoteFrame,
+  CompactQuoteHistory,
+} from '@shared';
 
 export async function fetchMarkets(volume = false): Promise<MarketsResponse> {
   const r = await fetch(`/api/bootstrap${volume ? '?volume=1' : ''}`);
@@ -17,7 +29,7 @@ export async function fetchMarkets(volume = false): Promise<MarketsResponse> {
 export async function fetchQuoteHistory(market: string, size: number): Promise<QuoteSnapshot[]> {
   const r = await fetch(`/api/quotes/history?market=${encodeURIComponent(market)}&size=${size}&format=compact`);
   if (!r.ok) throw new Error(`/api/quotes/history ${r.status}`);
-  const body = await r.json() as QuoteSnapshot[] | CompactQuoteHistory;
+  const body = (await r.json()) as QuoteSnapshot[] | CompactQuoteHistory;
   return Array.isArray(body) ? body : body.frames.map((frame) => decodeQuoteFrame(frame, market, size));
 }
 
@@ -30,11 +42,17 @@ function decodeQuoteFrame({ block, ts, revision, mid, rows }: CompactQuoteFrame,
   // anything that still decodes to no price reads as unquoted, never NaN.
   const px = (offset: number | null) => (offset === null || mid === null || !(mid > 0) ? 0 : mid * (1 + offset / COMPACT_QUOTE_SCALE));
   return {
-    block, ts, revision, monUsd: 0,
+    block,
+    ts,
+    revision,
+    monUsd: 0,
     rows: rows.map(([venueId, bid, ask, own = 0]) => {
-      const bidPx = px(bid), askPx = px(ask), rowMid = px(own);
+      const bidPx = px(bid),
+        askPx = px(ask),
+        rowMid = px(own);
       const bps = (p: number) => (p > 0 && rowMid > 0 ? (p / rowMid - 1) * 1e4 : 0);
-      const bidBps = bps(bidPx), askBps = bps(askPx);
+      const bidBps = bps(bidPx),
+        askBps = bps(askPx);
       const spreadBps = bidPx > 0 && askPx > 0 ? askBps - bidBps : 0;
       return { venueId, market, sizeUsd, bidPx, askPx, bidBps, askBps, spreadBps, filledFull: true, feeBps: 0, ts };
     }),
@@ -69,7 +87,10 @@ export const HIDDEN_GRACE_MS = 60_000;
 export function whileVisible(suspend: () => void, resume: () => void): () => void {
   let grace: ReturnType<typeof setTimeout> | undefined;
   const onVisibilityChange = () => {
-    if (grace) { clearTimeout(grace); grace = undefined; }
+    if (grace) {
+      clearTimeout(grace);
+      grace = undefined;
+    }
     if (document.hidden) grace = setTimeout(suspend, HIDDEN_GRACE_MS);
     else resume();
   };
@@ -93,9 +114,9 @@ export function whileVisible(suspend: () => void, resume: () => void): () => voi
 export type FillFilter = { venue?: string; side?: 'buy' | 'sell'; minUsd?: number };
 
 const filterQuery = (filter?: FillFilter): string =>
-  (filter?.venue ? `&venue=${encodeURIComponent(filter.venue)}` : '')
-  + (filter?.side ? `&side=${filter.side}` : '')
-  + (filter?.minUsd !== undefined ? `&minUsd=${filter.minUsd}` : '');
+  (filter?.venue ? `&venue=${encodeURIComponent(filter.venue)}` : '') +
+  (filter?.side ? `&side=${filter.side}` : '') +
+  (filter?.minUsd !== undefined ? `&minUsd=${filter.minUsd}` : '');
 
 /** Recent fills window (persisted) — feeds the live SWAP_TAPE. The leaderboard
  *  and outlier stats come pre-aggregated from /api/leaderboard instead (raw
@@ -128,7 +149,7 @@ export async function fetchLeaderboard(days: number): Promise<LeaderboardRespons
   for (let attempt = 0; attempt < 2; attempt++) {
     const index = await fetch(`/api/leaderboard/publication?days=${days}${attempt ? `&refresh=${Date.now()}` : ''}`);
     if (!index.ok) throw new Error(`/api/leaderboard/publication ${index.status}`);
-    const { url } = await index.json() as { url: string };
+    const { url } = (await index.json()) as { url: string };
     if (!/^\/api\/analytics\/[a-f0-9]{64}\.json$/.test(url)) throw new Error('invalid aggregate revision');
     const result = await fetch(url);
     if (result.status === 404) continue;
@@ -146,21 +167,47 @@ export async function fetchMarkoutCurves(days: number): Promise<MarkoutCurvesRes
 }
 
 /** Page-scoped stream, shared across components and visible browser tabs. */
-export function connectDashboardStream(topics: StreamTopic[], onMsg: (message: StreamMessage) => void,
-  onState: (state: 'live' | 'reconnecting') => void): () => void {
+export function connectDashboardStream(
+  topics: StreamTopic[],
+  onMsg: (message: StreamMessage) => void,
+  onState: (state: 'live' | 'reconnecting') => void,
+): () => void {
   let dispose: (() => void) | undefined;
-  const open = () => { dispose ??= subscribeTopics(topics, (m) => { if (m.ch !== 'depth') onMsg(m); }, onState); };
+  const open = () => {
+    dispose ??= subscribeTopics(
+      topics,
+      (m) => {
+        if (m.ch !== 'depth') onMsg(m);
+      },
+      onState,
+    );
+  };
   open();
-  const gate = whileVisible(() => { onState('reconnecting'); dispose?.(); dispose = undefined; }, open);
-  return () => { gate(); dispose?.(); };
+  const gate = whileVisible(() => {
+    onState('reconnecting');
+    dispose?.();
+    dispose = undefined;
+  }, open);
+  return () => {
+    gate();
+    dispose?.();
+  };
 }
 
 export function connectLiveDepth(market: string, onSnapshot: (snapshot: DepthSnapshot) => void): () => void {
   let dispose: (() => void) | undefined;
-  const open = () => { dispose ??= subscribeTopics([{ channel: 'depth', market }], (m) => {
-    if (m.ch === 'depth' && m.data.market === market) onSnapshot(m.data);
-  }); };
+  const open = () => {
+    dispose ??= subscribeTopics([{ channel: 'depth', market }], (m) => {
+      if (m.ch === 'depth' && m.data.market === market) onSnapshot(m.data);
+    });
+  };
   open();
-  const gate = whileVisible(() => { dispose?.(); dispose = undefined; }, open);
-  return () => { gate(); dispose?.(); };
+  const gate = whileVisible(() => {
+    dispose?.();
+    dispose = undefined;
+  }, open);
+  return () => {
+    gate();
+    dispose?.();
+  };
 }

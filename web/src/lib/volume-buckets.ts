@@ -15,7 +15,12 @@ import type { DailyVolume, GasResponse } from '@shared';
  *  the days actually PRESENT (not the calendar edges), so the axis label and
  *  the tooltip span always state the real covered range rather than implying
  *  data we don't have. */
-export interface Bucket { iso0: string; isoEnd: string; partial: boolean; days: DailyVolume[] }
+export interface Bucket {
+  iso0: string;
+  isoEnd: string;
+  partial: boolean;
+  days: DailyVolume[];
+}
 export const bucketDays = (days: DailyVolume[], gran: string): Bucket[] => {
   const keyOf = (iso: string) => (gran === 'M' ? iso.slice(0, 7) : String(Math.floor((Date.parse(iso) / 86_400_000 - 4) / 7)));
   if (gran !== 'W' && gran !== 'M') return days.map((x) => ({ iso0: x.utcDay, isoEnd: x.utcDay, partial: !!x.partial, days: [x] }));
@@ -23,8 +28,15 @@ export const bucketDays = (days: DailyVolume[], gran: string): Bucket[] => {
   let k0: string | null = null;
   for (const x of days) {
     const k = keyOf(x.utcDay);
-    if (k !== k0) { k0 = k; out.push({ iso0: x.utcDay, isoEnd: x.utcDay, partial: !!x.partial, days: [x] }); }
-    else { const b = out[out.length - 1]; b.days.push(x); b.isoEnd = x.utcDay; b.partial = b.partial || !!x.partial; }
+    if (k !== k0) {
+      k0 = k;
+      out.push({ iso0: x.utcDay, isoEnd: x.utcDay, partial: !!x.partial, days: [x] });
+    } else {
+      const b = out[out.length - 1];
+      b.days.push(x);
+      b.isoEnd = x.utcDay;
+      b.partial = b.partial || !!x.partial;
+    }
   }
   return out;
 };
@@ -43,10 +55,11 @@ export const burnApprox = (gas: GasResponse | null): ((b: Bucket, vid: string) =
   const perDay = days.some((g) => g.approx);
   const everyDay = new Set(gas?.approx ?? []);
   const byDay = new Map(days.map((g) => [g.utcDay, g]));
-  return (b, vid) => b.days.some((x) => {
-    const g = byDay.get(x.utcDay);
-    return (g?.byVenue[vid]?.mon ?? 0) > 0 && (perDay ? !!g?.approx?.includes(vid) : everyDay.has(vid));
-  });
+  return (b, vid) =>
+    b.days.some((x) => {
+      const g = byDay.get(x.utcDay);
+      return (g?.byVenue[vid]?.mon ?? 0) > 0 && (perDay ? !!g?.approx?.includes(vid) : everyDay.has(vid));
+    });
 };
 
 /** Where exact gas begins across a chart's bars, in bar widths from the left:
@@ -64,5 +77,4 @@ export const exactFromAt = (buckets: Bucket[], exactFromUtc: string | undefined)
 
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 /** The cutover divider's tag: `EXACT · NOV 28 →`, exact gas from that UTC day on. */
-export const exactTag = (utcDay: string): string =>
-  `EXACT · ${MONTHS[Number(utcDay.slice(5, 7)) - 1]} ${Number(utcDay.slice(8, 10))} →`;
+export const exactTag = (utcDay: string): string => `EXACT · ${MONTHS[Number(utcDay.slice(5, 7)) - 1]} ${Number(utcDay.slice(8, 10))} →`;

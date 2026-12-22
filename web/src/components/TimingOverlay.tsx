@@ -16,14 +16,29 @@ export function TimingOverlay() {
   if (!on) return null;
   const summary = timingSummary(timingSamples());
   return (
-    <div data-timing-overlay style={{
-      position: 'fixed', right: 12, bottom: 12, zIndex: 60, padding: '8px 10px', fontSize: 10,
-      lineHeight: 1.6, background: C.overlay, border: `1px solid ${C.line}`, color: C.text2, minWidth: 210,
-    }}>
+    <div
+      data-timing-overlay
+      style={{
+        position: 'fixed',
+        right: 12,
+        bottom: 12,
+        zIndex: 60,
+        padding: '8px 10px',
+        fontSize: 10,
+        lineHeight: 1.6,
+        background: C.overlay,
+        border: `1px solid ${C.line}`,
+        color: C.text2,
+        minWidth: 210,
+      }}
+    >
       <div style={{ color: C.faint2, letterSpacing: '.06em', marginBottom: 2 }}>TIMING · p50 / p90 ms</div>
       {Object.entries(summary).map(([hop, v]) => (
         <div key={hop} data-hop={hop} style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
-          <span>{hop}{hop.startsWith('proposal') ? ' *' : ''}</span>
+          <span>
+            {hop}
+            {hop.startsWith('proposal') ? ' *' : ''}
+          </span>
           <span style={{ color: C.text }}>{v ? `${Math.round(v.p50)} / ${Math.round(v.p90)} (${v.n})` : '—'}</span>
         </div>
       ))}

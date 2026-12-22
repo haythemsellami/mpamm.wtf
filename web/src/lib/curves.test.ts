@@ -4,18 +4,28 @@ import { curveView, niceTicks } from './curves';
 
 const N = CURVE_OFFSETS_S.length;
 const cell = (over: Partial<MarkoutCurveCell>): MarkoutCurveCell => ({
-  venueId: 'a', flow: 'quiet', route: 'single', category: 'DIRECT', fills: 10, usd: 100,
-  usdBps: new Array(N).fill(100), ...over,
+  venueId: 'a',
+  flow: 'quiet',
+  route: 'single',
+  category: 'DIRECT',
+  fills: 10,
+  usd: 100,
+  usdBps: new Array(N).fill(100),
+  ...over,
 });
 const res = (cells: MarkoutCurveCell[]): MarkoutCurvesResponse => ({
-  days: 1, generatedAt: 0, offsetsS: [...CURVE_OFFSETS_S], quietMoveBps: 1, cells,
+  days: 1,
+  generatedAt: 0,
+  offsetsS: [...CURVE_OFFSETS_S],
+  quietMoveBps: 1,
+  cells,
   coverage: { a: { fills: 40, usd: 400 }, b: { fills: 10, usd: 100 } },
 });
 const ALL = { flow: 'ALL', route: 'ALL', entry: 'ALL' };
 
 describe('curveView', () => {
   const data = res([
-    cell({}),                                                                                   // taker +1
+    cell({}), // taker +1
     cell({ flow: 'moving', route: 'twoSided', category: 'MEV', usd: 300, usdBps: new Array(N).fill(-900) }), // taker −3
     cell({ venueId: 'b', usd: 100, usdBps: new Array(N).fill(200) }),
     cell({ venueId: 'gone' }),

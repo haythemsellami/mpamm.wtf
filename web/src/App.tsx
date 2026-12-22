@@ -44,7 +44,12 @@ export function App() {
           in forks. */}
       <div style={{ padding: '4px 18px 16px', fontSize: 9, letterSpacing: '.05em', color: 'var(--faint)', textAlign: 'right' }}>
         source:{' '}
-        <a href="https://github.com/haythemsellami/mpamm.wtf" target="_blank" rel="noreferrer" style={{ color: 'var(--dim)', textDecoration: 'none', borderBottom: '1px solid var(--border2)' }}>
+        <a
+          href="https://github.com/haythemsellami/mpamm.wtf"
+          target="_blank"
+          rel="noreferrer"
+          style={{ color: 'var(--dim)', textDecoration: 'none', borderBottom: '1px solid var(--border2)' }}
+        >
           github.com/haythemsellami/mpamm.wtf
         </a>{' '}
         · AGPL-3.0

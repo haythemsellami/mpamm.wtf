@@ -35,9 +35,11 @@ export function recordCanvasDraw(quote: QuoteSnapshot | null): void {
   // This bounds a presentation opportunity, not hardware scan-out. All clocks
   // here belong to this browser; the overlay's proposal → paint is the one
   // figure that subtracts a server stamp, and it says so.
-  requestAnimationFrame(() => setTimeout(() => {
-    if (!document.hidden) sample.paintOpportunityAt = browserNow();
-  }, 0));
+  requestAnimationFrame(() =>
+    setTimeout(() => {
+      if (!document.hidden) sample.paintOpportunityAt = browserNow();
+    }, 0),
+  );
   Object.assign(window, { __mpammTiming: samples });
 }
 

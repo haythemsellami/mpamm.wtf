@@ -8,7 +8,12 @@ import { ExecutionTab } from './Execution';
 const { dashboard, commits } = vi.hoisted(() => ({ dashboard: {} as Record<string, unknown>, commits: { depth: 0 } }));
 vi.mock('../store', () => ({ useDashboard: () => dashboard }));
 vi.mock('../lib/api', () => ({ connectLiveDepth: () => () => {} }));
-vi.mock('../components/DepthCurve', () => ({ DepthCurveChart: () => { commits.depth++; return null; } }));
+vi.mock('../components/DepthCurve', () => ({
+  DepthCurveChart: () => {
+    commits.depth++;
+    return null;
+  },
+}));
 vi.mock('../components/QuoteCanvas', () => ({ QuoteCanvas: () => null }));
 vi.mock('../components/PairPicker', () => ({ PairPicker: () => null, groupPairs: () => [] }));
 vi.mock('../components/SizeAvailabilityHint', () => ({ SizeAvailabilityHint: () => null }));
@@ -19,16 +24,30 @@ const venue: VenueMeta = { id: 'a', name: 'Venue A', color: { light: '#111111', 
 const snapshot = (block: number): QuoteSnapshot => ({ block, monUsd: 1, ts: block, rows: [] });
 let root: Root;
 
-const frame = (n: number) => act(() => {
-  Object.assign(dashboard, { frame: n, quotes: snapshot(n) });
-  root.render(<ExecutionTab />);
-});
+const frame = (n: number) =>
+  act(() => {
+    Object.assign(dashboard, { frame: n, quotes: snapshot(n) });
+    root.render(<ExecutionTab />);
+  });
 
 beforeEach(() => {
   commits.depth = 0;
   Object.assign(dashboard, {
-    pair: 'MON/USDC', size: 100, theme: 'dark', displayVenues: [venue], baselines: [], venues: [venue],
-    venueToggles: { a: true }, referenceFor: () => null, quotes: snapshot(0), frame: 0, late: [], state: null, series: {}, quoteStats: null, set: () => {},
+    pair: 'MON/USDC',
+    size: 100,
+    theme: 'dark',
+    displayVenues: [venue],
+    baselines: [],
+    venues: [venue],
+    venueToggles: { a: true },
+    referenceFor: () => null,
+    quotes: snapshot(0),
+    frame: 0,
+    late: [],
+    state: null,
+    series: {},
+    quoteStats: null,
+    set: () => {},
   });
   root = createRoot(document.body.appendChild(document.createElement('div')));
 });
@@ -54,21 +73,47 @@ describe('ExecutionTab depth curve', () => {
 describe('ExecutionTab LAG column', () => {
   const cex: VenueMeta = { id: 'cex', name: 'CEX', color: { light: '#222222', dark: '#dddddd' }, kind: 'cex', role: 'reference' };
   const row = (venueId: string): QuoteRow => ({
-    venueId, market: 'MON/USDC', sizeUsd: 100, bidBps: -5, askBps: 5, bidPx: 0.9995, askPx: 1.0005, spreadBps: 10,
-    filledFull: true, feeBps: 0, ts: 1,
+    venueId,
+    market: 'MON/USDC',
+    sizeUsd: 100,
+    bidBps: -5,
+    askBps: 5,
+    bidPx: 0.9995,
+    askPx: 1.0005,
+    spreadBps: 10,
+    filledFull: true,
+    feeBps: 0,
+    ts: 1,
   });
   const stat = (venueId: string, lagMs?: number): QuoteStatsRow => ({
-    venueId, p5: 1, p25: 1, p50: 1, p75: 1, p95: 1, avg: 1, sd: 0, n: 5, ...(lagMs === undefined ? {} : { lagMs }),
+    venueId,
+    p5: 1,
+    p25: 1,
+    p50: 1,
+    p75: 1,
+    p95: 1,
+    avg: 1,
+    sd: 0,
+    n: 5,
+    ...(lagMs === undefined ? {} : { lagMs }),
   });
   const lag = (id: string) => document.querySelector(`[data-legend-venue="${id}"] [data-lag]`)?.textContent;
 
   it("shows the service's estimate for the selection, and nothing on the reference", () => {
     const stats: QuoteStatsResponse = {
-      market: 'MON/USDC', sizeUsd: 100, asOf: 1, windowMs: 300_000, revision: 0, rows: [stat('a', 1_250), stat('cex')],
+      market: 'MON/USDC',
+      sizeUsd: 100,
+      asOf: 1,
+      windowMs: 300_000,
+      revision: 0,
+      rows: [stat('a', 1_250), stat('cex')],
     };
     Object.assign(dashboard, {
-      venues: [venue, cex], venueToggles: { a: true, cex: true }, referenceFor: () => cex,
-      quotes: { block: 1, monUsd: 1, ts: 1, rows: [row('a'), row('cex')] }, quoteStats: stats,
+      venues: [venue, cex],
+      venueToggles: { a: true, cex: true },
+      referenceFor: () => cex,
+      quotes: { block: 1, monUsd: 1, ts: 1, rows: [row('a'), row('cex')] },
+      quoteStats: stats,
     });
     act(() => root.render(<ExecutionTab />));
     expect([lag('a'), lag('cex')]).toEqual(['1.3s', '']);

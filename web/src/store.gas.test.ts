@@ -13,12 +13,14 @@ describe('mergeGasDay', () => {
   it("replaces today's day in place and leaves the series it was given untouched", () => {
     const prev: GasResponse = {
       days: [day('2026-11-27', { poe: 9 }, ['poe']), day('2026-11-28', { poe: 1 }, undefined, true)],
-      approx: [], exactFromUtc: '2026-11-28',
+      approx: [],
+      exactFromUtc: '2026-11-28',
     };
     const before = structuredClone(prev);
     expect(mergeGasDay(prev, day('2026-11-28', { poe: 2 }, undefined, true))).toEqual({
       days: [day('2026-11-27', { poe: 9 }, ['poe']), day('2026-11-28', { poe: 2 }, undefined, true)],
-      approx: [], exactFromUtc: '2026-11-28',
+      approx: [],
+      exactFromUtc: '2026-11-28',
     });
     expect(prev).toEqual(before);
   });
@@ -26,10 +28,15 @@ describe('mergeGasDay', () => {
   it('opens the next day at UTC midnight, closing yesterday, while exact gas still begins where it began', () => {
     const prev: GasResponse = {
       days: [day('2026-11-27', { poe: 9 }, ['poe']), day('2026-11-28', { poe: 1 }, undefined, true)],
-      approx: [], exactFromUtc: '2026-11-28',
+      approx: [],
+      exactFromUtc: '2026-11-28',
     };
     const next = mergeGasDay(prev, day('2026-11-29', { poe: 0.5 }, undefined, true));
-    expect(next.days.map((d) => [d.utcDay, d.partial])).toEqual([['2026-11-27', false], ['2026-11-28', false], ['2026-11-29', true]]);
+    expect(next.days.map((d) => [d.utcDay, d.partial])).toEqual([
+      ['2026-11-27', false],
+      ['2026-11-28', false],
+      ['2026-11-29', true],
+    ]);
     expect([next.exactFromUtc, next.approx]).toEqual(['2026-11-28', []]);
   });
 

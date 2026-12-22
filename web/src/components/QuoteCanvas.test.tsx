@@ -15,7 +15,10 @@ vi.mock('../lib/quote-series', async (importOriginal) => {
   const mod = await importOriginal<typeof import('../lib/quote-series')>();
   return {
     ...mod,
-    continuousQuoteRuns: (...args: Parameters<typeof mod.continuousQuoteRuns>) => { runCalls.n++; return mod.continuousQuoteRuns(...args); },
+    continuousQuoteRuns: (...args: Parameters<typeof mod.continuousQuoteRuns>) => {
+      runCalls.n++;
+      return mod.continuousQuoteRuns(...args);
+    },
   };
 });
 
@@ -32,7 +35,10 @@ const quotes: QuoteSnapshot = { block: 2, monUsd: 1, ts: 99_800, rows: [] };
 // Canvas geometry the component derives: a 1000 × 360 CSS-px canvas, a 10 px left
 // pad and the price scale on the right: a measured gutter of 58 px (the 30 px stub
 // text plus 12, floored at 58).
-const W = 60_000, PAD_L = 10, PAD_R = 58, PLOT_W = 1000 - PAD_L - PAD_R;
+const W = 60_000,
+  PAD_L = 10,
+  PAD_R = 58,
+  PLOT_W = 1000 - PAD_L - PAD_R;
 
 let calls: Array<[string, unknown[]]> = [];
 let queue: Map<number, FrameRequestCallback>;
@@ -46,27 +52,39 @@ const ctx = new Proxy({} as Record<string, unknown>, {
   get(target, key) {
     if (typeof key !== 'string') return undefined;
     if (key === 'measureText') return () => ({ width: 30 });
-    if (key === 'stroke') return () => { calls.push([key, [target.lineWidth]]); };
-    if (!(key in target)) target[key] = (...args: unknown[]) => { calls.push([key, args]); };
+    if (key === 'stroke')
+      return () => {
+        calls.push([key, [target.lineWidth]]);
+      };
+    if (!(key in target))
+      target[key] = (...args: unknown[]) => {
+        calls.push([key, args]);
+      };
     return target[key];
   },
-  set(target, key, value) { target[key as string] = value; return true; },
+  set(target, key, value) {
+    target[key as string] = value;
+    return true;
+  },
 });
 
 const repaints = () => calls.filter(([k]) => k === 'clearRect').length;
-const xs = () => calls.flatMap(([k, a]) => (k === 'moveTo' || k === 'lineTo') ? [a[0] as number] : []);
+const xs = () => calls.flatMap(([k, a]) => (k === 'moveTo' || k === 'lineTo' ? [a[0] as number] : []));
 /** x of every series vertex: the calls after the plot clip (grid lines come before it) */
 const seriesXs = () => {
   const from = calls.findIndex(([k]) => k === 'clip');
-  return calls.slice(from).flatMap(([k, a]) => (k === 'moveTo' || k === 'lineTo') ? [a[0] as number] : []);
+  return calls.slice(from).flatMap(([k, a]) => (k === 'moveTo' || k === 'lineTo' ? [a[0] as number] : []));
 };
 /** numeric y-axis labels of the last paint */
-const axisLabels = () => calls.flatMap(([k, a]) => k === 'fillText' && /^-?\d+(\.\d+)?$/.test(a[0] as string) ? [Number(a[0])] : []);
+const axisLabels = () => calls.flatMap(([k, a]) => (k === 'fillText' && /^-?\d+(\.\d+)?$/.test(a[0] as string) ? [Number(a[0])] : []));
 /** runs every pending animation-frame callback once, `dt` ms after the previous frame */
 function frame(dt = 100) {
   rafNow += dt;
   act(() => {
-    for (const [id, cb] of [...queue]) { queue.delete(id); cb(rafNow); }
+    for (const [id, cb] of [...queue]) {
+      queue.delete(id);
+      cb(rafNow);
+    }
   });
 }
 /** delivers a new data frame (the store bumps `frame` and swaps `quotes`) */
@@ -76,22 +94,44 @@ function dataFrame(patch: Record<string, unknown> = {}, ui = <QuoteCanvas />) {
 }
 /** contiguous samples every 400 ms from `from` through `to`, the level stepping up a little each block */
 const ramp = (from: number, to: number): QuotePoint[] =>
-  Array.from({ length: (to - from) / 400 + 1 }, (_, i) => ({ block: i + 1, ts: from + i * 400, bid: 99 + i / 50, ask: 101 + i / 50, mid: 100 + i / 50 }));
+  Array.from({ length: (to - from) / 400 + 1 }, (_, i) => ({
+    block: i + 1,
+    ts: from + i * 400,
+    bid: 99 + i / 50,
+    ask: 101 + i / 50,
+    mid: 100 + i / 50,
+  }));
 /** the frame after `points`: block 3 at `ts`, a step up */
-const nextFrame = (ts: number) => ({ quotes: { ...quotes, block: 3, ts }, series: { a: { points: [...points, { block: 3, ts, bid: 99.6, ask: 101.6, mid: 100.6 }] } } });
+const nextFrame = (ts: number) => ({
+  quotes: { ...quotes, block: 3, ts },
+  series: { a: { points: [...points, { block: 3, ts, bid: 99.6, ask: 101.6, mid: 100.6 }] } },
+});
 
 // Pointer input lands on the chart's wrapper; jsdom lays nothing out, so client coordinates are canvas coordinates.
 const plot = () => container.querySelector('canvas')!.parentElement!;
 const byLabel = (l: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${l}"]`);
 const pointer = (type: string, x: number, y: number, pointerType = '') =>
-  act(() => { plot().dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, pointerId: 1, pointerType })); });
-const drag = (x0: number, y0: number, x1: number, y1: number) => { pointer('pointerdown', x0, y0); pointer('pointermove', x1, y1); pointer('pointerup', x1, y1); };
+  act(() => {
+    plot().dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, pointerId: 1, pointerType }));
+  });
+const drag = (x0: number, y0: number, x1: number, y1: number) => {
+  pointer('pointerdown', x0, y0);
+  pointer('pointermove', x1, y1);
+  pointer('pointerup', x1, y1);
+};
 const hover = (x: number, y: number) => pointer('pointermove', x, y, 'mouse');
-const dblclick = (x: number, y: number) => act(() => { plot().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: x, clientY: y })); });
+const dblclick = (x: number, y: number) =>
+  act(() => {
+    plot().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: x, clientY: y }));
+  });
 /** one paint at wall time `now` (the clock puts NOW 200 ms behind it, where the frames are) */
-function paintAt(now: number) { vi.setSystemTime(now); calls = []; frame(); }
+function paintAt(now: number) {
+  vi.setSystemTime(now);
+  calls = [];
+  frame();
+}
 /** x of a sample at `ts` in a window `win` wide whose right edge sits `offset` past NOW */
-const sampleX = (ts: number, now: number, win = W, offset = 0) => PAD_L + (ts - (now - 200 + offset - win)) / win * PLOT_W;
+const sampleX = (ts: number, now: number, win = W, offset = 0) => PAD_L + ((ts - (now - 200 + offset - win)) / win) * PLOT_W;
 const drawnAt = (x: number) => seriesXs().some((v) => Math.abs(v - x) < 1e-6);
 /** the price scale's gridline labels, and the axis tags (mid, best bid, best ask) of the last paint */
 const gridLabels = () => calls.flatMap(([k, a]) => (k === 'fillText' && a[1] === 1000 - PAD_R + 6 ? [a[0] as string] : []));
@@ -106,11 +146,27 @@ beforeEach(() => {
   rafNow = 0;
   runCalls.n = 0;
   Object.assign(dashboard, {
-    pair: 'MON/USDC', size: 100, theme: 'dark', displayVenues: [venue], baselines: [], venues: [venue],
-    venueToggles: { a: true }, referenceFor: () => null, venuesById: {}, quotes, frame: 1, series: { a: { points } },
+    pair: 'MON/USDC',
+    size: 100,
+    theme: 'dark',
+    displayVenues: [venue],
+    baselines: [],
+    venues: [venue],
+    venueToggles: { a: true },
+    referenceFor: () => null,
+    venuesById: {},
+    quotes,
+    frame: 1,
+    series: { a: { points } },
   });
-  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { nextId += 1; queue.set(nextId, cb); return nextId; });
-  vi.stubGlobal('cancelAnimationFrame', (id: number) => { queue.delete(id); });
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+    nextId += 1;
+    queue.set(nextId, cb);
+    return nextId;
+  });
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+    queue.delete(id);
+  });
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1000 });
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 360 });
   Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', { configurable: true, value: () => ctx });
@@ -121,7 +177,11 @@ beforeEach(() => {
 
 afterEach(() => {
   resetChartPrefs();
-  try { act(() => root.unmount()); } catch { /* already unmounted by the test */ }
+  try {
+    act(() => root.unmount());
+  } catch {
+    /* already unmounted by the test */
+  }
   container.remove();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -139,7 +199,7 @@ describe('QuoteCanvas motion', () => {
     expect(repaints() - before).toBeLessThanOrEqual(20);
   });
 
-  it('keeps scrolling a zoomed-in chart between data frames, at the paint cap rather than the whole window\'s shift pace', () => {
+  it("keeps scrolling a zoomed-in chart between data frames, at the paint cap rather than the whole window's shift pace", () => {
     // a 232 px plot: the whole window shifts half a pixel every 129 ms, a 4 s one every 9 ms
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 300 });
     act(() => root.render(<QuoteCanvas />));
@@ -150,14 +210,16 @@ describe('QuoteCanvas motion', () => {
       return repaints() - before;
     };
     expect(idlePaints()).toBeLessThanOrEqual(9);
-    act(() => { for (let i = 0; i < 8; i++) byLabel('Zoom in')!.click(); }); // down to the 4 s minimum
+    act(() => {
+      for (let i = 0; i < 8; i++) byLabel('Zoom in')!.click();
+    }); // down to the 4 s minimum
     expect(idlePaints()).toBeGreaterThanOrEqual(15);
   });
 
   it('moves the window edge with the wall clock, so a held quote slides left between frames', () => {
     act(() => root.render(<QuoteCanvas />));
     // x of the newest sample: window start = wall time − 200 ms − 60 s
-    const xAt = (now: number) => PAD_L + (99_800 - (now - 200 - W)) / W * PLOT_W;
+    const xAt = (now: number) => PAD_L + ((99_800 - (now - 200 - W)) / W) * PLOT_W;
 
     calls = [];
     frame();
@@ -175,7 +237,7 @@ describe('QuoteCanvas motion', () => {
     calls = [];
     frame();
     // window [84 800, 144 800]: the hold ends at 99 800 + 1 500, far left of the edge (990)
-    const holdX = PAD_L + (101_300 - 84_800) / W * PLOT_W;
+    const holdX = PAD_L + ((101_300 - 84_800) / W) * PLOT_W;
     expect(Math.max(...seriesXs())).toBeCloseTo(holdX, 6);
   });
 
@@ -214,11 +276,16 @@ describe('QuoteCanvas motion', () => {
 
   it('pauses while the canvas is off-screen and resumes on return', () => {
     let observe: IntersectionObserverCallback = () => {};
-    vi.stubGlobal('IntersectionObserver', class {
-      constructor(cb: IntersectionObserverCallback) { observe = cb; }
-      observe() {}
-      disconnect() {}
-    });
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: IntersectionObserverCallback) {
+          observe = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
     const visible = (isIntersecting: boolean) =>
       act(() => observe([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver));
     act(() => root.render(<QuoteCanvas />));
@@ -236,7 +303,9 @@ describe('QuoteCanvas motion', () => {
 
   it('repaints only on data frames under prefers-reduced-motion', () => {
     vi.stubGlobal('matchMedia', (q: string) => ({
-      matches: q === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
+      matches: q === '(prefers-reduced-motion: reduce)',
+      addEventListener() {},
+      removeEventListener() {},
     }));
     act(() => root.render(<QuoteCanvas />));
     expect(queue.size).toBe(0); // no animation loop
@@ -248,7 +317,11 @@ describe('QuoteCanvas motion', () => {
 
   it('sets the value range only from levels that are drawn', () => {
     // a pre-window level at 50/500, then a skipped block: its run is not drawn
-    const gap: QuotePoint[] = [{ block: 1, ts: 30_000, bid: 50, ask: 500, mid: 275 }, { ...points[0], block: 3 }, { ...points[1], block: 4 }];
+    const gap: QuotePoint[] = [
+      { block: 1, ts: 30_000, bid: 50, ask: 500, mid: 275 },
+      { ...points[0], block: 3 },
+      { ...points[1], block: 4 },
+    ];
     dashboard.series = { a: { points: gap } };
     act(() => root.render(<QuoteCanvas />));
     calls = [];
@@ -274,13 +347,20 @@ describe('QuoteCanvas motion', () => {
 
   it('steps a dashed bid at the sample time, inside its dash', () => {
     // 95 200 sits in the dash cell [95 000, 95 500) at this width (500 ms cells)
-    const bid: QuotePoint[] = [{ ...points[0], ask: null }, { block: 2, ts: 95_200, bid: 99.5, ask: null, mid: 100 }, { ...points[1], block: 3, ask: null }];
+    const bid: QuotePoint[] = [
+      { ...points[0], ask: null },
+      { block: 2, ts: 95_200, bid: 99.5, ask: null, mid: 100 },
+      { ...points[1], block: 3, ask: null },
+    ];
     dashboard.series = { a: { points: bid } };
     act(() => root.render(<QuoteCanvas />));
     calls = [];
     frame();
     const from = calls.findIndex(([k]) => k === 'clip');
-    const line = calls.slice(from).filter(([k]) => k === 'lineTo').map(([, a]) => a as number[]);
+    const line = calls
+      .slice(from)
+      .filter(([k]) => k === 'lineTo')
+      .map(([, a]) => a as number[]);
     expect(line.some((a, i) => i > 0 && a[0] === line[i - 1][0] && a[1] !== line[i - 1][1])).toBe(true); // a riser
   });
 
@@ -300,7 +380,8 @@ describe('QuoteCanvas motion', () => {
       const dashes: Array<[number, number]> = [];
       for (const [k, a] of path) {
         const x = (a as number[])[0];
-        if (k === 'moveTo') dashes.push([x, x]); else dashes[dashes.length - 1][1] = x;
+        if (k === 'moveTo') dashes.push([x, x]);
+        else dashes[dashes.length - 1][1] = x;
       }
       expect(dashes.length).toBeGreaterThan(50);
       for (let i = 1; i < dashes.length; i++) {
@@ -321,7 +402,7 @@ describe('QuoteCanvas motion', () => {
     const from = calls.findIndex(([k]) => k === 'clip');
     const moves = calls.slice(from).filter(([k]) => k === 'moveTo');
     expect(moves.length).toBeGreaterThan(0);
-    expect((moves[0][1] as number[])[0]).toBeCloseTo(PAD_L + (95_600 - (99_800 - W)) * PLOT_W / W, 0);
+    expect((moves[0][1] as number[])[0]).toBeCloseTo(PAD_L + ((95_600 - (99_800 - W)) * PLOT_W) / W, 0);
   });
 
   it('paints no series when the canvas is narrower than its gutters', () => {
@@ -332,7 +413,10 @@ describe('QuoteCanvas motion', () => {
   });
 
   it('keeps a retina ratio on a typical desktop canvas, and caps only past the budget', () => {
-    const size = () => { const cv = container.querySelector('canvas')!; return [cv.width, cv.height]; };
+    const size = () => {
+      const cv = container.querySelector('canvas')!;
+      return [cv.width, cv.height];
+    };
     vi.stubGlobal('devicePixelRatio', 2);
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1280 });
     act(() => root.render(<QuoteCanvas />));
@@ -384,9 +468,12 @@ describe('QuoteCanvas motion', () => {
 });
 
 describe('QuoteCanvas controls', () => {
-  const wheel = (init: WheelEventInit) => act(() => {
-    container.querySelector('canvas')!.parentElement!.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init }));
-  });
+  const wheel = (init: WheelEventInit) =>
+    act(() => {
+      container
+        .querySelector('canvas')!
+        .parentElement!.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init }));
+    });
   const resetShown = () => byLabel('Reset view') !== null;
   /** the toolbar's left group, in order */
   const leftLabels = () => [...byLabel('Zoom out')!.parentElement!.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
@@ -405,7 +492,9 @@ describe('QuoteCanvas controls', () => {
     frame();
     const out = () => {
       const e = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 200, clientX: 942, clientY: 100 });
-      act(() => { plot().dispatchEvent(e); });
+      act(() => {
+        plot().dispatchEvent(e);
+      });
       return e.defaultPrevented;
     };
     expect(out()).toBe(false);
@@ -426,35 +515,52 @@ describe('QuoteCanvas controls', () => {
   it('zooms time only on a wheel over the price axis (the price range keeps fitting), and Reset view restores the view', () => {
     act(() => root.render(<QuoteCanvas />));
     frame();
-    const span = () => { const l = axisLabels(); return Math.max(...l) - Math.min(...l); };
-    calls = []; frame(); const before = span();
+    const span = () => {
+      const l = axisLabels();
+      return Math.max(...l) - Math.min(...l);
+    };
+    calls = [];
+    frame();
+    const before = span();
     wheel({ ctrlKey: true, deltaY: -300, clientX: 990, clientY: 100 }); // right of the plot: the price axis
-    calls = []; frame();
+    calls = [];
+    frame();
     expect(resetShown()).toBe(true);
     expect(span()).toBeCloseTo(before, 6);
-    act(() => { byLabel('Reset view')!.click(); });
+    act(() => {
+      byLabel('Reset view')!.click();
+    });
     expect(resetShown()).toBe(false);
   });
 
   it('shows no Reset view when a zoom changes nothing (zoom out at the full window)', () => {
     act(() => root.render(<QuoteCanvas />));
     frame();
-    act(() => { byLabel('Zoom out')!.click(); });
+    act(() => {
+      byLabel('Zoom out')!.click();
+    });
     expect(resetShown()).toBe(false);
   });
 
   it('keeps a button zoom when its double-click bubbles to the chart', () => {
     act(() => root.render(<QuoteCanvas />));
     frame();
-    act(() => { byLabel('Zoom in')!.click(); byLabel('Zoom in')!.click(); byLabel('Zoom in')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+    act(() => {
+      byLabel('Zoom in')!.click();
+      byLabel('Zoom in')!.click();
+      byLabel('Zoom in')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
     expect(resetShown()).toBe(true);
-    act(() => { plot().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+    act(() => {
+      plot().dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
     expect(resetShown()).toBe(false); // a double-click on the plot still resets
   });
 
   it('draws the price scale on the right', () => {
     act(() => root.render(<QuoteCanvas />));
-    calls = []; frame();
+    calls = [];
+    frame();
     const label = calls.find(([k, a]) => k === 'fillText' && /^\d+\.\d+$/.test(a[0] as string))!;
     expect(label[1][1] as number).toBeGreaterThan(1000 - PAD_R);
   });
@@ -473,11 +579,17 @@ describe('QuoteCanvas controls', () => {
 // Every interaction leaves the chart live: its window keeps ending at NOW + offset, so samples slide left as wall time passes
 // and a new frame is drawn the moment it arrives. Expected x values come from the view's definition, not from the component.
 describe('QuoteCanvas live view', () => {
-  it.each<[string, boolean]>([['the page', false], ['the pop-out', true]])('zooms in from the toolbar with NOW on the right edge, and keeps streaming (%s)', (_, fill) => {
-    const ui = <QuoteCanvas fill={fill} />, win = W / 1.5;
+  it.each<[string, boolean]>([
+    ['the page', false],
+    ['the pop-out', true],
+  ])('zooms in from the toolbar with NOW on the right edge, and keeps streaming (%s)', (_, fill) => {
+    const ui = <QuoteCanvas fill={fill} />,
+      win = W / 1.5;
     act(() => root.render(ui));
     frame();
-    act(() => { byLabel('Zoom in')!.click(); });
+    act(() => {
+      byLabel('Zoom in')!.click();
+    });
     paintAt(100_000);
     expect(drawnAt(sampleX(90_000, 100_000, win))).toBe(true); // 40 s across the plot
     expect(Math.max(...seriesXs())).toBeCloseTo(PAD_L + PLOT_W, 6); // the newest level reaches the right edge: NOW
@@ -490,14 +602,25 @@ describe('QuoteCanvas live view', () => {
   });
 
   it('zooms the wheel about the cursor and keeps the window moving with NOW', () => {
-    dashboard.series = { a: { points: [
-      { block: 1, ts: 40_000, bid: 99, ask: 101, mid: 100 }, { block: 2, ts: 80_000, bid: 99.2, ask: 101.2, mid: 100.2 }, { block: 3, ts: 99_800, bid: 99.5, ask: 101.5, mid: 100.5 },
-    ] } };
+    dashboard.series = {
+      a: {
+        points: [
+          { block: 1, ts: 40_000, bid: 99, ask: 101, mid: 100 },
+          { block: 2, ts: 80_000, bid: 99.2, ask: 101.2, mid: 100.2 },
+          { block: 3, ts: 99_800, bid: 99.5, ask: 101.5, mid: 100.5 },
+        ],
+      },
+    };
     act(() => root.render(<QuoteCanvas />));
     paintAt(100_000);
-    act(() => { plot().dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -300, clientX: PAD_L + PLOT_W / 2, clientY: 100 })); });
+    act(() => {
+      plot().dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -300, clientX: PAD_L + PLOT_W / 2, clientY: 100 }),
+      );
+    });
     // a wheel factor of e^0.45 about the middle: the right edge moves back by half the span taken off
-    const win = W * Math.exp(-0.45), off = (win - W) / 2;
+    const win = W * Math.exp(-0.45),
+      off = (win - W) / 2;
     paintAt(100_000);
     expect(drawnAt(sampleX(80_000, 100_000, win, off))).toBe(true);
     paintAt(101_000);
@@ -526,7 +649,7 @@ describe('QuoteCanvas live view', () => {
     act(() => root.render(<QuoteCanvas />));
     paintAt(100_000);
     drag(500, 150, 600, 150); // 100 px right: looks back
-    const off = -100 / PLOT_W * W;
+    const off = (-100 / PLOT_W) * W;
     paintAt(100_000);
     expect(drawnAt(sampleX(90_000, 100_000, W, off))).toBe(true);
     paintAt(101_000);
@@ -550,7 +673,8 @@ describe('QuoteCanvas live view', () => {
     act(() => root.render(<QuoteCanvas />));
     paintAt(100_000);
     drag(500, 150, 300, 150); // 200 px left: blank space past NOW
-    const off = 200 / PLOT_W * W, nowX = sampleX(99_800, 100_000, W, off);
+    const off = (200 / PLOT_W) * W,
+      nowX = sampleX(99_800, 100_000, W, off);
     paintAt(100_000);
     expect(Math.max(...seriesXs())).toBeCloseTo(nowX, 6); // not the right edge, nor 1.5 s of hold into the blank space
     vi.setSystemTime(100_400);
@@ -576,14 +700,23 @@ describe('QuoteCanvas live view', () => {
     paintAt(100_000);
     drag(500, 150, 300, 150); // room past NOW, which now sits at x ≈ 742
     paintAt(100_000);
-    hover(700, 150); paintAt(100_000);
+    hover(700, 150);
+    paintAt(100_000);
     expect(tags()).toHaveLength(3); // over a drawn sample
-    hover(760, 150); paintAt(100_000);
+    hover(760, 150);
+    paintAt(100_000);
     expect(tags()).toEqual([]); // 1.2 s past NOW: the quote is not stale yet, but nothing is drawn there
   });
 
   it('tags a one-sided best quote with its price when there is no mid', () => {
-    dashboard.series = { a: { points: [{ block: 1, ts: 90_000, bid: 99, ask: null, mid: null }, { block: 2, ts: 99_800, bid: 99, ask: null, mid: null }] } };
+    dashboard.series = {
+      a: {
+        points: [
+          { block: 1, ts: 90_000, bid: 99, ask: null, mid: null },
+          { block: 2, ts: 99_800, bid: 99, ask: null, mid: null },
+        ],
+      },
+    };
     act(() => root.render(<QuoteCanvas />));
     paintAt(100_000);
     expect(tags()).toEqual(['99.0000']); // the scale prints 3 decimals for its 0.025 span; a tag prints one more
@@ -593,11 +726,15 @@ describe('QuoteCanvas live view', () => {
     act(() => root.render(<QuoteCanvas />));
     paintAt(100_000);
     const fitted = gridLabels();
-    act(() => { byLabel('Zoom in')!.click(); });
+    act(() => {
+      byLabel('Zoom in')!.click();
+    });
     paintAt(100_000);
     drag(980, 150, 980, 200);
     drag(500, 150, 400, 150);
-    act(() => { byLabel('Reset view')!.click(); });
+    act(() => {
+      byLabel('Reset view')!.click();
+    });
     expect(byLabel('Reset view')).toBeNull();
     paintAt(100_000);
     expect(drawnAt(sampleX(90_000, 100_000))).toBe(true);
@@ -608,8 +745,11 @@ describe('QuoteCanvas live view', () => {
   it('resets the view on a plot double-click, and only refits prices on a price-axis double-click', () => {
     act(() => root.render(<QuoteCanvas />));
     paintAt(100_000);
-    const fitted = gridLabels(), win = W / 1.5;
-    act(() => { byLabel('Zoom in')!.click(); });
+    const fitted = gridLabels(),
+      win = W / 1.5;
+    act(() => {
+      byLabel('Zoom in')!.click();
+    });
     paintAt(100_000);
     drag(980, 150, 980, 200);
     paintAt(100_000);
@@ -627,19 +767,27 @@ describe('QuoteCanvas live view', () => {
 
   it('keeps painting in full screen even when the observer calls the chart hidden', () => {
     let observe: IntersectionObserverCallback = () => {};
-    vi.stubGlobal('IntersectionObserver', class {
-      constructor(cb: IntersectionObserverCallback) { observe = cb; }
-      observe() {}
-      disconnect() {}
-    });
-    const visible = (isIntersecting: boolean) => act(() => observe([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver));
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: IntersectionObserverCallback) {
+          observe = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const visible = (isIntersecting: boolean) =>
+      act(() => observe([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver));
     act(() => root.render(<QuoteCanvas />));
     const box = container.firstElementChild;
     visible(false); // the switch to the top layer, reported as leaving the viewport
     expect(queue.size).toBe(0);
     Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => box });
     try {
-      act(() => { document.dispatchEvent(new Event('fullscreenchange')); });
+      act(() => {
+        document.dispatchEvent(new Event('fullscreenchange'));
+      });
       expect(queue.size).toBe(1); // the loop runs again
       visible(false); // a late report while full screen does not stop it
       expect(queue.size).toBe(1);
@@ -656,13 +804,20 @@ describe('QuoteCanvas crosshair', () => {
     act(() => root.render(<QuoteCanvas />));
     frame();
     const el = container.querySelector('canvas')!.parentElement!;
-    const pointer = (type: string) => act(() => { el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 500, clientY: 100, pointerType: 'mouse' })); });
+    const pointer = (type: string) =>
+      act(() => {
+        el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 500, clientY: 100, pointerType: 'mouse' }));
+      });
     const dashed = () => calls.some(([k, a]) => k === 'setLineDash' && (a[0] as number[]).length > 0);
-    pointer('pointermove'); calls = []; frame();
+    pointer('pointermove');
+    calls = [];
+    frame();
     expect(dashed()).toBe(true);
     expect(calls.some(([k, a]) => k === 'fillRect' && a[1] === 360 - 22 + 3)).toBe(true); // the chip box just under the plot (canvas height − padB + 3); tick labels use fillText, never fillRect
     expect(calls.some(([k, a]) => k === 'fillText' && a[2] === 360 - 22 + 13)).toBe(true); // its label
-    pointer('pointerleave'); calls = []; frame();
+    pointer('pointerleave');
+    calls = [];
+    frame();
     expect(dashed()).toBe(false);
   });
 
@@ -670,11 +825,18 @@ describe('QuoteCanvas crosshair', () => {
     act(() => root.render(<QuoteCanvas />));
     frame();
     const el = container.querySelector('canvas')!.parentElement!;
-    const pointer = (type: string) => act(() => { el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 500, clientY: 100, pointerType: 'mouse' })); });
+    const pointer = (type: string) =>
+      act(() => {
+        el.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 500, clientY: 100, pointerType: 'mouse' }));
+      });
     const dashed = () => calls.some(([k, a]) => k === 'setLineDash' && (a[0] as number[]).length > 0);
-    pointer('pointermove'); calls = []; frame();
+    pointer('pointermove');
+    calls = [];
+    frame();
     expect(dashed()).toBe(true);
-    pointer('pointerdown'); calls = []; frame();
+    pointer('pointerdown');
+    calls = [];
+    frame();
     expect(calls.length).toBeGreaterThan(0); // repainted
     expect(dashed()).toBe(false);
   });
@@ -685,26 +847,40 @@ describe('QuoteCanvas best quotes', () => {
 
   it('tags the best bid and ask as bps off the mid on the price axis, until the toggle turns them off', () => {
     act(() => root.render(<QuoteCanvas />));
-    calls = []; frame();
+    calls = [];
+    frame();
     expect(bpTags()).toEqual(['+99.5bp', '-99.5bp']); // ask 101.5 and bid 99.5 around the 100.5 mid, top-down
-    act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Best bid and ask"]')!.click(); });
-    calls = []; frame();
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Best bid and ask"]')!.click();
+    });
+    calls = [];
+    frame();
     expect(bpTags()).toEqual([]);
   });
 
   it('draws the mid line from a feed when there is no reference venue (stable cross)', () => {
     act(() => root.render(<QuoteCanvas />));
-    calls = []; frame();
+    calls = [];
+    frame();
     expect(calls.some(([k, a]) => k === 'stroke' && a[0] === 1.6)).toBe(true);
   });
 
   it('hides the mid line when the pair reference is toggled off', () => {
     const ref: VenueMeta = { id: 'r', name: 'Ref', color: { light: '#222222', dark: '#dddddd' }, kind: 'cex', role: 'reference' };
-    Object.assign(dashboard, { displayVenues: [venue, ref], venues: [venue, ref], referenceFor: () => ref, series: { a: { points }, r: { points } } });
-    for (const [on, drawn] of [[true, true], [false, false]] as const) {
+    Object.assign(dashboard, {
+      displayVenues: [venue, ref],
+      venues: [venue, ref],
+      referenceFor: () => ref,
+      series: { a: { points }, r: { points } },
+    });
+    for (const [on, drawn] of [
+      [true, true],
+      [false, false],
+    ] as const) {
       dashboard.venueToggles = { a: true, r: on };
       act(() => root.render(<QuoteCanvas />));
-      calls = []; frame();
+      calls = [];
+      frame();
       expect(calls.some(([k, x]) => k === 'stroke' && x[0] === 1.6)).toBe(drawn);
     }
   });
@@ -714,18 +890,24 @@ describe('QuoteCanvas best quotes', () => {
     frame();
     points[1] = { ...points[1], ask: 102.5 };
     dataFrame();
-    calls = []; frame();
+    calls = [];
+    frame();
     expect(bpTags()).toEqual(['+199.0bp', '-99.5bp']);
   });
 });
 
 describe('QuoteCanvas pop-out', () => {
-  beforeEach(() => { Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true }); });
-  afterEach(() => { delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled; });
+  beforeEach(() => {
+    Object.defineProperty(document, 'fullscreenEnabled', { value: true, configurable: true });
+  });
+  afterEach(() => {
+    delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled;
+  });
   it('shows no pop-out button in the pop-out window (fill), where full screen is still offered', () => {
     const labels = () => [...container.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
     act(() => root.render(<QuoteCanvas fill />));
-    expect(labels()).toContain('Fullscreen'); expect(labels()).not.toContain('Pop out');
+    expect(labels()).toContain('Fullscreen');
+    expect(labels()).not.toContain('Pop out');
     act(() => root.render(<QuoteCanvas />));
     expect(labels()).toContain('Pop out');
   });
@@ -745,7 +927,9 @@ describe('QuoteCanvas pop-out', () => {
     act(() => root.render(<QuoteCanvas fill />));
     expect(container.textContent).toContain('199.0');
     now.mockReturnValue(200_000);
-    act(() => { vi.advanceTimersByTime(STALE_AFTER_MS + 100); }); // no further render or frame
+    act(() => {
+      vi.advanceTimersByTime(STALE_AFTER_MS + 100);
+    }); // no further render or frame
     vi.useRealTimers();
     expect(container.textContent).not.toContain('199.0');
     now.mockRestore();
@@ -769,9 +953,12 @@ describe('QuoteCanvas pop-out', () => {
   });
 
   it('opens the pop-out in a named window that later clicks can reuse (no noopener)', () => {
-    const open = vi.fn(); vi.stubGlobal('open', open);
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
     act(() => root.render(<QuoteCanvas />));
-    act(() => { (container.querySelector('button[aria-label="Pop out"]') as HTMLButtonElement).click(); });
+    act(() => {
+      (container.querySelector('button[aria-label="Pop out"]') as HTMLButtonElement).click();
+    });
     expect(open.mock.calls[0][1]).toBe('mpamm-chart-MON/USDC');
     expect(open.mock.calls[0][2]).not.toContain('noopener');
   });

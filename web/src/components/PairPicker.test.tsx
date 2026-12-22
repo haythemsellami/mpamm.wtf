@@ -8,8 +8,15 @@ import { searchMarkets } from './pairSearch';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root, container: HTMLDivElement;
-beforeEach(() => { container = document.createElement('div'); document.body.append(container); root = createRoot(container); });
-afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
+beforeEach(() => {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+});
 
 describe('pair filter', () => {
   it('groups by the displayed base token in registry order, keeping wrappers apart', () => {
@@ -71,11 +78,15 @@ describe('pair search', () => {
 
 describe('PairPicker', () => {
   const input = () => container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
-  const key = (k: string) => act(async () => { input().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })); });
-  const type = (text: string) => act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(), text);
-    input().dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  const key = (k: string) =>
+    act(async () => {
+      input().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    });
+  const type = (text: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input(), text);
+      input().dispatchEvent(new Event('input', { bubbles: true }));
+    });
   const render = async (onChange = vi.fn()) => {
     await act(async () => root.render(<PairPicker markets={MARKETS} value="MON/USDC" onChange={onChange} />));
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-haspopup]')!.click());
@@ -91,8 +102,9 @@ describe('PairPicker', () => {
     await type('nvda');
     const nvda = searchMarkets(MARKETS, 'nvda');
     expect(nvda).toContain('TSLAx/NVDAx');
-    expect([...container.querySelectorAll('[role="option"]')].map((o) => o.textContent).sort())
-      .toEqual(MARKETS.filter((m) => m.toLowerCase().includes('nvda')).sort());
+    expect([...container.querySelectorAll('[role="option"]')].map((o) => o.textContent).sort()).toEqual(
+      MARKETS.filter((m) => m.toLowerCase().includes('nvda')).sort(),
+    );
     await key('ArrowDown');
     await key('Enter');
     expect(onChange).toHaveBeenCalledWith(groupPairs(MARKETS, 'nvda').flatMap((g) => g.markets)[1]);
@@ -117,10 +129,16 @@ describe('PairPicker', () => {
   });
 
   it('describes the venues quoting each pair without changing its name', async () => {
-    const venuesFor = (m: string) => (m === 'MON/USDC'
-      ? [{ id: 'a', name: 'Alpha', color: '#000' }, { id: 'b', name: 'Beta', color: '#fff' }]
-      : [{ id: 'a', name: 'Alpha', color: '#000' }]);
-    await act(async () => root.render(<PairPicker markets={['MON/USDC', 'BTC/USDC']} value="MON/USDC" onChange={() => {}} venuesFor={venuesFor} />));
+    const venuesFor = (m: string) =>
+      m === 'MON/USDC'
+        ? [
+            { id: 'a', name: 'Alpha', color: '#000' },
+            { id: 'b', name: 'Beta', color: '#fff' },
+          ]
+        : [{ id: 'a', name: 'Alpha', color: '#000' }];
+    await act(async () =>
+      root.render(<PairPicker markets={['MON/USDC', 'BTC/USDC']} value="MON/USDC" onChange={() => {}} venuesFor={venuesFor} />),
+    );
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-haspopup]')!.click());
     const description = (o: Element) => document.getElementById(o.getAttribute('aria-describedby')!)?.textContent;
     const [mon, btc] = container.querySelectorAll('[role="option"]');
@@ -134,7 +152,9 @@ describe('PairPicker', () => {
     const top = groupPairs(MARKETS, 'nvdax')[0].markets[0];
     expect(groupPairs(MARKETS, 'nvda')[0].markets[0]).toBe(top);
     const scrolled: string[] = [];
-    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this.textContent ?? ''); };
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.textContent ?? '');
+    };
     try {
       await act(async () => root.render(<PairPicker markets={MARKETS} value="TSLAx/NVDAx" onChange={() => {}} />));
       await act(async () => container.querySelector<HTMLButtonElement>('button[aria-haspopup]')!.click());
@@ -172,17 +192,30 @@ describe('PairPicker', () => {
 
   it('closes on a click outside', async () => {
     const onChange = await render();
-    await act(async () => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+    await act(async () => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
     expect(container.querySelector('[role="listbox"]')).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
   });
 
   it('keeps scroll position and DOM nodes when the markets list is rebuilt by a live update', async () => {
     const many = Array.from({ length: 120 }, (_, i) => `T${i}/USDC`);
-    const draw = (markets: readonly string[], tick: number) => act(async () =>
-      root.render(<PairPicker markets={markets} value="T0/USDC" onChange={() => {}} venuesFor={() => [{ id: 'v', name: `V${tick}`, color: '#000' }]} />));
+    const draw = (markets: readonly string[], tick: number) =>
+      act(async () =>
+        root.render(
+          <PairPicker
+            markets={markets}
+            value="T0/USDC"
+            onChange={() => {}}
+            venuesFor={() => [{ id: 'v', name: `V${tick}`, color: '#000' }]}
+          />,
+        ),
+      );
     const scrolled: string[] = [];
-    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this.textContent ?? ''); };
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.textContent ?? '');
+    };
     try {
       await draw(many, 0);
       await act(async () => container.querySelector<HTMLButtonElement>('button[aria-haspopup]')!.click());

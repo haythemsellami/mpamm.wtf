@@ -12,16 +12,35 @@ import type { VenueMeta } from '@shared';
 export type Theme = 'light' | 'dark';
 
 export const C = {
-  bg: 'var(--bg)', panel: 'var(--panel)', overlay: 'var(--overlay)',
-  text: 'var(--text)', textStrong: 'var(--text-strong)', text2: 'var(--text2)', text3: 'var(--text3)',
-  dim: 'var(--text4)', dim2: 'var(--dim)', dim3: 'var(--dim3)',
-  faint: 'var(--dim2)', faint2: 'var(--faint)', faint3: 'var(--faint3)', ghost: 'var(--faint2)',
-  line: 'var(--border)', line2: 'var(--border2)', line3: 'var(--border-soft)', hair: 'var(--border-soft)',
-  accent: 'var(--accent)', accent2: 'var(--accent2)', accentFg: 'var(--accent-fg)',
+  bg: 'var(--bg)',
+  panel: 'var(--panel)',
+  overlay: 'var(--overlay)',
+  text: 'var(--text)',
+  textStrong: 'var(--text-strong)',
+  text2: 'var(--text2)',
+  text3: 'var(--text3)',
+  dim: 'var(--text4)',
+  dim2: 'var(--dim)',
+  dim3: 'var(--dim3)',
+  faint: 'var(--dim2)',
+  faint2: 'var(--faint)',
+  faint3: 'var(--faint3)',
+  ghost: 'var(--faint2)',
+  line: 'var(--border)',
+  line2: 'var(--border2)',
+  line3: 'var(--border-soft)',
+  hair: 'var(--border-soft)',
+  accent: 'var(--accent)',
+  accent2: 'var(--accent2)',
+  accentFg: 'var(--accent-fg)',
   // aliases kept for existing call sites: brackets/glyphs/pills/tab-underline use
   // the theme accent; the badge / cumulative-volume line use accent2.
-  purple: 'var(--accent)', purpleL: 'var(--accent2)',
-  green: 'var(--green)', red: 'var(--red)', amber: 'var(--amber)', link: 'var(--link)',
+  purple: 'var(--accent)',
+  purpleL: 'var(--accent2)',
+  green: 'var(--green)',
+  red: 'var(--red)',
+  amber: 'var(--amber)',
+  link: 'var(--link)',
 } as const;
 
 export const MONO = "'JetBrains Mono','SF Mono',monospace";
@@ -49,7 +68,10 @@ export function venueColor(v: VenueMeta | undefined, theme: Theme): string {
 
 /** Same, when you only have a venueId + the registry (e.g. coloring a fill by `Fill.venueId`). */
 export function venueColorById(venues: VenueMeta[], id: string, theme: Theme): string {
-  return venueColor(venues.find((v) => v.id === id), theme);
+  return venueColor(
+    venues.find((v) => v.id === id),
+    theme,
+  );
 }
 
 /** Semantic green/red in css + "r,g,b" forms for SVG strokes / alpha math (design SEM). */
@@ -58,9 +80,30 @@ export const SEM: Record<Theme, { green: { css: string; rgb: string }; red: { cs
   dark: { green: { css: 'rgb(53,208,160)', rgb: '53,208,160' }, red: { css: 'rgb(242,86,106)', rgb: '242,86,106' } },
 };
 /** Quote-canvas chrome: grid lines, axis labels, ribbon fill alpha (design CH); `panel` mirrors index.css --panel (a canvas cannot read var()). */
-export const CH: Record<Theme, { grid: string; grid2: string; label: string; label2: string; ribbon: number; ribbonB: number; panel: string; fg: string }> = {
-  light: { grid: 'rgba(23,20,15,0.08)', grid2: 'rgba(23,20,15,0.05)', label: 'rgb(122,116,103)', label2: 'rgb(150,143,128)', ribbon: 0.10, ribbonB: 0.17, panel: '#FCFBF8', fg: '#17140F' },
-  dark: { grid: 'rgba(255,255,255,0.05)', grid2: 'rgba(255,255,255,0.035)', label: 'rgb(107,109,118)', label2: 'rgb(94,96,104)', ribbon: 0.08, ribbonB: 0.15, panel: '#0A0C10', fg: '#E9EAEE' },
+export const CH: Record<
+  Theme,
+  { grid: string; grid2: string; label: string; label2: string; ribbon: number; ribbonB: number; panel: string; fg: string }
+> = {
+  light: {
+    grid: 'rgba(23,20,15,0.08)',
+    grid2: 'rgba(23,20,15,0.05)',
+    label: 'rgb(122,116,103)',
+    label2: 'rgb(150,143,128)',
+    ribbon: 0.1,
+    ribbonB: 0.17,
+    panel: '#FCFBF8',
+    fg: '#17140F',
+  },
+  dark: {
+    grid: 'rgba(255,255,255,0.05)',
+    grid2: 'rgba(255,255,255,0.035)',
+    label: 'rgb(107,109,118)',
+    label2: 'rgb(94,96,104)',
+    ribbon: 0.08,
+    ribbonB: 0.15,
+    panel: '#0A0C10',
+    fg: '#E9EAEE',
+  },
 };
 /** rgba() from a #rrggbb hex + alpha — for the venue-color getters (hex inputs only). */
 export function hexA(hex: string, a: number): string {
@@ -70,12 +113,22 @@ export function hexA(hex: string, a: number): string {
 
 /** Decorative accent corner brackets used on every panel. */
 export const cornerTL: CSSProperties = {
-  position: 'absolute', top: -1, left: -1, width: 8, height: 8,
-  borderTop: `1px solid ${C.accent}`, borderLeft: `1px solid ${C.accent}`,
+  position: 'absolute',
+  top: -1,
+  left: -1,
+  width: 8,
+  height: 8,
+  borderTop: `1px solid ${C.accent}`,
+  borderLeft: `1px solid ${C.accent}`,
 };
 export const cornerBR: CSSProperties = {
-  position: 'absolute', bottom: -1, right: -1, width: 8, height: 8,
-  borderBottom: `1px solid ${C.accent}`, borderRight: `1px solid ${C.accent}`,
+  position: 'absolute',
+  bottom: -1,
+  right: -1,
+  width: 8,
+  height: 8,
+  borderBottom: `1px solid ${C.accent}`,
+  borderRight: `1px solid ${C.accent}`,
 };
 
 /** Selected/unselected pill (design pillOn/pillOff → accent / accent-fg). */

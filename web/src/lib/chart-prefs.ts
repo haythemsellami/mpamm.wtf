@@ -5,10 +5,19 @@ import { EPOCH_MS } from './quote-viewport';
 function store<T>(init: T) {
   let v = init;
   const subs = new Set<() => void>();
-  const sub = (cb: () => void) => { subs.add(cb); return () => { subs.delete(cb); }; }, get = () => v; // stable, so React keeps the subscription
+  const sub = (cb: () => void) => {
+      subs.add(cb);
+      return () => {
+        subs.delete(cb);
+      };
+    },
+    get = () => v; // stable, so React keeps the subscription
   return {
     get,
-    set: (next: T) => { v = next; subs.forEach((s) => s()); },
+    set: (next: T) => {
+      v = next;
+      subs.forEach((s) => s());
+    },
     use: () => useSyncExternalStore(sub, get),
   };
 }
@@ -24,5 +33,7 @@ export const resetChartPrefs = (): void => prefs.set(DEFAULTS);
  *  only when a value can change); null = latest. */
 const hover = store<number | null>(null);
 export const snapTs = (t: number): number => Math.round(t / (EPOCH_MS / 2)) * (EPOCH_MS / 2);
-export const setHoverTs = (t: number | null): void => { if (t !== hover.get()) hover.set(t); }; // callers snap (once)
+export const setHoverTs = (t: number | null): void => {
+  if (t !== hover.get()) hover.set(t);
+}; // callers snap (once)
 export const useHoverTs = hover.use;

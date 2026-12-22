@@ -3,9 +3,7 @@ import { MARKETS, SIZES_USD, type DepthSnapshot, type StreamMessage } from './in
 /** Versioned topics keep demand bounded by the registry, not arbitrary client input. */
 export type QuoteScope = { market: string; sizeUsd: number; baseline: boolean };
 export type StreamTopic =
-  | ({ channel: 'quotes' } & QuoteScope)
-  | { channel: 'depth'; market: string }
-  | { channel: 'state' | 'fill' | 'volume' | 'gas' };
+  ({ channel: 'quotes' } & QuoteScope) | { channel: 'depth'; market: string } | { channel: 'state' | 'fill' | 'volume' | 'gas' };
 export type TopicMessage = StreamMessage | { ch: 'depth'; data: DepthSnapshot };
 export interface StreamEnvelope {
   v: 2;
