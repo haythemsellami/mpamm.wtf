@@ -19,15 +19,21 @@ cd service && cargo test --workspace                     # macOS or Linux, every
 service/scripts/cargo-linux.sh fmt --all --check         # fmt and clippy in the Linux container: run both,
 service/scripts/cargo-linux.sh clippy --workspace --all-targets -- -D warnings   # and commit only when all three pass
 cd service && cargo run -p mpamm-api --example fake      # synthetic live API on :8787, no chain …
-npm -w web run dev                                       # … for the dashboard on :5173
-npm run typecheck && npm run build                       # web and shared
-npm -w web run test:e2e                                  # the dashboard's browser suite against the Rust API
+bun run --cwd web dev                                    # … for the dashboard on :5173
+bun run typecheck && bun run build                       # web and shared
+bun run --cwd web test:e2e                               # the dashboard's browser suite against the Rust API
 service/scripts/build-linux.sh                           # release binaries → service/dist/ (never build on the node host)
 service/scripts/deploy.sh <node-host>                    # binary, settings, dashboard and tools; --rollback
 ```
 
-Node ≥ 22 for the web workspace. `service/README.md` lists the crates and every
-`mpamm-tools` command.
+Bun (the version `package.json` pins) installs, runs the scripts and typechecks; Vite,
+Vitest and Playwright run on Node ≥ 24. The unit tests are `bun run test`: `bun test` is
+Bun's own runner, which this suite isn't written for. `service/README.md` lists the crates
+and every `mpamm-tools` command.
+
+**Nothing under 7 days old gets in**: packages (`bunfig.toml`, `.npmrc`), Dependabot's
+updates and the Bun pin itself. Don't exempt a version without the owner's say, and don't
+fetch tools with `bunx <pkg>`: it ignores `bunfig.toml` and takes the newest release.
 
 ## The task most contributors have: add or change a venue
 

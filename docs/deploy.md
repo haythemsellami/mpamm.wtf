@@ -42,7 +42,7 @@ setting. What the proxy must do:
 - **Leave REST and the dashboard's files as the service sends them.** The service
   compresses them itself: REST answers from 1 KB with Brotli or gzip at quality 4 (never
   the SSE route), and the dashboard's files from the Brotli 11 and gzip 9 copies that
-  `npm run build` writes beside them (`.br`, `.gz`), or at quality 4 for a text file
+  `bun run build` writes beside them (`.br`, `.gz`), or at quality 4 for a text file
   without one, from 256 B. Images, video and audio are never compressed: they are
   compressed already, and a video keeps its `Accept-Ranges`. REST answers carry a weak
   `ETag` and, where a route needs one, their own `Cache-Control`. The dashboard's
@@ -213,7 +213,7 @@ Never build on the node host: a release build takes the node's cores. Releases a
 - **Locally.** `service/scripts/build-linux.sh` builds the same three in the build container
   (Docker, Ubuntu 24.04) into `service/dist/`.
 
-The dashboard ships with the binary: `npm run build` writes `web/dist`, from the same
+The dashboard ships with the binary: `bun run build` writes `web/dist`, from the same
 commit, since the dashboard must match the API it talks to. `service/scripts/fetch-litestream.sh`
 puts the pinned Litestream release (v0.5.18, checked against its SHA-256) in
 `service/dist/litestream`.
@@ -312,8 +312,8 @@ Vite proxies `/api` and `/stream` to it (`BACKEND_URL` to point it elsewhere):
 
 ```bash
 (cd service && cargo run -p mpamm-api --example fake)   # API on :8787
-npm -w web run dev                                      # http://localhost:5173
-npm -w web run test:e2e                                 # the browser suite on a fake API of its own, as CI runs it
+bun run --cwd web dev                                   # http://localhost:5173
+bun run --cwd web test:e2e                              # the browser suite on a fake API of its own, as CI runs it
 ```
 
 Building and testing the crates, and every `mpamm-tools` command: [service/README.md](../service/README.md).

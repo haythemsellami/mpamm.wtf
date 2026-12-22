@@ -1,0 +1,7 @@
+# Supply-chain cooldown: a version enters bun.lock only once it has been on the
+# registry for 7 days, transitive dependencies included, since most malicious
+# releases are caught and pulled within days. It gates resolution, not what
+# bun.lock already holds. .npmrc and .github/dependabot.yml hold the same 7 days,
+# and the Bun release pinned in package.json waits them out too.
+[install]
+minimumReleaseAge = 604800 # seconds

@@ -100,7 +100,7 @@ fn gunzip(body: &[u8]) -> Vec<u8> {
     raw
 }
 
-/// A dist as `npm run build` writes it: the page and the bundle with their
+/// A dist as `bun run build` writes it: the page and the bundle with their
 /// `.br` and `.gz` copies, the bundle again without them, and root files
 /// that keep their names from build to build. The image and the video are
 /// well over the compression threshold, so only their type keeps them as

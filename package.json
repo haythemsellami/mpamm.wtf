@@ -3,16 +3,16 @@
   "private": true,
   "version": "0.1.0",
   "description": "Real-time analytics dashboard for propAMMs on Monad \u2014 execution quality vs pair-terms CEX references, volume, markouts, and quote-update gas burn. Venue-agnostic adapter registry.",
-  "packageManager": "npm@11.6.2",
+  "packageManager": "bun@1.4.5",
   "workspaces": [
     "shared",
     "web"
   ],
   "scripts": {
-    "dev": "npm -w web run dev",
-    "build": "npm -w web run build",
-    "typecheck": "npm -w web run typecheck",
-    "test": "npm -w web run test"
+    "dev": "bun run --cwd web dev",
+    "build": "bun run --cwd web build",
+    "typecheck": "bun run --cwd web typecheck",
+    "test": "bun run --cwd web test"
   },
   "license": "AGPL-3.0-only",
   "repository": {

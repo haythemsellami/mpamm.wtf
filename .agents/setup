@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Prepares an Amp orb (Debian 12 or 13) for this repository: Node from .nvmrc, the
-# npm workspaces, and Playwright's Chromium for the dashboard's browser suite. Amp
-# reruns it on top of older snapshots, so every step keeps what is already installed.
+# Prepares an Amp orb (Debian 12 or 13) for this repository: Node from .nvmrc, Bun
+# from package.json, the workspaces' packages, and Playwright's Chromium for the
+# dashboard's browser suite. Amp reruns it on top of older snapshots, so every step
+# keeps what is already installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -44,20 +45,52 @@ install_node() {
 	node --version
 }
 
-install_npm_dependencies() {
-	npm ci --prefer-offline --no-audit --no-fund
+# The release package.json pins, put over the image's Bun in /usr/local/bin for the
+# same reason. Bun's own installer writes to ~/.bun, which only a shell profile finds.
+install_bun() {
+	local want arch dir file
+	want=$(node -p 'require("./package.json").packageManager.split("@")[1]')
+	if [ "$(bun --version 2>/dev/null)" = "$want" ]; then
+		bun --version
+		return
+	fi
+	case "$(uname -m)" in
+	x86_64) arch=x64 ;;
+	aarch64) arch=aarch64 ;;
+	*) echo "No Bun build for $(uname -m)" >&2 && return 1 ;;
+	esac
+	dir=$(mktemp -d)
+	file=bun-linux-$arch.zip
+	curl -fsSL -o "$dir/SHASUMS256.txt" "https://github.com/oven-sh/bun/releases/download/bun-v$want/SHASUMS256.txt"
+	curl -fsSL -o "$dir/$file" "https://github.com/oven-sh/bun/releases/download/bun-v$want/$file"
+	(cd "$dir" && grep " $file\$" SHASUMS256.txt | sha256sum -c --quiet)
+	unzip -q "$dir/$file" -d "$dir"
+	sudo install -m 755 "$dir/bun-linux-$arch/bun" /usr/local/bin/bun
+	sudo ln -sf bun /usr/local/bin/bunx
+	rm -rf "$dir"
+	hash -r
+	if [ "$(bash -lc 'bun --version')" != "$want" ]; then
+		echo "Bun $want is in /usr/local/bin, but a login shell finds $(bash -lc 'command -v bun') first" >&2
+		return 1
+	fi
+	bun --version
+}
+
+install_packages() {
+	bun install --frozen-lockfile
 }
 
 # The browser suite (web/playwright.config.ts) needs Playwright's own Chromium; the
 # Chrome for Testing that agent-browser uses is a different build.
 install_playwright_chromium() {
-	npx --no-install playwright install chromium
+	bun run --cwd web playwright install chromium
 	# The dry run lists the system libraries Chromium lacks and fails if there are any.
-	if ! npx --no-install playwright install-deps --dry-run chromium >/dev/null; then
-		npx --no-install playwright install-deps chromium
+	if ! bun run --cwd web playwright install-deps --dry-run chromium >/dev/null; then
+		bun run --cwd web playwright install-deps chromium
 	fi
 }
 
 step "Node $(tr -dc '0-9' <.nvmrc)" install_node
-step "npm workspaces" install_npm_dependencies
+step "Bun from package.json" install_bun
+step "Packages" install_packages
 step "Playwright Chromium" install_playwright_chromium

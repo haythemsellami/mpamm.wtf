@@ -6,8 +6,8 @@
     "useDefineForClassFields": true,
     "moduleResolution": "Bundler",
     "noEmit": true,
+    "types": ["vite/client", "node"],
     "allowImportingTsExtensions": true,
-    "baseUrl": ".",
     "paths": {
       "@shared": ["../shared/src/index.ts"],
       "@shared/*": ["../shared/src/*"]

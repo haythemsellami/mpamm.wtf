@@ -7,7 +7,7 @@
 # an older binary can refuse a newer settings file (unknown keys stop it at
 # boot), and the dashboard must match the API it talks to.
 #
-#   npm run build && service/scripts/build-linux.sh
+#   bun run build && service/scripts/build-linux.sh
 #   service/scripts/deploy.sh <ssh-host> [binary]          # default binary: dist/mpamm
 #   service/scripts/deploy.sh <ssh-host> --rollback        # back to the previous set
 #
@@ -93,12 +93,12 @@ tmp=/tmp/mpamm-deploy-$sum
 root=$(cd "$(dirname "$0")/../.." && pwd)
 web=${WEB:-$root/web/dist}
 if [[ "$web" != none ]]; then
-  [[ -f "$web/index.html" ]] || { echo "no dashboard build at $web (npm run build, or WEB=none)" >&2; exit 1; }
+  [[ -f "$web/index.html" ]] || { echo "no dashboard build at $web (bun run build, or WEB=none)" >&2; exit 1; }
   # -quit, not `| head -1`: a find that head stops reading dies of SIGPIPE,
   # and under pipefail that ends this script with 141 and no message.
   newer=$(find "$root/web/src" "$root/web/index.html" "$root/web/public" "$root/shared/src" -type f -newer "$web/index.html" -print -quit 2>/dev/null)
   if [[ -n "$newer" && -z "${FORCE_WEB:-}" ]]; then
-    echo "web/dist is older than ${newer#"$root"/} (npm run build, or FORCE_WEB=1)" >&2; exit 1
+    echo "web/dist is older than ${newer#"$root"/} (bun run build, or FORCE_WEB=1)" >&2; exit 1
   fi
 fi
 
