@@ -35,7 +35,8 @@
    "history_revision_thogamm_xaut-wbtc-quote-basis=thogamm#xaut-wbtc-quote-basis:markets:2026-09-04:XAUt/BTC",
    "history_revision_thogamm_november-xstocks=thogamm#november-xstocks:markets:2026-11-17:MUx/AUSD,MUx/BTC,MUx/ETH,MUx/EWYx,MUx/MON,MUx/NVDAx,MUx/QQQx,MUx/SMHx,MUx/SPCXx,MUx/SPYx,MUx/TSLAx,MUx/USDC,MUx/USDT0,MUx/XAUt,MUx/cbBTC,SKHYx/AUSD,SKHYx/BTC,SKHYx/ETH,SKHYx/EWYx,SKHYx/MON,SKHYx/MUx,SKHYx/NVDAx,SKHYx/QQQx,SKHYx/SMHx,SKHYx/SPCXx,SKHYx/SPYx,SKHYx/TSLAx,SKHYx/USDC,SKHYx/USDT0,SKHYx/XAUt,SKHYx/cbBTC,SMHx/AUSD,SMHx/BTC,SMHx/ETH,SMHx/EWYx,SMHx/MON,SMHx/NVDAx,SMHx/QQQx,SMHx/SPYx,SMHx/TSLAx,SMHx/USDC,SMHx/USDT0,SMHx/XAUt,SMHx/cbBTC,SPCXx/AUSD,SPCXx/BTC,SPCXx/ETH,SPCXx/EWYx,SPCXx/MON,SPCXx/NVDAx,SPCXx/QQQx,SPCXx/SMHx,SPCXx/SPYx,SPCXx/TSLAx,SPCXx/USDC,SPCXx/USDT0,SPCXx/XAUt,SPCXx/cbBTC",
    "history_revision_thogamm_anthropic-xstock=thogamm#anthropic-xstock:markets:2026-11-27:ANTx/AUSD,ANTx/BTC,ANTx/ETH,ANTx/EWYx,ANTx/MON,ANTx/MUx,ANTx/NVDAx,ANTx/QQQx,ANTx/SKHYx,ANTx/SMHx,ANTx/SPCXx,ANTx/SPYx,ANTx/TSLAx,ANTx/USDC,ANTx/USDT0,ANTx/XAUt,ANTx/cbBTC",
-   "history_revision_thogamm_stable-crosses=thogamm#stable-crosses:markets:2026-09-30:USDC/AUSD,USDC/USDT0,USDT0/AUSD"
+   "history_revision_thogamm_stable-crosses=thogamm#stable-crosses:markets:2026-09-30:USDC/AUSD,USDC/USDT0,USDT0/AUSD",
+   "history_revision_thogamm_eurw=thogamm#eurw:markets:2026-12-11:EURW/ANTx,EURW/AUSD,EURW/BTC,EURW/ETH,EURW/EWYx,EURW/MON,EURW/MUx,EURW/NVDAx,EURW/QQQx,EURW/SKHYx,EURW/SMHx,EURW/SPCXx,EURW/SPYx,EURW/TSLAx,EURW/USDC,EURW/USDT0,EURW/XAUt,EURW/cbBTC"
   ]
  },
  "capricorn": {

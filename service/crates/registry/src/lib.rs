@@ -320,9 +320,9 @@ mod tests {
     fn the_compiled_registry_is_valid() {
         let r = Registry::get();
         assert_eq!(r.chain_id, 143);
-        assert_eq!(r.tokens.len(), 30);
-        assert_eq!(r.assets.len(), 24);
-        assert_eq!(r.pairs.len(), 164);
+        assert_eq!(r.tokens.len(), 31);
+        assert_eq!(r.assets.len(), 25);
+        assert_eq!(r.pairs.len(), 182);
         // The unwrapped ANTx is asset ANTX: the wrapped share keeps the key ANTx.
         assert_eq!((r.assets["ANTX"].symbol.as_str(), r.assets["ANTx"].token.as_str()), ("ANTx", "WANTX"));
         assert_eq!(r.pair_of("ANTx/USDC").map(|p| p.base.as_str()), Some("ANTX"));
