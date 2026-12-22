@@ -23,6 +23,7 @@ use serde_json::Value;
 const XSTOCK_FILL: &str = include_str!("fixtures/thogamm-xstock-fill.json");
 const PARAMS_PUSHED: &str = include_str!("fixtures/thogamm-params-pushed.json");
 const STABLE_CROSS_FILL: &str = include_str!("fixtures/thogamm-stable-cross-fill.json");
+const EURW_FILL: &str = include_str!("fixtures/thogamm-eurw-fill.json");
 
 fn reg() -> &'static Registry {
     Registry::get()
@@ -84,6 +85,20 @@ fn log_of<E: SolEvent>(e: &E, tx_hash: [u8; 32], log_index: u32) -> FinalLog {
         address: to_addr(PROXY),
         topics: d.topics().iter().map(|t| t.0).collect(),
         data: d.data.to_vec(),
+    }
+}
+
+/// A fixture's recorded swap log.
+fn recorded_log(fx: &Value) -> FinalLog {
+    let word = |v: &Value| v.as_str().unwrap().parse::<alloy_primitives::B256>().unwrap().0;
+    let l = &fx["log"];
+    FinalLog {
+        log_index: l["logIndex"].as_u64().unwrap() as u32,
+        txn_index: 0,
+        tx_hash: word(&fx["transactionHash"]),
+        address: parse_address(l["address"].as_str().unwrap()).unwrap(),
+        topics: l["topics"].as_array().unwrap().iter().map(word).collect(),
+        data: mpamm_core::block::hex_bytes(l["data"].as_str().unwrap()).unwrap(),
     }
 }
 
@@ -286,21 +301,7 @@ fn covers_all_78_crosses_of_the_13_token_registry_3_of_them_stable() {
 #[test]
 fn decodes_the_first_real_xstock_fill_from_its_recorded_log() {
     let fx: Value = serde_json::from_str(XSTOCK_FILL).unwrap();
-    let tx: [u8; 32] = fx["transactionHash"].as_str().unwrap().parse::<alloy_primitives::B256>().unwrap().0;
-    let l = &fx["log"];
-    let log = FinalLog {
-        log_index: l["logIndex"].as_u64().unwrap() as u32,
-        txn_index: 0,
-        tx_hash: tx,
-        address: parse_address(l["address"].as_str().unwrap()).unwrap(),
-        topics: l["topics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t.as_str().unwrap().parse::<alloy_primitives::B256>().unwrap().0)
-            .collect(),
-        data: mpamm_core::block::hex_bytes(l["data"].as_str().unwrap()).unwrap(),
-    };
+    let log = recorded_log(&fx);
     // The subscribed ABI decodes it, and its amounts are what actually moved.
     let topics = log.topics.iter().map(|t| alloy_primitives::B256::from(*t));
     let e = MakerSwapExecuted::decode_raw_log(topics, &log.data).unwrap();
@@ -486,21 +487,7 @@ fn discovery_fails_loud_on_a_token_listed_twice_or_other_decimals() {
 #[test]
 fn decodes_a_recorded_stable_cross_fill_units_checked_against_its_transfers() {
     let fx: Value = serde_json::from_str(STABLE_CROSS_FILL).unwrap();
-    let tx: [u8; 32] = fx["transactionHash"].as_str().unwrap().parse::<alloy_primitives::B256>().unwrap().0;
-    let l = &fx["log"];
-    let log = FinalLog {
-        log_index: l["logIndex"].as_u64().unwrap() as u32,
-        txn_index: 0,
-        tx_hash: tx,
-        address: parse_address(l["address"].as_str().unwrap()).unwrap(),
-        topics: l["topics"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t.as_str().unwrap().parse::<alloy_primitives::B256>().unwrap().0)
-            .collect(),
-        data: mpamm_core::block::hex_bytes(l["data"].as_str().unwrap()).unwrap(),
-    };
+    let log = recorded_log(&fx);
     let topics = log.topics.iter().map(|t| alloy_primitives::B256::from(*t));
     let e = MakerSwapExecuted::decode_raw_log(topics, &log.data).unwrap();
     let moved = |token: Address| {
@@ -528,10 +515,30 @@ fn decodes_a_recorded_stable_cross_fill_units_checked_against_its_transfers() {
     assert!(!f.px_approx);
 }
 
+/// A real EURW fill, recorded: tx 0xca3c57a9…, block 130,556,488, log 7,
+/// 2026-12-13 22:18:13 UTC. 1,662.826068 USDC in, 1,537.004105 EURW out (its
+/// transfers), a buy at 1.0819 USDC per EURW with Binance's EURUSDT ÷ USDCUSDT
+/// at 1.0788 that second.
+#[test]
+fn decodes_a_recorded_eurw_fill_as_a_euro_not_a_dollar() {
+    let fx: Value = serde_json::from_str(EURW_FILL).unwrap();
+    let mut tokens = live_tokens();
+    tokens.push(to_addr(tok("EURW")));
+    let v = Thogamm::with_tokens(reg(), &tokens).unwrap();
+    let ts = fx["timestamp"].as_u64().unwrap() * 1000;
+    let fills = decode(&v, &prices(), &block(130_556_488, ts, vec![recorded_log(&fx)])).unwrap();
+    assert_eq!(fills.len(), 1);
+    let f = &fills[0];
+    assert_eq!((f.market.as_str(), f.side), ("EURW/USDC", Side::Buy));
+    assert!((f.base_amount - 1_537.004105).abs() < 1e-9, "{}", f.base_amount);
+    assert!((f.usd - 1_662.826068).abs() < 1e-9, "the USDC leg at $1: {}", f.usd);
+    assert!((f.exec_px - 1.081_861_826).abs() < 1e-9, "USDC per EURW: {}", f.exec_px);
+}
+
 #[test]
 fn replays_only_newly_tracked_markets() {
     let r = Thogamm::default().history_revisions();
-    assert_eq!(r.len(), 5);
+    assert_eq!(r.len(), 6);
     assert_eq!((r[0].id, r[0].from), ("xstocks-usd-references", Some("2026-10-26")));
     // Today's list, in registry order (recorded from the TS adapter).
     let xstocks: Vec<&str> = "SPYx/USDC SPYx/USDT0 SPYx/AUSD SPYx/MON SPYx/ETH SPYx/XAUt SPYx/BTC SPYx/cbBTC \
@@ -564,6 +571,10 @@ fn replays_only_newly_tracked_markets() {
         (r[4].id, r[4].from, r[4].source),
         ("stable-crosses", Some("2026-09-30"), RevisionSource::Markets(&["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]))
     );
+    // EURW against each of the pool's 18 other tokens, from the day it was added.
+    let RevisionSource::Markets(eurw) = r[5].source else { panic!("{:?}", r[5].source) };
+    assert_eq!((r[5].id, r[5].from, eurw.len()), ("eurw", Some("2026-12-11"), 18));
+    assert!(eurw.iter().all(|m| m.starts_with("EURW/")) && eurw.contains(&"EURW/BTC") && eurw.contains(&"EURW/cbBTC"));
     assert_eq!(Thogamm::default().history_from_utc(), Some("2026-07-26"));
 }
 

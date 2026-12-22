@@ -66,6 +66,7 @@ const XSTOCKS_2026_10: [&str; 5] = ["SPYx", "QQQx", "EWYx", "NVDAx", "TSLAx"];
 const XSTOCKS_2026_11: [&str; 4] = ["SMHx", "SPCXx", "MUx", "SKHYx"];
 static NOVEMBER: OnceLock<Vec<&'static str>> = OnceLock::new();
 static ANTHROPIC: OnceLock<Vec<&'static str>> = OnceLock::new();
+static EURW: OnceLock<Vec<&'static str>> = OnceLock::new();
 
 /// Every registered pair whose base is one of `bases`, in registry order
 /// (today's `PAIRS.filter((p) => bases.includes(p.base))`), frozen once.
@@ -850,6 +851,13 @@ impl Venue for Thogamm {
                 id: "stable-crosses",
                 from: Some("2026-09-30"),
                 source: RevisionSource::Markets(&["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]),
+            },
+            // Newrails' euro, in the pool from block 129,759,542 (2026-12-11
+            // 03:25:11 UTC) and traded unlisted since that day.
+            HistoryRevision {
+                id: "eurw",
+                from: Some("2026-12-11"),
+                source: RevisionSource::Markets(markets_of(&["EURW"], &EURW)),
             },
         ]
     }

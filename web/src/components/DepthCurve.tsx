@@ -55,10 +55,13 @@ export function DepthCurveChart({
     return venue ? [venue.label] : [];
   });
   // Legs and legend are derived from ONE pass over the active set, so a venue
-  // can never own a chip without a line or a line without a chip.
-  const { legs, legend } = useMemo(() => {
+  // can never own a chip without a line or a line without a chip. A venue that
+  // quotes only beyond the frame has neither: it is named above the plot, or
+  // it would look like one that isn't quoting.
+  const { legs, legend, outside } = useMemo(() => {
     const legs: Leg[] = [];
     const legend: DepthVenue[] = [];
+    const outside: string[] = [];
     const curvesByVenue = new Map(snapshot?.venues.map((curve) => [curve.venueId, curve]) ?? []);
     for (const v of venues) {
       const curve = curvesByVenue.get(v.id);
@@ -67,11 +70,15 @@ export function DepthCurveChart({
       for (const side of ['bid', 'ask'] as const) {
         if (depthLegPath(curve, side)) mine.push({ key: `${v.id}-${side}`, venueId: v.id, side, stroke: hexA(v.color, 0.92) });
       }
-      if (!mine.length) continue; // nothing in frame — a chip for it would point at nothing
+      if (!mine.length) {
+        // nothing in frame — a chip for it would point at nothing
+        if (curve.points.some((p) => [p.bidBps, p.askBps].some((bps) => Math.abs(bps ?? 0) > DEPTH_AX_BPS))) outside.push(v.label);
+        continue;
+      }
       legs.push(...mine);
       legend.push(v);
     }
-    return { legs, legend };
+    return { legs, legend, outside };
   }, [snapshot, venues]);
 
   // Paths are painted imperatively: each data epoch retargets the tween and a
@@ -142,6 +149,7 @@ export function DepthCurveChart({
     <div style={{ padding: mobile ? '14px 12px 10px' : '14px 20px 10px' }}>
       <div data-depth-block={snapshot?.asOfBlock} style={{ fontSize: 9, color: stale ? C.amber : C.dim2, marginBottom: 10 }}>
         {snapshot ? `BLOCK ${snapshot.asOfBlock.toLocaleString()}${stale ? ' · STALE' : ''}` : 'WAITING FOR DEPTH'}
+        {!!outside.length && ` · OUTSIDE ±${DEPTH_AX_BPS} BPS ${outside.join(', ')}`}
         {!!unavailable.length && ` · UNAVAILABLE ${unavailable.join(', ')}`}
       </div>
       {/* One row on desktop, exactly as designed. On a phone the legend cannot

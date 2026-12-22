@@ -143,6 +143,8 @@ export const WMON_ADDRESS = '0x3bd359c1119da7da1d913d1c4d2b7c461115433a';
  *  - cbBTC (Hanji's BTC) has no CEX cbBTC/BTC basis pair, so its pairs use
  *    `wrapBasisOverride: ''` (parity, Coinbase 1:1 mint/redeem) with a UI
  *    caveat, unlike WBTC's live WBTCBTC.
+ *  - EURW (Newrails Euro) is a euro, not a USD stable: a base asset priced as
+ *    Binance EURUSDT, at parity with the euro (it has no CEX book of its own).
  *  - USDT0 is Tether's own USDT on Monad: no cross. AUSD has no USDT cross
  *    (approximated as USDT for crypto pairs); Kraken lists AUSD/USD.
  */
@@ -161,7 +163,7 @@ export function isMonSymbol(sym: string | undefined): boolean {
   return sym === 'WMON' || sym === 'MON';
 }
 
-/** CEX benchmark: MON → Bybit, crypto/gold → Binance, xStocks → Kraken. */
+/** CEX benchmark: MON → Bybit, crypto/gold/euro → Binance, xStocks → Kraken. */
 export type CexId = 'bybit' | 'binance' | 'kraken';
 
 /**
