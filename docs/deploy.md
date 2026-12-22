@@ -206,8 +206,8 @@ published. Nothing is built on the node host (a build takes the node's cores) or
 operator's machine.
 
 ```bash
-service/scripts/release.sh v2.0.1             # HEAD, pushed and not behind its upstream
-service/scripts/release.sh v2.0.1 <commit>    # another pushed commit
+service/scripts/release.sh v2.0.2             # HEAD, pushed and not behind its upstream
+service/scripts/release.sh v2.0.2 <commit>    # another pushed commit
 ```
 
 `release.sh` checks that the commit is on a branch of origin and has the release workflow,
@@ -234,8 +234,9 @@ workflow would have to be on the default branch):
    `RELEASE` (the version, the commit and the node tag) and `SHA256SUMS` (every other
    file's). `<tag>` is the node release the event-ring SDK is pinned to
    (`service/Cargo.toml`): a build for another node release can't read the ring
-   (`no_ring`). Beside the bundle go `SHA256SUMS` (the tarball's) and a build provenance
-   attestation.
+   (`no_ring`). Beside the bundle goes `SHA256SUMS` (the tarball's). A build provenance
+   attestation covers both files, so verifying the 99 bytes of `SHA256SUMS` vouches for
+   the bundle too, wherever it is downloaded. v2.0.0 and v2.0.1 attest the bundle alone.
 4. The GitHub Release, created as a draft with both files and notes (the commits since
    the previous tag), checked, then published. A published release is immutable: a run
    that fails publishes nothing. Rerun it when a step flaked (`gh run rerun <run> --failed`
@@ -244,18 +245,20 @@ workflow would have to be on the default branch):
 
 A push to a branch that changes `release.yml`, `ci.yml`, `service.yml`, `package.sh` or
 `fetch-litestream.sh` runs the same jobs as a dry run: the bundle
-(`mpamm-dry-run-node-<tag>.tar.gz`, attested as the branch's) is kept as the run's
-artifact for 7 days, and nothing is released.
+(`mpamm-dry-run-node-<tag>.tar.gz`) and its `SHA256SUMS`, attested as the branch's, are
+kept as the run's artifact for 7 days, and nothing is released.
 
 The binaries report what they are: `/api/health` has `version` (the tag; `dev` for a build
 outside a release) and `commit`, and `mpamm --version` prints both. To check a download by
-hand:
+hand, as a deploy does:
 
 ```bash
-gh release download v2.0.1 -p 'mpamm-*' -p SHA256SUMS
+gh release download v2.0.2 -p 'mpamm-*' -p SHA256SUMS
+gh attestation verify SHA256SUMS --repo haythemsellami/mpamm.wtf --source-ref refs/tags/v2.0.2
 shasum -a 256 -c SHA256SUMS
-gh attestation verify mpamm-v2.0.1-node-<tag>.tar.gz --repo haythemsellami/mpamm.wtf --source-ref refs/tags/v2.0.1
 ```
+
+For v2.0.0 and v2.0.1, verify the bundle's attestation instead of `SHA256SUMS`'.
 
 ## Deploy and roll back
 
