@@ -252,8 +252,13 @@ export function DashboardProvider({
   // the reseed effect can never append new-pair prices onto old-pair samples
   // (the mixed-buffer scale flicker).
   const seedKeyRef = useRef('');
-  const seedFetchRef = useRef<{ key: string; revision: number | null } | null>(null);
+  const seedFetchRef = useRef<{ key: string; revision: number | null; liveFrom: number | null } | null>(null);
   const recentQuotesRef = useRef<QuoteSnapshot[]>([]);
+  // Where the history and the stream meet: the first block the quotes
+  // subscription delivered (null until it has), and the last block of a
+  // history asked for before that, until the two are compared (joinStream).
+  const liveFromRef = useRef<number | null>(null);
+  const historyToRef = useRef<number | null>(null);
   // The revision of the quotes this page holds: null until bootstrap or the
   // stream has delivered some, on mount and after a drop. Execution asks for
   // its history and statistics beside bootstrap and checks each answer
@@ -320,6 +325,8 @@ export function DashboardProvider({
     if (recent.length > QUOTE_SAMPLE_MAX) recent.shift();
     const { pair, size } = selRef.current;
     appendQuoteSnapshot(seriesRef.current, idsRef.current, q, pair, size, QUOTE_WINDOW_MS, QUOTE_SAMPLE_MAX);
+    liveFromRef.current ??= q.block;
+    joinStream();
   };
 
   // What the buffers were last keyed to, by a re-key or a history merge:
@@ -371,7 +378,7 @@ export function DashboardProvider({
     const revision = knownRevision();
     const pending = seedFetchRef.current;
     if (pending?.key === key && (pending.revision === revision || pending.revision === null)) return;
-    const request = { key, revision };
+    const request = { key, revision, liveFrom: liveFromRef.current };
     seedFetchRef.current = request;
     try {
       const [pair, sizeS] = key.split('|');
@@ -407,11 +414,28 @@ export function DashboardProvider({
         appendQuoteSnapshot(S, idsRef.current, q, pair, Number(sizeS), QUOTE_WINDOW_MS, QUOTE_SAMPLE_MAX);
       }
       setFrame((f) => f + 1);
+      seedFetchRef.current = null;
+      // Only one asked for before this subscription's first frame can end short of it.
+      if (request.liveFrom === null || request.liveFrom !== liveFromRef.current) historyToRef.current = hist[hist.length - 1].block;
+      joinStream();
     } catch {
       /* the current real frame stays — the stream continues live */
     } finally {
       if (seedFetchRef.current === request) seedFetchRef.current = null;
     }
+  };
+
+  // The history doesn't wait for the stream, whose first frame needs an open
+  // socket, so blocks quoted in between reach the page by neither. The
+  // service has them: ask again. That answer reaches the stream's first frame
+  // and isn't compared with it, so a block it lacks, which the service has no
+  // frame for, stays a gap and is never asked for again.
+  const joinStream = () => {
+    const to = historyToRef.current,
+      from = liveFromRef.current;
+    if (to === null || from === null) return;
+    historyToRef.current = null;
+    if (to + 1 < from) void seedFromHistory(seedKeyRef.current);
   };
 
   // adopt a fresh registry: re-key the per-venue buffers and default a toggle for
@@ -592,6 +616,7 @@ export function DashboardProvider({
           seedFetchRef.current = null;
           seededRef.current = '';
           recentQuotesRef.current = [];
+          liveFromRef.current = null;
           setQuoteEpoch((e) => e + 1);
         }
         if (s === 'live' && wasDropped.v) {
@@ -618,6 +643,7 @@ export function DashboardProvider({
   // resyncs), so this one ignores it.
   useEffect(() => {
     if (ui.tab !== 'exec') return;
+    liveFromRef.current = null;
     return connectDashboardStream(
       [{ channel: 'quotes', market: ui.pair, sizeUsd: ui.size, baseline: baselineOn }],
       (msg) => {
