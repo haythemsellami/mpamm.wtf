@@ -1,14 +1,32 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
-import { QUOTE_STATS_REFRESH_MS, topicKey, type CompactQuoteHistory, type DailyVolume, type GasResponse, type MarketsResponse, type QuoteStatsResponse, type StreamEnvelope, type StreamTopic } from '@mpamm/shared';
+import {
+  QUOTE_STATS_REFRESH_MS,
+  topicKey,
+  type CompactQuoteHistory,
+  type DailyVolume,
+  type GasResponse,
+  type MarketsResponse,
+  type QuoteStatsResponse,
+  type StreamEnvelope,
+  type StreamTopic,
+} from '@mpamm/shared';
 
 const health = async (page: Page) => (await (await page.request.get('/api/health')).json()).stream;
 /** The second fake (playwright.config.ts): every frame at revision 1, as the service serves once a proposal was replaced. */
 const REVISION_1_ORIGIN = 'http://127.0.0.1:8895';
 test.beforeEach(async ({ context }) => {
-  await context.addInitScript(() => { try { localStorage.setItem('pamm-tour-dismissed', '1'); } catch {} });
+  await context.addInitScript(() => {
+    try {
+      localStorage.setItem('pamm-tour-dismissed', '1');
+    } catch {}
+  });
 });
 
-for (const [tab, topics] of [['markouts', 2], ['volume', 3], ['leaderboard', 1]] as const) {
+for (const [tab, topics] of [
+  ['markouts', 2],
+  ['volume', 3],
+  ['leaderboard', 1],
+] as const) {
   test(`${tab} defers quote history until Execution is opened`, async ({ page }) => {
     const history: string[] = [];
     page.on('request', (request) => {
@@ -33,7 +51,10 @@ for (const [tab, topics] of [['markouts', 2], ['volume', 3], ['leaderboard', 1]]
     await expect.poll(async () => (await health(page)).topics).toBe(topics);
     const returnRequests = history.length - executionRequests;
     expect(returnRequests).toBe(0);
-    await test.info().attach('history-requests.json', { body: JSON.stringify({ tab, initialRequests, executionRequests, returnRequests }), contentType: 'application/json' });
+    await test.info().attach('history-requests.json', {
+      body: JSON.stringify({ tab, initialRequests, executionRequests, returnRequests }),
+      contentType: 'application/json',
+    });
   });
 }
 
@@ -41,7 +62,8 @@ test('two browser tabs share one socket, union selections, and keep every dashbo
   const errors: string[] = [];
   const failedApi: string[] = [];
   context.on('response', (response) => {
-    if (new URL(response.url()).pathname.startsWith('/api/') && response.status() >= 400) failedApi.push(`${response.status()} ${response.url()}`);
+    if (new URL(response.url()).pathname.startsWith('/api/') && response.status() >= 400)
+      failedApi.push(`${response.status()} ${response.url()}`);
   });
   context.on('page', (p) => p.on('pageerror', (e) => errors.push(e.message)));
   page.on('pageerror', (e) => errors.push(e.message));
@@ -82,8 +104,10 @@ test('two browser tabs share one socket, union selections, and keep every dashbo
   await page.getByRole('button', { name: /LEADERBOARD$/ }).click();
   await expect.poll(async () => (await health(page)).topics).toBe(1);
   await expect.poll(() => [...paths].some((path) => path.startsWith('/api/analytics/'))).toBe(true);
-  const wideWindow = page.waitForResponse(async (response) => new URL(response.url()).pathname.startsWith('/api/analytics/')
-    && response.ok() && (await response.json()).days === 30);
+  const wideWindow = page.waitForResponse(
+    async (response) =>
+      new URL(response.url()).pathname.startsWith('/api/analytics/') && response.ok() && (await response.json()).days === 30,
+  );
   await page.getByRole('button', { name: '30D', exact: true }).click();
   await wideWindow;
   await page.getByRole('button', { name: /EXECUTION$/ }).click();
@@ -104,10 +128,16 @@ test('mobile and browsers without SharedWorker retain live quotes and reconnect 
   await expect(page.getByLabel('Asset pair')).toHaveValue('ETH/USDC');
   await expect(page.getByText('ROLLING_STATS', { exact: true })).toBeVisible();
   await page.clock.install();
-  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: true }); document.dispatchEvent(new Event('visibilitychange')); });
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
   await page.clock.fastForward(61_000);
   await expect.poll(async () => (await health(page)).connections).toBe(0);
-  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, value: false }); document.dispatchEvent(new Event('visibilitychange')); });
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
   await expect.poll(async () => (await health(page)).connections).toBe(1);
   await expect.poll(async () => (await health(page)).topics).toBe(3);
   await page.clock.setSystemTime(new Date());
@@ -120,7 +150,11 @@ test('Execution renders advancing quote frames and records browser-local deliver
   test.setTimeout(30_000);
   await page.goto('/?timing=1');
   await expect(page.locator('[data-quote-block]')).toBeVisible();
-  await expect.poll(async () => page.evaluate(() => (window as any).__mpammTiming?.filter((s: any) => s.paintOpportunityAt).length ?? 0), { timeout: 15_000 }).toBeGreaterThanOrEqual(count);
+  await expect
+    .poll(async () => page.evaluate(() => (window as any).__mpammTiming?.filter((s: any) => s.paintOpportunityAt).length ?? 0), {
+      timeout: 15_000,
+    })
+    .toBeGreaterThanOrEqual(count);
   const samples = await page.evaluate(() => (window as any).__mpammTiming.filter((s: any) => s.paintOpportunityAt));
   // Coalescing can skip heights; a newer revision can revisit an earlier one.
   for (let i = 1; i < samples.length; i++) {
@@ -136,7 +170,7 @@ test('Execution renders advancing quote frames and records browser-local deliver
 
 test('Execution renders coalesced gaps, same-height replacements and ancestor rollbacks', async ({ context, page }) => {
   await context.addInitScript(() => Object.defineProperty(window, 'SharedWorker', { value: undefined }));
-  const bootstrap = await (await page.request.get('/api/bootstrap')).json() as MarketsResponse;
+  const bootstrap = (await (await page.request.get('/api/bootstrap')).json()) as MarketsResponse;
   const base = bootstrap.state.block + 1;
   const venueId = bootstrap.state.venues.find((venue) => venue.role === 'venue')!.id;
   await page.route('**/api/bootstrap', (route) => route.fulfill({ json: bootstrap }));
@@ -154,20 +188,48 @@ test('Execution renders coalesced gaps, same-height replacements and ancestor ro
   await expect(page.locator('[data-quote-block]')).toBeVisible();
   await expect.poll(() => !!topic).toBe(true);
   const frames = [
-    { block: base, revision: 0 }, { block: base + 3, revision: 0 },
-    { block: base + 3, revision: 1 }, { block: base + 1, revision: 2 },
+    { block: base, revision: 0 },
+    { block: base + 3, revision: 0 },
+    { block: base + 3, revision: 1 },
+    { block: base + 1, revision: 2 },
     { block: base + 6, revision: 2 },
   ];
   for (const [i, identity] of frames.entries()) {
     const ts = Date.now();
     const envelope: StreamEnvelope = {
-      v: 2, epoch: 'replacement-fixture', topic: topicKey(topic!), seq: i + 1,
-      message: { ch: 'quotes', data: { ...identity, blockHash: `0x${(i + 1).toString(16).padStart(64, '0')}`, monUsd: 1, ts,
-        rows: [{ venueId, market: topic!.market, sizeUsd: topic!.sizeUsd, bidPx: 1, askPx: 1.001,
-          bidBps: 0, askBps: 10, spreadBps: 10, feeBps: 0, filledFull: true, ts }] } },
+      v: 2,
+      epoch: 'replacement-fixture',
+      topic: topicKey(topic!),
+      seq: i + 1,
+      message: {
+        ch: 'quotes',
+        data: {
+          ...identity,
+          blockHash: `0x${(i + 1).toString(16).padStart(64, '0')}`,
+          monUsd: 1,
+          ts,
+          rows: [
+            {
+              venueId,
+              market: topic!.market,
+              sizeUsd: topic!.sizeUsd,
+              bidPx: 1,
+              askPx: 1.001,
+              bidBps: 0,
+              askBps: 10,
+              spreadBps: 10,
+              feeBps: 0,
+              filledFull: true,
+              ts,
+            },
+          ],
+        },
+      },
     };
     socket!.send(JSON.stringify(envelope));
-    await expect.poll(async () => page.evaluate(() => (window as any).__mpammTiming?.filter((s: any) => s.paintOpportunityAt).length ?? 0)).toBe(i + 1);
+    await expect
+      .poll(async () => page.evaluate(() => (window as any).__mpammTiming?.filter((s: any) => s.paintOpportunityAt).length ?? 0))
+      .toBe(i + 1);
     await expect(page.locator('[data-quote-block]')).toHaveAttribute('data-quote-block', String(identity.block));
   }
   const samples = await page.evaluate(() => (window as any).__mpammTiming);
@@ -190,10 +252,12 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   const historyUrl = '/api/quotes/history?market=MON%2FUSDC&size=1000';
   const initial = await (await page.request.get(historyUrl)).json();
   const firstBlock = initial.at(-1).block;
-  await expect.poll(async () => {
-    const quotes = await (await page.request.get(historyUrl)).json();
-    return quotes.at(-1)?.block ?? 0;
-  }).toBeGreaterThanOrEqual(firstBlock + 8);
+  await expect
+    .poll(async () => {
+      const quotes = await (await page.request.get(historyUrl)).json();
+      return quotes.at(-1)?.block ?? 0;
+    })
+    .toBeGreaterThanOrEqual(firstBlock + 8);
   expect(quoteRequests).toEqual([]);
   const replayResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/quotes/history' && response.ok());
   const statsResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/quotes/stats' && response.ok());
@@ -205,7 +269,9 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   expect(stats.windowMs).toBe(300_000);
   const reference = stats.rows.find((row: { venueId: string }) => row.venueId === 'bybit');
   expect(reference.n).toBeGreaterThanOrEqual(8);
-  await expect.poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n'))).toBeGreaterThanOrEqual(reference.n);
+  await expect
+    .poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n')))
+    .toBeGreaterThanOrEqual(reference.n);
   await expect(page.locator('canvas[data-quote]')).toBeVisible();
   // LAG rides the same statistics: a venue's estimate, a dash without one,
   // and nothing on the reference's own row.
@@ -223,8 +289,12 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   try {
     const newcomer = await freshContext.newPage();
     await newcomer.goto(new URL('/', page.url()).href);
-    await expect.poll(async () => Number(await newcomer.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n'))).toBeGreaterThanOrEqual(reference.n);
-  } finally { await freshContext.close(); }
+    await expect
+      .poll(async () => Number(await newcomer.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n')))
+      .toBeGreaterThanOrEqual(reference.n);
+  } finally {
+    await freshContext.close();
+  }
   await page.screenshot({ path: test.info().outputPath('shared-execution-history.png'), fullPage: true });
 });
 
@@ -270,13 +340,12 @@ test('a venue that misses a block stays greyed with its age, and the timing over
   await expect(overlay.locator('[data-hop="proposal → paint"]')).not.toContainText('—');
 });
 
-
 test('the burn chart marks estimated days with ≈ and where exact gas begins', async ({ page, request }) => {
-  const gas = await (await request.get('/api/gas')).json() as GasResponse;
+  const gas = (await (await request.get('/api/gas')).json()) as GasResponse;
   // The fake estimates its history up to a cutover 12 days back.
   expect(gas.exactFromUtc).toBeTruthy();
   const exactFrom = gas.exactFromUtc!;
-  const days = (await (await request.get('/api/volume')).json() as DailyVolume[]).map((d) => d.utcDay);
+  const days = ((await (await request.get('/api/volume')).json()) as DailyVolume[]).map((d) => d.utcDay);
   const first = days.findIndex((d) => d >= exactFrom);
   const at = new Date(`${exactFrom}T00:00:00Z`);
   const month = at.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }).toUpperCase();
@@ -306,14 +375,16 @@ test('a cold Execution load past a replacement asks once for its history and sta
   const answer = (path: string) => page.waitForResponse((response) => new URL(response.url()).pathname === path && response.ok());
   const [bootstrap, history, stats] = [answer('/api/bootstrap'), answer('/api/quotes/history'), answer('/api/quotes/stats')];
   await page.goto(`${REVISION_1_ORIGIN}/`);
-  const head = (await (await bootstrap).json() as MarketsResponse).quotes;
+  const head = ((await (await bootstrap).json()) as MarketsResponse).quotes;
   expect(head).toMatchObject({ revision: 1, rows: [] });
-  const { frames } = await (await history).json() as CompactQuoteHistory;
+  const { frames } = (await (await history).json()) as CompactQuoteHistory;
   expect(new Set(frames.map((q) => q.revision))).toEqual(new Set([1]));
-  const summary = await (await stats).json() as QuoteStatsResponse;
+  const summary = (await (await stats).json()) as QuoteStatsResponse;
   expect(summary.revision).toBe(1);
   const n = summary.rows.find((row) => row.venueId === 'bybit')!.n;
-  await expect.poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n'))).toBeGreaterThanOrEqual(n);
+  await expect
+    .poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n')))
+    .toBeGreaterThanOrEqual(n);
   // A crosshair 20 s back, before the page opened: the legend reads the
   // venue's quote there from the history drawn, and a dash without one. Only
   // once the stream has drawn a few frames: before the chart first draws, its
@@ -325,14 +396,19 @@ test('a cold Execution load past a replacement asks once for its history and sta
     const from = await block();
     await expect.poll(block).toBeGreaterThan(from + 3);
     const chart = (await p.locator('canvas[data-quote]').boundingBox())!;
-    await p.mouse.move(chart.x + 10 + (chart.width - 80) * 2 / 3, chart.y + chart.height / 2);
+    await p.mouse.move(chart.x + 10 + ((chart.width - 80) * 2) / 3, chart.y + chart.height / 2);
     return p.locator('[data-legend-venue="poe"] > div').nth(1);
   };
   await expect(await quoteBack20s(page)).toHaveText(/^\d+\.\d\d$/);
   // The stream opened on the same revision and asked for neither again. The
   // statistics poll every 5 s; a second request before then is a duplicate.
   const first = Math.min(...requests.map((r) => r.at));
-  expect(requests.filter((r) => r.at - first < QUOTE_STATS_REFRESH_MS - 500).map((r) => r.path).sort()).toEqual(['/api/quotes/history', '/api/quotes/stats']);
+  expect(
+    requests
+      .filter((r) => r.at - first < QUOTE_STATS_REFRESH_MS - 500)
+      .map((r) => r.path)
+      .sort(),
+  ).toEqual(['/api/quotes/history', '/api/quotes/stats']);
   expect(requests.filter((r) => r.path === '/api/quotes/history')).toHaveLength(1);
   const bare = await context.newPage();
   await bare.route('**/api/quotes/history?*', (route) => route.fulfill({ json: [] }));

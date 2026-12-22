@@ -109,10 +109,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
 
       - name: Install
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -121,13 +124,13 @@ jobs:
           workspaces: service
 
       - name: Install browser
-        run: npx playwright install --with-deps chromium
+        run: bun run --cwd web playwright install --with-deps chromium
 
       # The dashboard's suite, served by the API's fake example
       # (web/playwright.config.ts): the gateway, REST and stream as the
       # browser uses them, without a chain. It builds web/dist first.
       - name: Dashboard browser suite against the Rust API
-        run: npm -w web run test:e2e
+        run: bun run --cwd web test:e2e
 
       - name: Upload browser failures
         if: failure()

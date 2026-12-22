@@ -7,7 +7,10 @@ export function createHover() {
   let raf = 0;
   const subs = new Set<() => void>();
   const set = (h: Hover) => {
-    if (h === null) { cancelAnimationFrame(raf); raf = 0; }
+    if (h === null) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
     if (h?.c === cur?.c && h?.i === cur?.i) return;
     cur = h;
     subs.forEach((fn) => fn());
@@ -15,8 +18,17 @@ export function createHover() {
   return {
     set,
     at: (c: string) => (cur?.c === c ? cur.i : -1),
-    sub: (fn: () => void) => { subs.add(fn); return () => { subs.delete(fn); }; },
-    leave: () => { cancelAnimationFrame(raf); raf = 0; set(null); },
+    sub: (fn: () => void) => {
+      subs.add(fn);
+      return () => {
+        subs.delete(fn);
+      };
+    },
+    leave: () => {
+      cancelAnimationFrame(raf);
+      raf = 0;
+      set(null);
+    },
     track(c: string, el: Element, clientX: number, n: number) {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
@@ -35,5 +47,4 @@ export const useHoverStore = (): HoverStore => {
   return h;
 };
 
-export const useHoverSel = <T,>(h: HoverStore, pick: (at: HoverStore['at']) => T): T =>
-  useSyncExternalStore(h.sub, () => pick(h.at));
+export const useHoverSel = <T>(h: HoverStore, pick: (at: HoverStore['at']) => T): T => useSyncExternalStore(h.sub, () => pick(h.at));

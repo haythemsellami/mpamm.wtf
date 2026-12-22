@@ -22,8 +22,22 @@ const T0 = Date.now() - 3_600_000;
 const fill = (n: number, usd = 100): Fill => {
   const venueId = n % 10 ? 'hot' : 'poe';
   const id = `${venueId}-0x${n.toString(16)}-0`;
-  return { id, venueId, market: 'MON/USDC', side: n % 2 ? 'buy' : 'sell', category: 'DIRECT', usd, baseAmount: 1, execPx: 1,
-    txHash: id, to: 'x', pool: 'p', blockNumber: n, ts: T0 + n * 1000, markoutsBps: [null, null, null, null, null] };
+  return {
+    id,
+    venueId,
+    market: 'MON/USDC',
+    side: n % 2 ? 'buy' : 'sell',
+    category: 'DIRECT',
+    usd,
+    baseAmount: 1,
+    execPx: 1,
+    txHash: id,
+    to: 'x',
+    pool: 'p',
+    blockNumber: n,
+    ts: T0 + n * 1000,
+    markoutsBps: [null, null, null, null, null],
+  };
 };
 /** hi, hi - step, … down to lo. */
 const down = (hi: number, lo: number, step = 1) => Array.from({ length: Math.floor((hi - lo) / step) + 1 }, (_, k) => hi - k * step);
@@ -31,7 +45,10 @@ const down = (hi: number, lo: number, step = 1) => Array.from({ length: Math.flo
 const poePage = (hi: number, usd = 1) => down(hi, hi - 249 * 10, 10).map((n) => fill(n, usd));
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (reason: Error) => void;
-  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
   return { promise, resolve, reject };
 }
 
@@ -40,22 +57,43 @@ const render = () => root.render(<MarkoutsTab />);
 /** The tape's rows, as chain positions, top first. */
 const shown = () => [...container.querySelectorAll('a.tx-row')].map((a) => Number.parseInt(a.getAttribute('title')!.split('-0x')[1], 16));
 const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.textContent === label)!;
-const click = (label: string) => act(async () => { button(label).click(); });
-const pill = (key: string, value: string) => act(async () => { (dashboard.set as (k: string, v: string) => void)(key, value); });
+const click = (label: string) =>
+  act(async () => {
+    button(label).click();
+  });
+const pill = (key: string, value: string) =>
+  act(async () => {
+    (dashboard.set as (k: string, v: string) => void)(key, value);
+  });
 
 beforeEach(() => {
   vi.resetAllMocks();
   container = document.body.appendChild(document.createElement('div'));
   root = createRoot(container);
   Object.assign(dashboard, {
-    theme: 'dark', venuesById: Object.fromEntries(venues.map((v) => [v.id, v])), displayVenues: venues, references: [], lbDay: null,
+    theme: 'dark',
+    venuesById: Object.fromEntries(venues.map((v) => [v.id, v])),
+    displayVenues: venues,
+    references: [],
+    lbDay: null,
     // the live buffer holds fills 10001…10060, oldest first as the store keeps it
-    fills: down(10_060, 10_001).reverse().map((n) => fill(n)),
-    mkProto: 'ALL', mkSide: 'ALL', mkSize: 'ANY', mkPaused: false,
-    set: (k: string, v: unknown) => { dashboard[k] = v; render(); },
+    fills: down(10_060, 10_001)
+      .reverse()
+      .map((n) => fill(n)),
+    mkProto: 'ALL',
+    mkSide: 'ALL',
+    mkSize: 'ANY',
+    mkPaused: false,
+    set: (k: string, v: unknown) => {
+      dashboard[k] = v;
+      render();
+    },
   });
 });
-afterEach(() => { act(() => root.unmount()); container.remove(); });
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
 
 describe('SWAP_TAPE paging', () => {
   it('pages the whole tape at any age, and keeps those pages while a filter is on', async () => {
@@ -77,7 +115,7 @@ describe('SWAP_TAPE paging', () => {
     expect(api.fetchFillsBefore).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the live matches at once, then the filter\'s first page, and pages older matches by the filter', async () => {
+  it("shows the live matches at once, then the filter's first page, and pages older matches by the filter", async () => {
     const first = deferred<Fill[]>();
     vi.mocked(api.fetchFills).mockReturnValueOnce(first.promise);
     vi.mocked(api.fetchFillsBefore).mockResolvedValueOnce(down(7_560, 7_470, 10).map((n) => fill(n)));
@@ -99,9 +137,13 @@ describe('SWAP_TAPE paging', () => {
   });
 
   it('drops a page that lands after its filter changed, and starts each filter from its first page', async () => {
-    const poe = deferred<Fill[]>(), poeSells = deferred<Fill[]>();
-    vi.mocked(api.fetchFills).mockReturnValueOnce(poe.promise).mockReturnValueOnce(poeSells.promise)
-      .mockResolvedValueOnce(poePage(10_060, 20_000)).mockResolvedValueOnce([]);
+    const poe = deferred<Fill[]>(),
+      poeSells = deferred<Fill[]>();
+    vi.mocked(api.fetchFills)
+      .mockReturnValueOnce(poe.promise)
+      .mockReturnValueOnce(poeSells.promise)
+      .mockResolvedValueOnce(poePage(10_060, 20_000))
+      .mockResolvedValueOnce([]);
     await act(async () => render());
     await click('POE');
     await click('SELLS');
@@ -126,7 +168,9 @@ describe('SWAP_TAPE paging', () => {
 
   it('says when a filter matches nothing in 24 h, but not while its page loads or a paused tape holds matches back', async () => {
     const none = deferred<Fill[]>();
-    vi.mocked(api.fetchFills).mockReturnValueOnce(none.promise).mockResolvedValueOnce([fill(10_070, 600_000)]);
+    vi.mocked(api.fetchFills)
+      .mockReturnValueOnce(none.promise)
+      .mockResolvedValueOnce([fill(10_070, 600_000)]);
     const empty = 'No fills match in the last 24 h. Clear the filter to page older history.';
     await act(async () => render());
     await click('≥500K');

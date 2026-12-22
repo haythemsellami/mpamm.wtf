@@ -19,10 +19,20 @@ function disconnectShared(): void {
   if (!worker) return;
   // Keep the channel open until the worker has removed its demand. Closing
   // immediately can race the cleanup message; a dead worker has the lease.
-  const finish = () => { clearTimeout(timer); worker.port.onmessage = null; worker.port.close(); };
+  const finish = () => {
+    clearTimeout(timer);
+    worker.port.onmessage = null;
+    worker.port.close();
+  };
   const timer = setTimeout(finish, 5_000);
-  worker.port.onmessage = ({ data }) => { if (data.type === 'closed') finish(); };
-  try { worker.port.postMessage({ type: 'close' }); } catch { finish(); }
+  worker.port.onmessage = ({ data }) => {
+    if (data.type === 'closed') finish();
+  };
+  try {
+    worker.port.postMessage({ type: 'close' });
+  } catch {
+    finish();
+  }
 }
 
 function fallback(): void {
@@ -45,7 +55,8 @@ function sync(): void {
     disconnectShared();
     if (heartbeat) clearInterval(heartbeat);
     heartbeat = undefined;
-    direct?.close(); direct = undefined;
+    direct?.close();
+    direct = undefined;
     return;
   }
   if (direct) return;
@@ -53,8 +64,12 @@ function sync(): void {
     try {
       const worker = new SharedWorker(new URL('./stream.shared-worker.ts', import.meta.url), { type: 'module', name: 'mpamm-stream-v2' });
       shared = worker;
-      worker.onerror = () => { if (shared === worker) fallback(); };
-      worker.port.onmessage = ({ data }: MessageEvent<{ id?: string; ids?: string[]; envelope?: ReceivedEnvelope; status?: StreamStatus; upstreamLive?: boolean }>) => {
+      worker.onerror = () => {
+        if (shared === worker) fallback();
+      };
+      worker.port.onmessage = ({
+        data,
+      }: MessageEvent<{ id?: string; ids?: string[]; envelope?: ReceivedEnvelope; status?: StreamStatus; upstreamLive?: boolean }>) => {
         if (shared !== worker) return;
         // Port readiness and ping replies do not prove the upstream socket is
         // usable. Keep the recovery deadline until a live stream is observed.
@@ -65,7 +80,7 @@ function sync(): void {
         } else if (data.status === 'reconnecting' && !startup) {
           startup = setTimeout(fallback, 5_000);
         }
-        const recipients = data.envelope ? data.ids ?? [] : data.id === undefined ? [] : [data.id];
+        const recipients = data.envelope ? (data.ids ?? []) : data.id === undefined ? [] : [data.id];
         for (const id of recipients) {
           const listener = listeners.get(id);
           if (!listener) continue;
@@ -80,9 +95,14 @@ function sync(): void {
         if (Date.now() - lastHeard > 60_000) fallback();
         else shared?.port.postMessage({ type: 'ping' });
       }, 20_000);
-    } catch { fallback(); }
+    } catch {
+      fallback();
+    }
   }
-  if (!shared) { fallback(); return; }
+  if (!shared) {
+    fallback();
+    return;
+  }
   // Preserve local consumer identities so a joining component receives its
   // own cached snapshot without replaying it to existing components.
   shared.port.postMessage({ type: 'subscribe', listeners: [...listeners].map(([id, listener]) => ({ id, topics: listener.topics })) });
@@ -91,16 +111,34 @@ function sync(): void {
 function scheduleSync(): void {
   if (syncPending) return;
   syncPending = true;
-  queueMicrotask(() => { syncPending = false; sync(); });
+  queueMicrotask(() => {
+    syncPending = false;
+    sync();
+  });
 }
 
-export function subscribeTopics(topics: StreamTopic[], message: (message: TopicMessage) => void, status: (state: StreamStatus) => void = () => {}): () => void {
+export function subscribeTopics(
+  topics: StreamTopic[],
+  message: (message: TopicMessage) => void,
+  status: (state: StreamStatus) => void = () => {},
+): () => void {
   const id = String(++nextId);
-  const listener: HubListener = { topics, message: (envelope) => { recordFrameDelivery(envelope); message(envelope.message); }, status };
+  const listener: HubListener = {
+    topics,
+    message: (envelope) => {
+      recordFrameDelivery(envelope);
+      message(envelope.message);
+    },
+    status,
+  };
   listeners.set(id, listener);
   direct?.set(id, listener);
   scheduleSync();
-  return () => { listeners.delete(id); direct?.set(id); scheduleSync(); };
+  return () => {
+    listeners.delete(id);
+    direct?.set(id);
+    scheduleSync();
+  };
 }
 
 // BFCache preserves JS state. Release the old port on departure and rebuild
@@ -111,7 +149,8 @@ if (typeof window !== 'undefined') {
     if (startup) clearTimeout(startup);
     startup = undefined;
     disconnectShared();
-    direct?.close(); direct = undefined;
+    direct?.close();
+    direct = undefined;
     if (heartbeat) clearInterval(heartbeat);
     heartbeat = undefined;
   });

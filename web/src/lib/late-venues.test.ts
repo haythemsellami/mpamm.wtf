@@ -2,12 +2,25 @@ import { describe, expect, it } from 'vitest';
 import type { QuoteRow, QuoteSnapshot } from '@shared';
 import { LATE_MAX_BLOCKS, trackLate } from './late-venues';
 
-const row = (venueId: string, market = 'MON/USDC'): QuoteRow => ({
-  venueId, market, sizeUsd: 1000, bidBps: -2, askBps: 2, bidPx: 1, askPx: 1, spreadBps: 4,
-  filledFull: true, feeBps: 0,
-} as QuoteRow);
-const frame = (block: number, venues: string[], market = 'MON/USDC'): QuoteSnapshot =>
-  ({ block, monUsd: 0.02, ts: block, rows: venues.map((v) => row(v, market)) });
+const row = (venueId: string, market = 'MON/USDC'): QuoteRow =>
+  ({
+    venueId,
+    market,
+    sizeUsd: 1000,
+    bidBps: -2,
+    askBps: 2,
+    bidPx: 1,
+    askPx: 1,
+    spreadBps: 4,
+    filledFull: true,
+    feeBps: 0,
+  }) as QuoteRow;
+const frame = (block: number, venues: string[], market = 'MON/USDC'): QuoteSnapshot => ({
+  block,
+  monUsd: 0.02,
+  ts: block,
+  rows: venues.map((v) => row(v, market)),
+});
 
 describe('late venues', () => {
   it('keeps a venue that missed a block, labelled with its age, for up to 3 blocks', () => {

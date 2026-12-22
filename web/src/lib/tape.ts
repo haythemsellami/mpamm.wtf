@@ -57,7 +57,8 @@ function mergeDesc(a: Fill[], b: Fill[]): Fill[] {
   if (!b.length) return a;
   const ids = new Set(a.map((f) => f.id));
   const out: Fill[] = [];
-  let i = 0, j = 0;
+  let i = 0,
+    j = 0;
   while (i < a.length || j < b.length) {
     if (j < b.length && ids.has(b[j].id)) j++;
     else if (j === b.length || (i < a.length && compareFillsDesc(a[i], b[j]) <= 0)) out.push(a[i++]);
@@ -83,10 +84,12 @@ export function tapeFilter(proto: string, side: string, size: string, venues: Ve
 }
 
 /** Whether `filter` keeps `f`: the test /api/fills applies. */
-export const fillMatches = (filter: FillFilter) => (f: Fill): boolean =>
-  (filter.venue === undefined || f.venueId === filter.venue)
-  && (filter.side === undefined || f.side === filter.side)
-  && (filter.minUsd === undefined || f.usd >= filter.minUsd);
+export const fillMatches =
+  (filter: FillFilter) =>
+  (f: Fill): boolean =>
+    (filter.venue === undefined || f.venueId === filter.venue) &&
+    (filter.side === undefined || f.side === filter.side) &&
+    (filter.minUsd === undefined || f.usd >= filter.minUsd);
 
 /** A filtered SWAP_TAPE, newest first: the live rows `keep` admits merged
  *  with the filter's server pages, a row in both being live's (its markouts
@@ -120,15 +123,20 @@ export function filteredTape(live: Fill[], pages: Fill[], keep: (f: Fill) => boo
  *  keeps are carried, while a reset is still judged on the whole buffer. A
  *  filtered `older` can also overlap the live range (its first page starts
  *  at the newest match), so the carry is a merge, not a prepend. */
-export function carryOlder(prev: Fill[], next: Fill[], older: Fill[], active = older.length > 0, max = OLDER_MAX,
-  keep?: (f: Fill) => boolean): { older: Fill[]; bump: boolean } {
+export function carryOlder(
+  prev: Fill[],
+  next: Fill[],
+  older: Fill[],
+  active = older.length > 0,
+  max = OLDER_MAX,
+  keep?: (f: Fill) => boolean,
+): { older: Fill[]; bump: boolean } {
   if (!active || prev === next) return { older, bump: false };
   const ids = new Set(next.map((f) => f.id));
   const dropped = prev.filter((f) => !ids.has(f.id));
   if (!dropped.length) return { older, bump: false };
   const oldest = next.reduce<Fill | null>((m, f) => (!m || compareFillsDesc(f, m) > 0 ? f : m), null);
-  if (dropped.length === prev.length || !oldest || dropped.some((f) => compareFillsDesc(f, oldest) <= 0))
-    return { older: [], bump: true };
+  if (dropped.length === prev.length || !oldest || dropped.some((f) => compareFillsDesc(f, oldest) <= 0)) return { older: [], bump: true };
   const carried = (keep ? dropped.filter(keep) : dropped).sort(compareFillsDesc);
   if (!carried.length) return { older, bump: false };
   const merged = mergeDesc(carried, older);
@@ -138,7 +146,12 @@ export function carryOlder(prev: Fill[], next: Fill[], older: Fill[], active = o
 
 export type OlderStatus = 'idle' | 'loading' | 'end' | 'error';
 /** `key`: the filter a filtered tape's pages belong to. */
-export interface OlderState { older: Fill[]; gen: number; status: OlderStatus; key?: string }
+export interface OlderState {
+  older: Fill[];
+  gen: number;
+  status: OlderStatus;
+  key?: string;
+}
 export type OlderAction =
   | { type: 'carry'; prev: Fill[]; live: Fill[]; keep?: (f: Fill) => boolean }
   | { type: 'reset'; key: string }

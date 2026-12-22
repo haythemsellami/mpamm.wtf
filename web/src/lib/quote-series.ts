@@ -20,8 +20,7 @@ export const quoteFrameTime = (q: QuoteSnapshot): number => q.frame?.emittedAt ?
 /** Every row's bps are `(px / mid - 1) × 1e4` against one pair-terms mid, so
  *  either executable side recovers it. */
 function rowMid(row: QuoteRow): number | null {
-  const mid = row.bidPx > 0 ? row.bidPx / (1 + row.bidBps / 1e4)
-    : row.askPx > 0 ? row.askPx / (1 + row.askBps / 1e4) : 0;
+  const mid = row.bidPx > 0 ? row.bidPx / (1 + row.bidBps / 1e4) : row.askPx > 0 ? row.askPx / (1 + row.askBps / 1e4) : 0;
   return Number.isFinite(mid) && mid > 0 ? mid : null;
 }
 
@@ -40,9 +39,7 @@ export function appendQuoteSnapshot(
   maxPoints = 4096,
 ): void {
   const ts = quoteFrameTime(q);
-  const rows = new Map(q.rows
-    .filter((r) => r.market === market && r.sizeUsd === size)
-    .map((r) => [r.venueId, r]));
+  const rows = new Map(q.rows.filter((r) => r.market === market && r.sizeUsd === size).map((r) => [r.venueId, r]));
 
   for (const venueId of venueIds) {
     const points = (series[venueId] ??= { points: [] }).points;
@@ -71,8 +68,13 @@ export function appendQuoteSnapshot(
 
 /** First index whose `ts` is greater than `ts`: the sample window ends there. */
 export function upperBound(points: readonly QuotePoint[], ts: number): number {
-  let lo = 0, hi = points.length;
-  while (lo < hi) { const m = (lo + hi) >> 1; if (points[m].ts <= ts) lo = m + 1; else hi = m; }
+  let lo = 0,
+    hi = points.length;
+  while (lo < hi) {
+    const m = (lo + hi) >> 1;
+    if (points[m].ts <= ts) lo = m + 1;
+    else hi = m;
+  }
   return lo;
 }
 
@@ -80,25 +82,40 @@ export function upperBound(points: readonly QuotePoint[], ts: number): number {
 export const windowOf = (points: readonly QuotePoint[], fromTs: number, toTs: number): QuotePoint[] =>
   points.slice(Math.max(0, upperBound(points, fromTs) - 1), upperBound(points, toTs) + 1);
 
-export interface BestPoint extends QuotePoint { bidV: string | null; askV: string | null }
+export interface BestPoint extends QuotePoint {
+  bidV: string | null;
+  askV: string | null;
+}
 
 /** Best bid / best ask per block across `lines`, which share one block axis: a single in-order walk, skipping sides `skip` rejects (off-scale pins). */
 export function bestBidAsk(
   lines: readonly { id: string; points: readonly QuotePoint[] }[],
   skip: (px: number, mid: number | null) => boolean,
 ): BestPoint[] {
-  const at = lines.map(() => 0), out: BestPoint[] = [];
+  const at = lines.map(() => 0),
+    out: BestPoint[] = [];
   for (;;) {
     let block = Infinity;
-    lines.forEach((l, j) => { const p = l.points[at[j]]; if (p && p.block < block) block = p.block; });
+    lines.forEach((l, j) => {
+      const p = l.points[at[j]];
+      if (p && p.block < block) block = p.block;
+    });
     if (block === Infinity) return out;
     const b: BestPoint = { block, ts: 0, bid: null, ask: null, mid: null, bidV: null, askV: null };
     lines.forEach((l, j) => {
       const p = l.points[at[j]];
       if (p?.block !== block) return;
-      at[j]++; b.ts = p.ts; b.mid ??= p.mid;
-      if (p.bid !== null && !skip(p.bid, p.mid) && (b.bid === null || p.bid > b.bid)) { b.bid = p.bid; b.bidV = l.id; }
-      if (p.ask !== null && !skip(p.ask, p.mid) && (b.ask === null || p.ask < b.ask)) { b.ask = p.ask; b.askV = l.id; }
+      at[j]++;
+      b.ts = p.ts;
+      b.mid ??= p.mid;
+      if (p.bid !== null && !skip(p.bid, p.mid) && (b.bid === null || p.bid > b.bid)) {
+        b.bid = p.bid;
+        b.bidV = l.id;
+      }
+      if (p.ask !== null && !skip(p.ask, p.mid) && (b.ask === null || p.ask < b.ask)) {
+        b.ask = p.ask;
+        b.askV = l.id;
+      }
     });
     out.push(b);
   }
@@ -107,17 +124,22 @@ export function bestBidAsk(
 /** The newest sample at or before `ts` where the chart still draws its level; undefined before the first sample, across a
  *  skipped block, and past `holdEnd` of the newest, which never holds past `liveEnd` (NOW: nothing is drawn after it). */
 export function heldAt<P extends QuotePoint>(points: readonly P[], ts: number, liveEnd = Infinity): P | undefined {
-  const i = upperBound(points, ts) - 1, p = points[i], next = points[i + 1];
+  const i = upperBound(points, ts) - 1,
+    p = points[i],
+    next = points[i + 1];
   if (!p) return undefined;
   return ts <= (!next ? holdEnd(p.ts, Math.min(ts, liveEnd)) : next.block !== p.block + 1 ? p.ts : holdEnd(p.ts, ts)) ? p : undefined;
 }
 
 /** bps of the newest sample at or before `ts` against its own mid; null where the chart draws no level there (`heldAt`). */
-export function bpsAt(points: readonly QuotePoint[] | undefined, ts: number): { bid: number | null; ask: number | null; spread: number | null } | null {
+export function bpsAt(
+  points: readonly QuotePoint[] | undefined,
+  ts: number,
+): { bid: number | null; ask: number | null; spread: number | null } | null {
   const p = points && heldAt(points, ts);
   if (!p || p.mid === null) return null;
   const bps = (px: number | null) => (px === null ? null : (px / p.mid! - 1) * 1e4);
-  return { bid: bps(p.bid), ask: bps(p.ask), spread: p.bid !== null && p.ask !== null ? (p.ask - p.bid) / p.mid * 1e4 : null };
+  return { bid: bps(p.bid), ask: bps(p.ask), spread: p.bid !== null && p.ask !== null ? ((p.ask - p.bid) / p.mid) * 1e4 : null };
 }
 
 /** Contiguous runs for a side/ribbon (`mid`: the pair-terms reference mid line). A missing venue row, missing side, or
@@ -128,11 +150,7 @@ export function bpsAt(points: readonly QuotePoint[] | undefined, ts: number): { 
  *  edge is drawn from the edge instead of popping in at the first in-window
  *  sample. A run made only of pre-window points is discarded, the venue's newest
  *  run included: its last quote is older than the window, so nothing holds. */
-export function continuousQuoteRuns(
-  points: readonly QuotePoint[],
-  side: 'bid' | 'ask' | 'mid' | 'both',
-  fromTs: number,
-): QuotePoint[][] {
+export function continuousQuoteRuns(points: readonly QuotePoint[], side: 'bid' | 'ask' | 'mid' | 'both', fromTs: number): QuotePoint[][] {
   const runs: QuotePoint[][] = [];
   let run: QuotePoint[] = [];
   let prior: QuotePoint | undefined;
@@ -141,17 +159,13 @@ export function continuousQuoteRuns(
     run = [];
   };
   for (const point of points) {
-    const valuePresent = side === 'both'
-      ? point.bid !== null && point.ask !== null
-      : point[side] !== null;
+    const valuePresent = side === 'both' ? point.bid !== null && point.ask !== null : point[side] !== null;
     if (!valuePresent) {
       flush();
       prior = point;
       continue;
     }
-    const contiguous = prior !== undefined
-      && point.block === prior.block + 1
-      && point.ts >= prior.ts;
+    const contiguous = prior !== undefined && point.block === prior.block + 1 && point.ts >= prior.ts;
     if (run.length && !contiguous) flush();
     // a pre-window point replaces the previous one: only the last one is the anchor
     if (point.ts < fromTs) run = [point];
@@ -166,8 +180,7 @@ export function continuousQuoteRuns(
  *  (a quote holds until replaced), but no longer than the stale-badge threshold
  *  past its own sample, so a stalled stream shows a gap instead of live-looking
  *  flat lines. */
-export const holdEnd = (lastTs: number, endTs: number): number =>
-  Math.max(lastTs, Math.min(endTs, lastTs + STALE_AFTER_MS));
+export const holdEnd = (lastTs: number, endTs: number): number => Math.max(lastTs, Math.min(endTs, lastTs + STALE_AFTER_MS));
 
 /**
  * OFF-SCALE quotes. One backstop side (Capricorn's one-sided bid at −1529bps)

@@ -1,7 +1,7 @@
 name: CI
 
 # The dashboard and its shared types on every push to main and every PR:
-# typecheck, unit tests and the production build. The service (service/) and
+# format, typecheck, unit tests and the production build. The service (service/) and
 # the dashboard's browser suite against its API run in service.yml; release.yml
 # calls both before it publishes a release (docs/deploy.md → Releases).
 #
@@ -43,16 +43,22 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
 
       - name: Install deps
-        run: npm ci
+        run: bun install --frozen-lockfile
+
+      - name: Format (web + shared)
+        run: bun run fmt --check
 
       - name: Typecheck (web + shared)
-        run: npm run typecheck
+        run: bun run typecheck
 
       - name: Tests (web)
-        run: npm -w web run test
+        run: bun run --cwd web test
 
       - name: Build frontend
-        run: npm -w web run build
+        run: bun run --cwd web build

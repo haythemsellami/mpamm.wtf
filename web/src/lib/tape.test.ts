@@ -1,10 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import type { Fill, VenueMeta } from '@shared';
-import { capOlder, carryOlder, fillMatches, filteredTape, initialOlder, mergeTape, OLDER_MAX, olderReducer, pageSlice, resyncDays, tapeFilter } from './tape';
+import {
+  capOlder,
+  carryOlder,
+  fillMatches,
+  filteredTape,
+  initialOlder,
+  mergeTape,
+  OLDER_MAX,
+  olderReducer,
+  pageSlice,
+  resyncDays,
+  tapeFilter,
+} from './tape';
 
 const fill = (id: string, blockNumber: number, sec: number, usd = 1): Fill => ({
-  id, venueId: 'v', market: 'MON/USDC', side: 'buy', category: 'DIRECT', usd, baseAmount: 1, execPx: 1,
-  txHash: '0x1', to: 'x', pool: 'p', blockNumber, ts: sec * 1000, markoutsBps: [null, null, null, null, null],
+  id,
+  venueId: 'v',
+  market: 'MON/USDC',
+  side: 'buy',
+  category: 'DIRECT',
+  usd,
+  baseAmount: 1,
+  execPx: 1,
+  txHash: '0x1',
+  to: 'x',
+  pool: 'p',
+  blockNumber,
+  ts: sec * 1000,
+  markoutsBps: [null, null, null, null, null],
 });
 
 describe('tapeFilter', () => {
@@ -39,7 +63,7 @@ describe('fillMatches', () => {
 
 describe('filteredTape', () => {
   const big = (f: Fill) => f.usd >= 100;
-  it('merges the live matches with the pages in chain order, a row in both being live\'s', () => {
+  it("merges the live matches with the pages in chain order, a row in both being live's", () => {
     // live in arrival order, not chain order; the page overlaps the live range and runs below it
     const live = [fill('v-0xc-0', 12, 12, 500), fill('v-0xa-0', 10, 10, 1), fill('v-0xd-0', 13, 13, 200), fill('v-0xb-0', 11, 11, 300)];
     const page = [fill('v-0xd-0', 13, 13, 100), fill('v-0xb-0', 11, 11, 100), fill('v-0x9-0', 9, 9, 100), fill('v-0x5-0', 5, 5, 100)];
@@ -126,7 +150,15 @@ describe('carryOlder', () => {
     ['cap shift by 1 carries the evicted oldest row', rows(10, 11, 12), rows(11, 12, 13), o, true, [10, 5], false],
     ['cap shift by k>1 carries every evicted row, newest first', rows(10, 11, 12, 13), rows(12, 13, 14, 15), o, true, [11, 10, 5], false],
     ['crossing the cap in one step (arrival order not chain order)', rows(10, 12, 11), rows(12, 11, 13, 14), o, true, [10, 5], false],
-    ['reload deleting a row inside the range resets (prev=[a,b,c,d] reload=[a,b,d])', rows(10, 11, 12, 13), rows(10, 11, 13), o, true, [], true],
+    [
+      'reload deleting a row inside the range resets (prev=[a,b,c,d] reload=[a,b,d])',
+      rows(10, 11, 12, 13),
+      rows(10, 11, 13),
+      o,
+      true,
+      [],
+      true,
+    ],
     ['reload that drops a newer row and an older one resets', rows(10, 11, 12), rows(11, 13), o, true, [], true],
     ['first page in flight (older empty): eviction carried', rows(10, 11, 12), rows(11, 12, 13), [], true, [10], false],
     ['first page in flight: in-range deletion resets', rows(10, 11, 12), rows(10, 12), [], true, [], true],
@@ -233,7 +265,11 @@ describe('carryOlder', () => {
     const got = carryOlder(live, next, [], true);
     expect(ids(got.older).map(String)).toEqual(['3']);
     const big = (f: Fill) => f.usd >= 100_000;
-    expect(mergeTape(next, got.older).filter(big).map((f) => f.id)).toEqual(['r-3']);
+    expect(
+      mergeTape(next, got.older)
+        .filter(big)
+        .map((f) => f.id),
+    ).toEqual(['r-3']);
     expect(mergeTape(next, got.older).filter((f) => !big(f)).length).toBe(3);
   });
 });
@@ -246,20 +282,31 @@ describe('live + older has no hole (simulation)', () => {
     const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
     const row = (i: number) => fill(`r-${String(i).padStart(5, '0')}`, i, i);
     for (let run = 0; run < 50; run++) {
-      const CAP = 6, MAXO = 9; // small bound so trims happen
-      let head = 40, live = Array.from({ length: CAP }, (_, i) => row(head - CAP + 1 + i));
-      let pending: { page: Fill[]; gen: number } | null = null, st = initialOlder;
+      const CAP = 6,
+        MAXO = 9; // small bound so trims happen
+      let head = 40,
+        live = Array.from({ length: CAP }, (_, i) => row(head - CAP + 1 + i));
+      let pending: { page: Fill[]; gen: number } | null = null,
+        st = initialOlder;
       for (let step = 0; step < 60; step++) {
         const k = rnd(3);
-        if (k === 0) { // live fill: cap eviction
-          const prev = live; head++; live = [...live.slice(1), row(head)];
+        if (k === 0) {
+          // live fill: cap eviction
+          const prev = live;
+          head++;
+          live = [...live.slice(1), row(head)];
           st = olderReducer(st, { type: 'carry', prev, live }, MAXO); // bump discards a stale in-flight page
-        } else if (k === 1 && !pending) { // click: request below current oldest
+        } else if (k === 1 && !pending) {
+          // click: request below current oldest
           st = olderReducer(st, { type: 'start' }, MAXO);
-          const all = mergeTape(live, st.older), oldest = all[all.length - 1];
+          const all = mergeTape(live, st.older),
+            oldest = all[all.length - 1];
           const n = Number(oldest.id.slice(2));
           pending = { gen: st.gen, page: Array.from({ length: Math.min(4, n) }, (_, i) => row(n - 1 - i)) };
-        } else if (k === 2 && pending) { st = olderReducer(st, { type: 'land', ...pending }, MAXO); pending = null; }
+        } else if (k === 2 && pending) {
+          st = olderReducer(st, { type: 'land', ...pending }, MAXO);
+          pending = null;
+        }
         const nums = mergeTape(live, st.older).map((f) => Number(f.id.slice(2)));
         expect(nums.length).toBe(nums[0] - nums[nums.length - 1] + 1);
       }
@@ -274,25 +321,41 @@ describe('live + older has no hole (simulation)', () => {
     const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
     const row = (i: number) => fill(`r-${String(i).padStart(5, '0')}`, i, i, i % 3 ? 1 : 50_000);
     const keep = fillMatches({ minUsd: 10_000 });
-    const below = (n: number) => Array.from({ length: n }, (_, k) => n - 1 - k).filter((i) => i % 3 === 0).slice(0, 4).map(row);
+    const below = (n: number) =>
+      Array.from({ length: n }, (_, k) => n - 1 - k)
+        .filter((i) => i % 3 === 0)
+        .slice(0, 4)
+        .map(row);
     for (let run = 0; run < 50; run++) {
-      const CAP = 6, MAXO = 9;
-      let head = 60, live = Array.from({ length: CAP }, (_, i) => row(head - CAP + 1 + i));
+      const CAP = 6,
+        MAXO = 9;
+      let head = 60,
+        live = Array.from({ length: CAP }, (_, i) => row(head - CAP + 1 + i));
       let st = olderReducer(olderReducer(initialOlder, { type: 'reset', key: 'big' }), { type: 'start' }, MAXO);
       let pending: { page: Fill[]; gen: number } | null = { gen: st.gen, page: below(head + 1) };
       for (let step = 0; step < 60; step++) {
         const k = rnd(3);
         if (k === 0) {
-          const prev = live; head++; live = [...live.slice(1), row(head)];
+          const prev = live;
+          head++;
+          live = [...live.slice(1), row(head)];
           st = olderReducer(st, { type: 'carry', prev, live, keep }, MAXO);
         } else if (k === 1 && !pending) {
           st = olderReducer(st, { type: 'start' }, MAXO);
           const oldest = filteredTape(live, st.older, keep).at(-1) ?? st.older.at(-1);
           pending = { gen: st.gen, page: below(oldest ? Number(oldest.id.slice(2)) : head + 1) };
-        } else if (k === 2 && pending) { st = olderReducer(st, { type: 'land', ...pending, limit: 4 }, MAXO); pending = null; }
+        } else if (k === 2 && pending) {
+          st = olderReducer(st, { type: 'land', ...pending, limit: 4 }, MAXO);
+          pending = null;
+        }
         const nums = filteredTape(live, st.older, keep).map((f) => Number(f.id.slice(2)));
         expect(nums[0]).toBe(head - (head % 3));
-        expect(nums.slice(1).map((n, i) => nums[i] - n).every((d) => d === 3)).toBe(true);
+        expect(
+          nums
+            .slice(1)
+            .map((n, i) => nums[i] - n)
+            .every((d) => d === 3),
+        ).toBe(true);
       }
     }
   });

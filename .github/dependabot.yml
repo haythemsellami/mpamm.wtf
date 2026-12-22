@@ -1,19 +1,24 @@
-# Keep dependencies current: the dashboard's npm packages and the workflows'
-# actions. A patched vuln would otherwise sit until noticed by hand.
+# Keep dependencies current: the dashboard's packages (bun.lock) and the workflows'
+# actions. A patched vuln would otherwise sit until noticed by hand: GitHub opens no
+# security PRs for Bun, so these weekly ones are what brings a fix in. `cooldown`
+# holds each version back for its first 7 days, as bunfig.toml does. The Bun that
+# package.json pins is bumped by hand, after the same 7 days.
 #
 # Committers are still required (CODEOWNERS ruleset on main), so nothing here
 # auto-merges; these just open PRs for review.
 version: 2
 updates:
-  # npm — one PR per weekly batch of minor/patch updates across all workspaces
+  # bun — one PR per weekly batch of minor/patch updates across all workspaces
   # (the root lockfile covers shared/web). Major bumps stay individual.
-  - package-ecosystem: npm
+  - package-ecosystem: bun
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
-      npm-minor:
+      bun-minor:
         update-types: [minor, patch]
     # @types/node tracks the runtime Node major. The runtime is pinned to 24 in
     # .nvmrc and the workflows' node-version (the root "engines" field is a
@@ -31,6 +36,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       actions-minor:

@@ -22,8 +22,7 @@ export class DepthTween {
     for (const c of curves) {
       this.target.set(c.venueId, c);
       const cur = this.shown.get(c.venueId);
-      const same = cur && cur.points.length === c.points.length
-        && cur.points.every((p, i) => p.notional === c.points[i].notional);
+      const same = cur && cur.points.length === c.points.length && cur.points.every((p, i) => p.notional === c.points[i].notional);
       if (!same || snap) this.shown.set(c.venueId, { ...c, points: c.points.map((p) => ({ ...p })) });
     }
     for (const id of this.shown.keys()) if (!this.target.has(id)) this.shown.delete(id);
@@ -37,7 +36,8 @@ export class DepthTween {
       const cur = this.shown.get(id)!;
       cur.maxNotional = tgt.maxNotional;
       for (let i = 0; i < tgt.points.length; i++) {
-        const p = cur.points[i], t = tgt.points[i];
+        const p = cur.points[i],
+          t = tgt.points[i];
         moving = ease(p, t, 'bidBps', k) || moving;
         moving = ease(p, t, 'askBps', k) || moving;
       }
@@ -45,12 +45,18 @@ export class DepthTween {
     return moving;
   }
 
-  curve(venueId: string): DepthCurve | undefined { return this.shown.get(venueId); }
+  curve(venueId: string): DepthCurve | undefined {
+    return this.shown.get(venueId);
+  }
 }
 
 function ease(p: DepthPoint, t: DepthPoint, f: 'bidBps' | 'askBps', k: number): boolean {
-  const a = p[f], b = t[f];
-  if (a === undefined || b === undefined || Math.abs(a - b) < EPS_BPS) { p[f] = b; return false; }
+  const a = p[f],
+    b = t[f];
+  if (a === undefined || b === undefined || Math.abs(a - b) < EPS_BPS) {
+    p[f] = b;
+    return false;
+  }
   p[f] = a + (b - a) * k;
   return true;
 }

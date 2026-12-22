@@ -31,9 +31,9 @@ exact gas, and serves the API, the live stream and the dashboard:
 The dashboard against the service's API with synthetic live data (no chain, any OS):
 
 ```bash
-npm install
+bun install                                             # Bun, the version package.json pins
 (cd service && cargo run -p mpamm-api --example fake)   # API on :8787
-npm -w web run dev                                      # http://localhost:5173
+bun run --cwd web dev                                   # http://localhost:5173
 ```
 
 The real service needs a Monad node publishing Execution Events (Linux): building it is in
@@ -42,7 +42,7 @@ The real service needs a Monad node publishing Execution Events (Linux): buildin
 
 ```bash
 (cd service && cargo test --workspace)
-npm run typecheck && npm -w web run test:e2e            # the dashboard's browser suite against the Rust API
+bun run typecheck && bun run --cwd web test:e2e         # the dashboard's browser suite against the Rust API
 ```
 
 ## Add your venue

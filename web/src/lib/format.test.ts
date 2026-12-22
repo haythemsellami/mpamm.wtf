@@ -11,7 +11,7 @@ describe('fmtAmt — exact to the token when decimals are known', () => {
   it('prints an 8dp token exactly, not rounded to significant digits', () => {
     expect(fmtAmt(0.07285608, 8)).toBe('0.07285608'); // 7285608 sats of cbBTC
     expect(fmtAmt(0.19710391, 8)).toBe('0.19710391'); // 19710391 sats
-    expect(fmtAmt(0.079153, 8)).toBe('0.079153');     // trailing zeros trimmed
+    expect(fmtAmt(0.079153, 8)).toBe('0.079153'); // trailing zeros trimmed
   });
 
   it('prints a 6dp stable exactly', () => {
@@ -73,7 +73,9 @@ describe('fmtAmt — significant digits, not decimal places', () => {
 
   it('holds 4 significant digits down to 1e-5 (a sub-cent BTC amount)', () => {
     for (const x of [0.5, 0.05, 0.005, 0.0005, 0.00005]) {
-      const sig = fmtAmt(x).replace(/^0\.0*/, '').replace('.', '');
+      const sig = fmtAmt(x)
+        .replace(/^0\.0*/, '')
+        .replace('.', '');
       expect(sig.length).toBeGreaterThanOrEqual(4);
     }
   });
@@ -153,11 +155,11 @@ describe('quote-chart tick precision', () => {
 
   it('keeps ticks distinct across every live market band', () => {
     const bands: [number, number][] = [
-      [0.02204, 0.02222],   // MON/AUSD
-      [0.02152, 0.02274],   // MON/USDC
-      [32.708, 32.742],     // BTC/ETH
-      [2083.9, 2087.9],     // ETH/AUSD
-      [3082868, 3088146],   // BTC/MON
+      [0.02204, 0.02222], // MON/AUSD
+      [0.02152, 0.02274], // MON/USDC
+      [32.708, 32.742], // BTC/ETH
+      [2083.9, 2087.9], // ETH/AUSD
+      [3082868, 3088146], // BTC/MON
     ];
     for (const [mn, mx] of bands) expect(new Set(tickLabels(mn, mx)).size).toBe(5);
   });
@@ -188,7 +190,7 @@ describe('fmtVolUsd — the rung matches the magnitude', () => {
     expect(fmtVolUsd(999_994_000)).toBe('$999.99M');
     expect(fmtVolUsd(999_999_000)).toBe('$1.000B'); // would have been "$1000.00M"
     expect(fmtVolUsd(999_400)).toBe('$999k');
-    expect(fmtVolUsd(999_900)).toBe('$1.00M');      // would have been "$1000k"
+    expect(fmtVolUsd(999_900)).toBe('$1.00M'); // would have been "$1000k"
   });
 });
 
@@ -227,7 +229,7 @@ describe('takerFeeLabel — the fee the Execution prose quotes', () => {
 
 describe('fmtLag — the header chip for a fill tail that is behind', () => {
   it('prints minutes up to 90, never 0m', () => {
-    expect(fmtLag(121_000)).toBe('2m');     // just past the server's threshold
+    expect(fmtLag(121_000)).toBe('2m'); // just past the server's threshold
     expect(fmtLag(10_000)).toBe('1m');
     expect(fmtLag(89 * 60_000)).toBe('89m');
   });
@@ -236,7 +238,7 @@ describe('fmtLag — the header chip for a fill tail that is behind', () => {
     expect(fmtLag(31 * 3_600_000)).toBe('31h'); // the 2026-11-12 outage itself
   });
   it('prints days from two days on', () => {
-    expect(fmtLag(306_476_100)).toBe('3.5d');   // 1,021,587 blocks × 300 ms
+    expect(fmtLag(306_476_100)).toBe('3.5d'); // 1,021,587 blocks × 300 ms
   });
 });
 
@@ -256,7 +258,12 @@ describe('fmtLagMs — a venue’s LAG in the QUOTE legend', () => {
 
 describe('pathOf/segs', () => {
   it('joins 0.1-resolution points', () => {
-    expect(pathOf([[0, 1.04], [10.06, 2]])).toBe('M0.0,1.0 L10.1,2.0');
+    expect(
+      pathOf([
+        [0, 1.04],
+        [10.06, 2],
+      ]),
+    ).toBe('M0.0,1.0 L10.1,2.0');
     expect(segs([[1, 2]])).toBe('1.0,2.0');
   });
 });

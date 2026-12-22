@@ -13,15 +13,22 @@ function alias(sym: string): string {
   if (!aliasMap) {
     aliasMap = new Map();
     for (const a of Object.values(ASSETS)) {
-      const s = a.symbol.toLowerCase(), w = TOKENS[a.token]?.symbol.toLowerCase();
+      const s = a.symbol.toLowerCase(),
+        w = TOKENS[a.token]?.symbol.toLowerCase();
       if (w && w !== s) aliasMap.set(s, w).set(w, s);
     }
   }
   return aliasMap.get(sym.toLowerCase()) ?? '';
 }
 
-interface Leg { lc: string; al: string }
-interface Row { market: string; legs: [Leg, Leg] }
+interface Leg {
+  lc: string;
+  al: string;
+}
+interface Row {
+  market: string;
+  legs: [Leg, Leg];
+}
 const indexes = new WeakMap<readonly string[], Row[]>();
 
 function indexOf(markets: readonly string[]): Row[] {
@@ -29,17 +36,29 @@ function indexOf(markets: readonly string[]): Row[] {
   if (!rows) {
     rows = markets.map((market) => {
       const [b = '', q = ''] = market.split('/');
-      return { market, legs: [{ lc: b.toLowerCase(), al: alias(b) }, { lc: q.toLowerCase(), al: alias(q) }] };
+      return {
+        market,
+        legs: [
+          { lc: b.toLowerCase(), al: alias(b) },
+          { lc: q.toLowerCase(), al: alias(q) },
+        ],
+      };
     });
     indexes.set(markets, rows);
   }
   return rows;
 }
 
-const EXACT = 100, ALIAS_EXACT = 80, PREFIX = 60, ALIAS_PREFIX = 50, SUBSTR = 30, ALIAS_SUBSTR = 20;
+const EXACT = 100,
+  ALIAS_EXACT = 80,
+  PREFIX = 60,
+  ALIAS_PREFIX = 50,
+  SUBSTR = 30,
+  ALIAS_SUBSTR = 20;
 /** shorter terms only match a wrapper alias exactly, so "w" is not every wXXX. */
 const MIN_ALIAS = 3;
-const BASE_BONUS = 5, SWAP_PENALTY = 10;
+const BASE_BONUS = 5,
+  SWAP_PENALTY = 10;
 
 function termVsLeg(t: string, leg: Leg): number {
   const at = leg.lc.indexOf(t);
@@ -65,8 +84,10 @@ function parseQuery(query: string): { slash: boolean; terms: string[] } {
 function scoreRow(row: Row, { slash, terms: t }: ReturnType<typeof parseQuery>): number {
   const [base, quote] = row.legs;
   if (slash) {
-    const a = part(t[0], base), b = part(t[1], quote);
-    const c = t[0] && t[1] ? termVsLeg(t[0], quote) : 0, d = c ? termVsLeg(t[1], base) : 0;
+    const a = part(t[0], base),
+      b = part(t[1], quote);
+    const c = t[0] && t[1] ? termVsLeg(t[0], quote) : 0,
+      d = c ? termVsLeg(t[1], base) : 0;
     return Math.max(a && b ? a + b + BASE_BONUS : 0, c && d ? c + d - SWAP_PENALTY : 0);
   }
   if (t.length === 1) {
@@ -74,8 +95,10 @@ function scoreRow(row: Row, { slash, terms: t }: ReturnType<typeof parseQuery>):
     return Math.max(b && b + BASE_BONUS, termVsLeg(t[0], quote));
   }
   if (t.length === 2) {
-    const a = termVsLeg(t[0], base), b = termVsLeg(t[1], quote);
-    const c = termVsLeg(t[0], quote), d = termVsLeg(t[1], base);
+    const a = termVsLeg(t[0], base),
+      b = termVsLeg(t[1], quote);
+    const c = termVsLeg(t[0], quote),
+      d = termVsLeg(t[1], base);
     const pair = Math.max(a && b ? a + b + BASE_BONUS : 0, c && d ? c + d : 0);
     if (pair) return pair;
   }

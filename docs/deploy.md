@@ -42,7 +42,7 @@ setting. What the proxy must do:
 - **Leave REST and the dashboard's files as the service sends them.** The service
   compresses them itself: REST answers from 1 KB with Brotli or gzip at quality 4 (never
   the SSE route), and the dashboard's files from the Brotli 11 and gzip 9 copies that
-  `npm run build` writes beside them (`.br`, `.gz`), or at quality 4 for a text file
+  `bun run build` writes beside them (`.br`, `.gz`), or at quality 4 for a text file
   without one, from 256 B. Images, video and audio are never compressed: they are
   compressed already, and a video keeps its `Accept-Ranges`. REST answers carry a weak
   `ETag` and, where a route needs one, their own `Cache-Control`. The dashboard's
@@ -223,8 +223,8 @@ The tag push runs `.github/workflows/release.yml` as the tagged commit has it (a
 workflow would have to be on the default branch):
 
 1. The tag, checked before anything else: `vMAJOR.MINOR.PATCH` only.
-2. CI's checks, whatever paths the commit touched: `ci.yml` (the dashboard's typecheck,
-   unit tests and build) and `service.yml` (fmt, clippy, the Rust tests, the `x86-64-v3`
+2. CI's checks, whatever paths the commit touched: `ci.yml` (the dashboard's format,
+   typecheck, unit tests and build) and `service.yml` (fmt, clippy, the Rust tests, the `x86-64-v3`
    release build of `mpamm`, `mpamm-tools` and `mpamm-reader`, and the dashboard's browser
    suite against the API).
 3. The bundle, `mpamm-<version>-node-<tag>.tar.gz`, made of what those checks built: the
@@ -407,8 +407,8 @@ Vite proxies `/api` and `/stream` to it (`BACKEND_URL` to point it elsewhere):
 
 ```bash
 (cd service && cargo run -p mpamm-api --example fake)   # API on :8787
-npm -w web run dev                                      # http://localhost:5173
-npm -w web run test:e2e                                 # the browser suite on a fake API of its own, as CI runs it
+bun run --cwd web dev                                   # http://localhost:5173
+bun run --cwd web test:e2e                              # the browser suite on a fake API of its own, as CI runs it
 ```
 
 Building and testing the crates, and every `mpamm-tools` command: [service/README.md](../service/README.md).

@@ -4,7 +4,7 @@
 //! ```bash
 //! cargo run -p mpamm-api --example fake            # 127.0.0.1:8787
 //! cargo run -p mpamm-api --example fake -- 8890    # another port
-//! npm -w web run dev                               # proxies /api and /stream to 8787
+//! bun run --cwd web dev                            # proxies /api and /stream to 8787
 //! WEB_DIST=../web/dist cargo run -p mpamm-api --example fake   # serves the built app too
 //! QUOTE_REVISION=1 cargo run -p mpamm-api --example fake       # every frame at revision 1, past a replacement
 //! ```

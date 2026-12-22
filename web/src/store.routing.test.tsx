@@ -31,7 +31,9 @@ function Probe({ renders }: { renders?: Tab[] }) {
   return (
     <div>
       <output data-tab>{dashboard.tab}</output>
-      <button type="button" data-select="leaderboard" onClick={() => dashboard.set('tab', 'leaderboard')}>leaderboard</button>
+      <button type="button" data-select="leaderboard" onClick={() => dashboard.set('tab', 'leaderboard')}>
+        leaderboard
+      </button>
     </div>
   );
 }
@@ -39,7 +41,13 @@ function Probe({ renders }: { renders?: Tab[] }) {
 async function mount(renders?: Tab[]) {
   root = createRoot(container);
   await act(async () => {
-    root!.render(<StrictMode><DashboardProvider><Probe renders={renders} /></DashboardProvider></StrictMode>);
+    root!.render(
+      <StrictMode>
+        <DashboardProvider>
+          <Probe renders={renders} />
+        </DashboardProvider>
+      </StrictMode>,
+    );
   });
 }
 

@@ -18,14 +18,17 @@ export function sizeLabel(s: number): string {
  * $999,999 renders "$1000.0k", which is the very label the B rung exists to
  * get rid of. `dpBelow` is the decimal count that lower rung prints.
  */
-const rungMin = (unit: number, dpBelow: number) => unit - unit / 1000 * 0.5 * 10 ** -dpBelow;
+const rungMin = (unit: number, dpBelow: number) => unit - (unit / 1000) * 0.5 * 10 ** -dpBelow;
 
 /** $1.016B / $1.23M / $4.5k / $12.34 (DCLogic.fmtUsd).
  *  The B rung carries 3dp for the reason spelled out on `fmtVolUsd`. */
 export function fmtUsd(x: number): string {
-  return x >= rungMin(1e9, 2) ? '$' + (x / 1e9).toFixed(3) + 'B'
-    : x >= rungMin(1e6, 1) ? '$' + (x / 1e6).toFixed(2) + 'M'
-      : x >= rungMin(1e3, 2) ? '$' + (x / 1e3).toFixed(1) + 'k'
+  return x >= rungMin(1e9, 2)
+    ? '$' + (x / 1e9).toFixed(3) + 'B'
+    : x >= rungMin(1e6, 1)
+      ? '$' + (x / 1e6).toFixed(2) + 'M'
+      : x >= rungMin(1e3, 2)
+        ? '$' + (x / 1e3).toFixed(1) + 'k'
         : '$' + x.toFixed(2);
 }
 
@@ -152,8 +155,10 @@ export function stdev(arr: number[]): number {
 /** SVG path for a sparkline over [w,h] (DCLogic.sparkPath). */
 export function sparkPath(arr: number[], w: number, h: number): string {
   if (!arr || arr.length < 2) return '';
-  const mn = Math.min(...arr), mx = Math.max(...arr), rg = (mx - mn) || 1;
-  return 'M' + arr.map((v, i) => (i / (arr.length - 1) * w).toFixed(1) + ',' + (h - (v - mn) / rg * h).toFixed(1)).join(' L');
+  const mn = Math.min(...arr),
+    mx = Math.max(...arr),
+    rg = mx - mn || 1;
+  return 'M' + arr.map((v, i) => ((i / (arr.length - 1)) * w).toFixed(1) + ',' + (h - ((v - mn) / rg) * h).toFixed(1)).join(' L');
 }
 
 export const segs = (pts: number[][]): string => pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L');

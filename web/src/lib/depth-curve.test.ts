@@ -1,9 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { depthSizes, type DepthCurve, type DepthPoint } from '@shared';
-import {
-  DEPTH_AX_BPS, DEPTH_VIEW_H, DEPTH_VIEW_W, DEPTH_X_TICKS, DEPTH_Y_TICKS,
-  depthLegPath, depthX, depthY,
-} from './depth-curve';
+import { DEPTH_AX_BPS, DEPTH_VIEW_H, DEPTH_VIEW_W, DEPTH_X_TICKS, DEPTH_Y_TICKS, depthLegPath, depthX, depthY } from './depth-curve';
 
 const GRID = depthSizes();
 
@@ -13,7 +10,11 @@ function curve(points: DepthPoint[], venueId = 'v'): DepthCurve {
 
 /** Every (x, y) pair in a path's `d` — the acceptance check is on these. */
 function coords(d: string): Array<[number, number]> {
-  return d.replace(/[ML]/g, ' ').trim().split(/\s+/).map(Number)
+  return d
+    .replace(/[ML]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .map(Number)
     .reduce<Array<[number, number]>>((acc, n, i, all) => (i % 2 ? [...acc, [all[i - 1], n]] : acc), []);
 }
 

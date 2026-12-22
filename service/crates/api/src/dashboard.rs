@@ -11,7 +11,7 @@
 //! it is unchanged. A path that names no file (a directory included) gets the
 //! page, as one of the app's own routes.
 //!
-//! `npm run build` writes a Brotli 11 and a gzip 9 copy beside each text file
+//! `bun run build` writes a Brotli 11 and a gzip 9 copy beside each text file
 //! (`.br`, `.gz`), and a client that accepts one gets it as it is. A file
 //! without them is compressed here at REST's quality 4, from 256 B: below
 //! that, gzip's framing can outweigh the saving (`robots.txt`, 63 B, went out

@@ -19,7 +19,9 @@ export const DEFAULT_WINDOW_MONTHS = 6;
 /** The ISO day `months` calendar months before `iso`, day-of-month clamped. */
 export const monthsBefore = (iso: string, months: number): string => {
   const d = new Date(iso + 'T00:00:00Z');
-  const y = d.getUTCFullYear(), m = d.getUTCMonth() - months, day = d.getUTCDate();
+  const y = d.getUTCFullYear(),
+    m = d.getUTCMonth() - months,
+    day = d.getUTCDate();
   const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
   return new Date(Date.UTC(y, m, Math.min(day, lastDay))).toISOString().slice(0, 10);
 };

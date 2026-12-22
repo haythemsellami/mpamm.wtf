@@ -4,20 +4,26 @@ import { bucketDays, burnApprox, exactFromAt, exactTag } from './volume-buckets'
 
 const days = (from: string, count: number): DailyVolume[] => {
   const t0 = Date.parse(from + 'T00:00:00Z');
-  return Array.from({ length: count }, (_, i) => ({ utcDay: new Date(t0 + i * 86_400_000).toISOString().slice(0, 10), byVenue: {}, partial: false }));
+  return Array.from({ length: count }, (_, i) => ({
+    utcDay: new Date(t0 + i * 86_400_000).toISOString().slice(0, 10),
+    byVenue: {},
+    partial: false,
+  }));
 };
 
 // 2026-11-16 (a Monday) → 2026-12-13: estimates through Fri 11-27, exact from
 // Sat 11-28 (inside the week of 11-23 and inside November).
 const series = days('2026-11-16', 28);
 const gasDay = (utcDay: string, byVenue: Record<string, number>, approx?: string[]): GasDay => ({
-  utcDay, partial: false, approx,
+  utcDay,
+  partial: false,
+  approx,
   byVenue: Object.fromEntries(Object.entries(byVenue).map(([v, mon]) => [v, { mon, txs: 1 }])),
 });
 const cutover: GasResponse = {
-  days: series.map(({ utcDay }) => utcDay < '2026-11-28'
-    ? gasDay(utcDay, { poe: 5, metric: 2 }, ['metric', 'poe'])
-    : gasDay(utcDay, { poe: 4, metric: 1 })),
+  days: series.map(({ utcDay }) =>
+    utcDay < '2026-11-28' ? gasDay(utcDay, { poe: 5, metric: 2 }, ['metric', 'poe']) : gasDay(utcDay, { poe: 4, metric: 1 }),
+  ),
   approx: [],
   exactFromUtc: '2026-11-28',
 };
@@ -38,10 +44,17 @@ describe('burnApprox', () => {
     expect(marked(cutover, 'M')).toEqual(['2026-11-16 ≈', '2026-12-01 =']);
   });
 
-  it('ignores an estimate with no burn, and another venue\'s estimate on the same day', () => {
-    const gas: GasResponse = { ...cutover, days: cutover.days.map((g) => g.utcDay === '2026-11-27'
-      ? gasDay(g.utcDay, { poe: 0, metric: 2 }, ['metric', 'poe'])
-      : g.utcDay === '2026-11-30' ? gasDay(g.utcDay, { poe: 4, metric: 1 }, ['metric']) : g) };
+  it("ignores an estimate with no burn, and another venue's estimate on the same day", () => {
+    const gas: GasResponse = {
+      ...cutover,
+      days: cutover.days.map((g) =>
+        g.utcDay === '2026-11-27'
+          ? gasDay(g.utcDay, { poe: 0, metric: 2 }, ['metric', 'poe'])
+          : g.utcDay === '2026-11-30'
+            ? gasDay(g.utcDay, { poe: 4, metric: 1 }, ['metric'])
+            : g,
+      ),
+    };
     const d = marked(gas, 'D');
     expect(d.slice(11, 15)).toEqual(['2026-11-27 =', '2026-11-28 =', '2026-11-29 =', '2026-11-30 =']);
     expect(marked(gas, 'D', 'metric').slice(14, 16)).toEqual(['2026-11-30 ≈', '2026-12-01 =']);
@@ -52,7 +65,11 @@ describe('burnApprox', () => {
    *  list: the recounted day must still read exact. */
   it('keeps a recounted day exact although the venue-wide list names its venue', () => {
     const gas: GasResponse = {
-      days: [gasDay('2026-11-16', { clober: 3 }, ['clober']), gasDay('2026-11-17', { clober: 3 }), gasDay('2026-11-18', { clober: 3 }, ['clober'])],
+      days: [
+        gasDay('2026-11-16', { clober: 3 }, ['clober']),
+        gasDay('2026-11-17', { clober: 3 }),
+        gasDay('2026-11-18', { clober: 3 }, ['clober']),
+      ],
       approx: ['clober'],
     };
     expect(marked(gas, 'D', 'clober').slice(0, 3)).toEqual(['2026-11-16 ≈', '2026-11-17 =', '2026-11-18 ≈']);

@@ -33,8 +33,9 @@ describe('fillLegs', () => {
     // 6.504111526424 on-chain — 9e-16 out. Rendering at ETH's decimals rounds
     // that away instead of printing the drift as if it were precision.
     expect(String(0.19710391 * 32.998389156379496)).toBe('6.5041115264239995');
-    expect(fillLegs({ market: 'cbBTC/ETH', side: 'sell', baseAmount: 0.19710391, execPx: 32.998389156379496 }).out.amt)
-      .toBe('6.504111526424 ETH');
+    expect(fillLegs({ market: 'cbBTC/ETH', side: 'sell', baseAmount: 0.19710391, execPx: 32.998389156379496 }).out.amt).toBe(
+      '6.504111526424 ETH',
+    );
   });
 
   it('leaves dollar-quoted pairs unchanged: their quote leg is the dollar amount', () => {

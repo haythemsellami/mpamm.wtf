@@ -48,7 +48,10 @@ export class QuoteClock {
   }
 }
 
-export interface Span { mn: number; mx: number }
+export interface Span {
+  mn: number;
+  mx: number;
+}
 
 /**
  * Ease the plotted value range toward `target` once per frame. Growth snaps
@@ -82,7 +85,8 @@ export function dashesOf(t0: number, t1: number, cell: number, out: number[], le
   out.length = 0;
   if (!(cell > 0)) return out;
   const c0 = Math.floor(t0 / cell);
-  for (let c = c0; c * cell < t1; c++) if (c % 2 === 0 || (lead && c === c0)) out.push(Math.max(t0, c * cell), Math.min(t1, (c + 1) * cell));
+  for (let c = c0; c * cell < t1; c++)
+    if (c % 2 === 0 || (lead && c === c0)) out.push(Math.max(t0, c * cell), Math.min(t1, (c + 1) * cell));
   return out;
 }
 
@@ -99,7 +103,10 @@ export class SpanTracker {
   private at = 0;
 
   step(key: string, target: Span, nowMs: number): Span {
-    if (key !== this.key) { this.key = key; this.since = nowMs; }
+    if (key !== this.key) {
+      this.key = key;
+      this.since = nowMs;
+    }
     const snap = nowMs - this.since < SPAN_SETTLE_MS;
     this.span = snap ? target : easeSpan(this.span, target, nowMs - this.at);
     this.at = nowMs;

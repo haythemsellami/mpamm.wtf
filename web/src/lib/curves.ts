@@ -16,7 +16,11 @@ const ROUTE_OF: Record<string, CurveRoute | undefined> = { SINGLE: 'single', SPL
  *  but is not drawn. */
 export const MIN_CURVE_FILLS = 20;
 
-export interface CurveFilter { flow: string; route: string; entry: string }
+export interface CurveFilter {
+  flow: string;
+  route: string;
+  entry: string;
+}
 
 export interface VenueCurve {
   venueId: string;
@@ -40,26 +44,32 @@ export interface CurveView {
 }
 
 function matches(c: MarkoutCurveCell, f: CurveFilter): boolean {
-  const flow = FLOW_OF[f.flow], route = ROUTE_OF[f.route];
+  const flow = FLOW_OF[f.flow],
+    route = ROUTE_OF[f.route];
   return (!flow || c.flow === flow) && (!route || c.route === route) && (f.entry === 'ALL' || c.category === f.entry);
 }
 
 function fold(venueId: string, all: MarkoutCurveCell[], picked: MarkoutCurveCell[], coverUsd: number, n: number): VenueCurve {
   const sum = new Array<number>(n).fill(0);
-  let usd = 0, fills = 0;
+  let usd = 0,
+    fills = 0;
   for (const c of picked) {
     usd += c.usd;
     fills += c.fills;
     for (let i = 0; i < n; i++) sum[i] += c.usdBps[i] ?? 0;
   }
-  let allUsd = 0, quiet = 0, twoSided = 0;
+  let allUsd = 0,
+    quiet = 0,
+    twoSided = 0;
   for (const c of all) {
     allUsd += c.usd;
     if (c.flow === 'quiet') quiet += c.usd;
     if (c.route === 'twoSided') twoSided += c.usd;
   }
   return {
-    venueId, fills, usd,
+    venueId,
+    fills,
+    usd,
     maker: sum.map((v) => (usd > 0 ? -v / usd : null)),
     quietShare: allUsd > 0 ? quiet / allUsd : 0,
     twoSidedShare: allUsd > 0 ? twoSided / allUsd : 0,
@@ -75,21 +85,43 @@ export function curveView(res: MarkoutCurvesResponse | null, filter: CurveFilter
   const byVenue = new Map<string, MarkoutCurveCell[]>();
   for (const c of cells) {
     let list = byVenue.get(c.venueId);
-    if (!list) { list = []; byVenue.set(c.venueId, list); }
+    if (!list) {
+      list = [];
+      byVenue.set(c.venueId, list);
+    }
     list.push(c);
   }
-  const venues = [...byVenue].map(([id, list]) => fold(id, list, list.filter((c) => matches(c, filter)), res.coverage[id]?.usd ?? 0, n))
+  const venues = [...byVenue]
+    .map(([id, list]) =>
+      fold(
+        id,
+        list,
+        list.filter((c) => matches(c, filter)),
+        res.coverage[id]?.usd ?? 0,
+        n,
+      ),
+    )
     .filter((v) => v.fills > 0)
     .sort((a, b) => b.usd - a.usd);
   const coverAll = [...known].reduce((s, id) => s + (res.coverage[id]?.usd ?? 0), 0);
-  const pooled = venues.length > 1 ? fold('ALL', cells, cells.filter((c) => matches(c, filter)), coverAll, n) : null;
+  const pooled =
+    venues.length > 1
+      ? fold(
+          'ALL',
+          cells,
+          cells.filter((c) => matches(c, filter)),
+          coverAll,
+          n,
+        )
+      : null;
   const categories = [...new Set(cells.map((c) => c.category))].sort();
   return { offsets: res.offsetsS, venues, pooled, categories };
 }
 
 /** "nice" y-axis ticks spanning [lo, hi] (always including 0). */
 export function niceTicks(lo: number, hi: number, target = 5): number[] {
-  const min = Math.min(lo, 0), max = Math.max(hi, 0);
+  const min = Math.min(lo, 0),
+    max = Math.max(hi, 0);
   const span = max - min || 1;
   const raw = span / target;
   const mag = 10 ** Math.floor(Math.log10(raw));

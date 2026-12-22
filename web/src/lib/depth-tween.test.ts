@@ -3,7 +3,9 @@ import type { DepthCurve } from '@shared';
 import { DepthTween } from './depth-tween';
 
 const c = (bid: number, id = 'v', ns = [100, 1000]): DepthCurve => ({
-  venueId: id, maxNotional: ns[ns.length - 1], points: ns.map((notional) => ({ notional, bidBps: bid, askBps: -bid })),
+  venueId: id,
+  maxNotional: ns[ns.length - 1],
+  points: ns.map((notional) => ({ notional, bidBps: bid, askBps: -bid })),
 });
 
 describe('DepthTween', () => {
@@ -12,7 +14,8 @@ describe('DepthTween', () => {
     t.set([c(-2)]);
     expect(t.step(16)).toBe(false); // nothing to move on first snapshot
     t.set([c(-6)]);
-    let prev = -2, frames = 0;
+    let prev = -2,
+      frames = 0;
     while (t.step(33)) {
       const v = t.curve('v')!.points[0].bidBps!;
       expect(v).toBeLessThan(prev);

@@ -304,7 +304,12 @@ export function stableLegBooks(key: string): { cex: CexId; symbol: string }[] | 
   if (!t) return undefined;
   if (t.isUsdt) return [];
   if (t.usdtCross) return [{ cex: 'binance', symbol: t.usdtCross }];
-  return t.usdCross ? [{ cex: 'kraken', symbol: t.usdCross }, { cex: 'kraken', symbol: 'USDT/USD' }] : undefined;
+  return t.usdCross
+    ? [
+        { cex: 'kraken', symbol: t.usdCross },
+        { cex: 'kraken', symbol: 'USDT/USD' },
+      ]
+    : undefined;
 }
 /** A stable cross with a leg read from a thin book (TokenInfo.thinUsdCross):
  *  its reference, bps anchor and markouts are indicative only. */
@@ -384,7 +389,7 @@ export interface QuoteFrameTelemetry {
   durationMs: number;
   /** Primary venue id → wall time spent awaiting that adapter's quote(). */
   adapterMs: Record<string, number>;
-/** Quote-capable venue/reference ids that emitted no row in this frame and are
+  /** Quote-capable venue/reference ids that emitted no row in this frame and are
    *  not covered by a venue-specific explanation; a generic backstop warning is
    *  intentionally still listed so an unexplained outage remains visible. */
   missingVenues: string[];
@@ -462,8 +467,14 @@ export const QUOTE_STATS_REFRESH_MS = 5_000;
 /** Equal-weight observations of executable, full-size, two-sided spreads. */
 export interface QuoteStatsRow {
   venueId: string;
-  p5: number; p25: number; p50: number; p75: number; p95: number;
-  avg: number; sd: number; n: number;
+  p5: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p95: number;
+  avg: number;
+  sd: number;
+  n: number;
   /** How far the venue's mid trails the pair's reference mid (ms), estimated
    *  by the service over the newest ~60 s of blocks. Never on the reference's
    *  own row; absent when the correlation is too weak to say. */
@@ -503,7 +514,7 @@ export function depthSizes(samples: number = DEPTH_SAMPLES): number[] {
   const n = Math.max(2, Math.floor(samples));
   const out: number[] = [];
   for (let i = 0; i < n; i++) {
-    const usd = Math.round(DEPTH_MIN_USD * 10 ** (DEPTH_DECADES * i / (n - 1)));
+    const usd = Math.round(DEPTH_MIN_USD * 10 ** ((DEPTH_DECADES * i) / (n - 1)));
     if (out[out.length - 1] !== usd) out.push(usd);
   }
   return out;
@@ -598,8 +609,9 @@ export function fillLogIndex(id: string): number {
  *  tape showed block N above N+1). ts leads only because it is indexed; on one
  *  chain it never disagrees with block order. */
 export function compareFillsDesc(a: FillCursor, b: FillCursor): number {
-  return b.ts - a.ts || b.blockNumber - a.blockNumber || fillLogIndex(b.id) - fillLogIndex(a.id)
-    || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+  return (
+    b.ts - a.ts || b.blockNumber - a.blockNumber || fillLogIndex(b.id) - fillLogIndex(a.id) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+  );
 }
 
 /** A fill's position in `compareFillsDesc` order — the /api/fills keyset cursor. */
@@ -713,7 +725,11 @@ export interface LeaderboardGroupRow {
   vol: number;
   swaps: number;
   /** markout-bps percentiles over the group's fills at the row's horizon. */
-  p5: number; p25: number; p50: number; p75: number; p95: number;
+  p5: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p95: number;
   /** Σ(markout_bps × usd / 10⁴) — pool PnL at the row's horizon. */
   pnl: number;
   /** downsampled cumulative-PnL series (ts order) for the sparkline. */
@@ -771,7 +787,8 @@ export function curveMarkMs(ts: number, offsetS: number): number {
  *  and −5s points is the reference move over that span (in bps of execPx, which
  *  differs from bps of the mid by a negligible factor). null = incomplete. */
 export function curveFlow(curve: readonly (number | null)[]): CurveFlow | null {
-  const from = curve[CURVE_OFFSETS_S.indexOf(-5)], to = curve[CURVE_OFFSETS_S.indexOf(1)];
+  const from = curve[CURVE_OFFSETS_S.indexOf(-5)],
+    to = curve[CURVE_OFFSETS_S.indexOf(1)];
   if (from == null || to == null) return null;
   return Math.abs(to - from) < CURVE_QUIET_MOVE_BPS ? 'quiet' : 'moving';
 }
@@ -817,7 +834,8 @@ export function percentile(arr: number[], p: number): number {
   if (!arr.length) return 0;
   const s = [...arr].sort((a, b) => a - b);
   const i = (s.length - 1) * p;
-  const lo = Math.floor(i), hi = Math.ceil(i);
+  const lo = Math.floor(i),
+    hi = Math.ceil(i);
   return s[lo] + (s[hi] - s[lo]) * (i - lo);
 }
 
@@ -879,39 +897,81 @@ export type NoteLevel = 'info' | 'warn';
  */
 export type NoteCode =
   // RPC failover breaker — labels only.
-  | 'rpc.failover' | 'rpc.down' | 'rpc.recovered' | 'rpc.endpoint.dropped'
+  | 'rpc.failover'
+  | 'rpc.down'
+  | 'rpc.recovered'
+  | 'rpc.endpoint.dropped'
   // live quote head source
-  | 'quote.head.fallback' | 'quote.head.recovered'
+  | 'quote.head.fallback'
+  | 'quote.head.recovered'
   // whether quote frames keep pace with the chain head — the event; the live
   // numbers are GET /api/health
-  | 'quote.realtime.degraded' | 'quote.realtime.recovered'
+  | 'quote.realtime.degraded'
+  | 'quote.realtime.recovered'
   // venue adapters: discovery, market coverage, quoting, decode
-  | 'venue.discovery' | 'venue.discovery.degraded' | 'venue.discovery.failed'
-  | 'venue.market.unlisted' | 'venue.upgraded' | 'venue.quarantined'
-  | 'venue.quote.unavailable' | 'venue.quote.recovered' | 'venue.gas.suspect'
-  | 'venue.source.failed' | 'venue.decode.failed' | 'venue.decode.skipped' | 'venue.foreign'
+  | 'venue.discovery'
+  | 'venue.discovery.degraded'
+  | 'venue.discovery.failed'
+  | 'venue.market.unlisted'
+  | 'venue.upgraded'
+  | 'venue.quarantined'
+  | 'venue.quote.unavailable'
+  | 'venue.quote.recovered'
+  | 'venue.gas.suspect'
+  | 'venue.source.failed'
+  | 'venue.decode.failed'
+  | 'venue.decode.skipped'
+  | 'venue.foreign'
   // the live fill tail and its resume point; `held` = stuck behind the head
-  | 'tail.resume' | 'tail.caughtup' | 'tail.gap.skipped' | 'tail.failed' | 'tail.timestamps.failed' | 'tail.archive'
+  | 'tail.resume'
+  | 'tail.caughtup'
+  | 'tail.gap.skipped'
+  | 'tail.failed'
+  | 'tail.timestamps.failed'
+  | 'tail.archive'
   | 'tail.held'
   // deep volume history: adapter seed + the on-chain replay
-  | 'backfill.start' | 'backfill.done' | 'backfill.deferred' | 'backfill.held'
-  | 'backfill.reset' | 'backfill.paused' | 'backfill.range.skipped' | 'backfill.config.invalid'
-  | 'backfill.reread' | 'backfill.reread.held' | 'backfill.price.live'
+  | 'backfill.start'
+  | 'backfill.done'
+  | 'backfill.deferred'
+  | 'backfill.held'
+  | 'backfill.reset'
+  | 'backfill.paused'
+  | 'backfill.range.skipped'
+  | 'backfill.config.invalid'
+  | 'backfill.reread'
+  | 'backfill.reread.held'
+  | 'backfill.price.live'
   // markout onboarding scan + the archived-price remark
-  | 'markout.scan.start' | 'markout.scan.done' | 'markout.scan.held'
-  | 'markout.remark.done' | 'markout.deferred' | 'markout.archive.pending' | 'markout.archive.published' | 'markout.archive.unsupported'
-  | 'markout.paused' | 'markout.range.skipped' | 'markout.market.unregistered'
+  | 'markout.scan.start'
+  | 'markout.scan.done'
+  | 'markout.scan.held'
+  | 'markout.remark.done'
+  | 'markout.deferred'
+  | 'markout.archive.pending'
+  | 'markout.archive.published'
+  | 'markout.archive.unsupported'
+  | 'markout.paused'
+  | 'markout.range.skipped'
+  | 'markout.market.unregistered'
   // QUOTE_UPDATE_BURN accrual
-  | 'gas.scan.start' | 'gas.series.reset' | 'gas.scan.paused'
-  | 'gas.range.skipped' | 'gas.destination.conflict' | 'gas.mode.mixed'
+  | 'gas.scan.start'
+  | 'gas.series.reset'
+  | 'gas.scan.paused'
+  | 'gas.range.skipped'
+  | 'gas.destination.conflict'
+  | 'gas.mode.mixed'
   // CEX reference feeds
-  | 'reference.starved' | 'reference.recovered'
+  | 'reference.starved'
+  | 'reference.recovered'
   // a share-wrapper pair without its reference;
   // its return is a 'reference.recovered'
   | 'reference.parity'
   // SQLite store migrations / persistence, and the boot swap-count reconcile
   // (a closed day's stored count disagreeing with its fills)
-  | 'store.migrated' | 'store.persist.failed' | 'store.swaps.drift'
+  | 'store.migrated'
+  | 'store.persist.failed'
+  | 'store.swaps.drift'
   // the data source itself
   | 'source.sim';
 
@@ -920,25 +980,68 @@ export type NoteCode =
  *  in another — that consistency is what makes `level` safe to alert on. A
  *  site that needs a different level needs a different code. */
 export const NOTE_LEVEL: Record<NoteCode, NoteLevel> = {
-  'rpc.failover': 'warn', 'rpc.down': 'warn', 'rpc.recovered': 'info', 'rpc.endpoint.dropped': 'warn',
-  'quote.head.fallback': 'warn', 'quote.head.recovered': 'info',
-  'quote.realtime.degraded': 'warn', 'quote.realtime.recovered': 'info',
-  'venue.discovery': 'info', 'venue.discovery.degraded': 'warn', 'venue.discovery.failed': 'warn',
-  'venue.market.unlisted': 'warn', 'venue.upgraded': 'warn', 'venue.quarantined': 'warn',
-  'venue.quote.unavailable': 'warn', 'venue.quote.recovered': 'info', 'venue.gas.suspect': 'warn',
-  'venue.source.failed': 'warn', 'venue.decode.failed': 'warn', 'venue.decode.skipped': 'warn', 'venue.foreign': 'warn',
-  'tail.resume': 'info', 'tail.caughtup': 'info', 'tail.gap.skipped': 'warn', 'tail.failed': 'warn', 'tail.timestamps.failed': 'warn', 'tail.archive': 'info',
+  'rpc.failover': 'warn',
+  'rpc.down': 'warn',
+  'rpc.recovered': 'info',
+  'rpc.endpoint.dropped': 'warn',
+  'quote.head.fallback': 'warn',
+  'quote.head.recovered': 'info',
+  'quote.realtime.degraded': 'warn',
+  'quote.realtime.recovered': 'info',
+  'venue.discovery': 'info',
+  'venue.discovery.degraded': 'warn',
+  'venue.discovery.failed': 'warn',
+  'venue.market.unlisted': 'warn',
+  'venue.upgraded': 'warn',
+  'venue.quarantined': 'warn',
+  'venue.quote.unavailable': 'warn',
+  'venue.quote.recovered': 'info',
+  'venue.gas.suspect': 'warn',
+  'venue.source.failed': 'warn',
+  'venue.decode.failed': 'warn',
+  'venue.decode.skipped': 'warn',
+  'venue.foreign': 'warn',
+  'tail.resume': 'info',
+  'tail.caughtup': 'info',
+  'tail.gap.skipped': 'warn',
+  'tail.failed': 'warn',
+  'tail.timestamps.failed': 'warn',
+  'tail.archive': 'info',
   'tail.held': 'warn',
-  'backfill.start': 'info', 'backfill.done': 'info', 'backfill.deferred': 'info', 'backfill.held': 'info',
-  'backfill.reset': 'info', 'backfill.paused': 'warn', 'backfill.range.skipped': 'warn', 'backfill.config.invalid': 'warn',
-  'backfill.reread': 'info', 'backfill.reread.held': 'warn', 'backfill.price.live': 'info',
-  'markout.scan.start': 'info', 'markout.scan.done': 'info', 'markout.scan.held': 'info',
-  'markout.remark.done': 'info', 'markout.deferred': 'info', 'markout.archive.pending': 'info', 'markout.archive.published': 'info', 'markout.archive.unsupported': 'info',
-  'markout.paused': 'warn', 'markout.range.skipped': 'warn', 'markout.market.unregistered': 'warn',
-  'gas.scan.start': 'info', 'gas.series.reset': 'info', 'gas.scan.paused': 'warn',
-  'gas.range.skipped': 'warn', 'gas.destination.conflict': 'warn', 'gas.mode.mixed': 'warn',
-  'reference.starved': 'warn', 'reference.recovered': 'info', 'reference.parity': 'warn',
-  'store.migrated': 'info', 'store.persist.failed': 'warn', 'store.swaps.drift': 'warn',
+  'backfill.start': 'info',
+  'backfill.done': 'info',
+  'backfill.deferred': 'info',
+  'backfill.held': 'info',
+  'backfill.reset': 'info',
+  'backfill.paused': 'warn',
+  'backfill.range.skipped': 'warn',
+  'backfill.config.invalid': 'warn',
+  'backfill.reread': 'info',
+  'backfill.reread.held': 'warn',
+  'backfill.price.live': 'info',
+  'markout.scan.start': 'info',
+  'markout.scan.done': 'info',
+  'markout.scan.held': 'info',
+  'markout.remark.done': 'info',
+  'markout.deferred': 'info',
+  'markout.archive.pending': 'info',
+  'markout.archive.published': 'info',
+  'markout.archive.unsupported': 'info',
+  'markout.paused': 'warn',
+  'markout.range.skipped': 'warn',
+  'markout.market.unregistered': 'warn',
+  'gas.scan.start': 'info',
+  'gas.series.reset': 'info',
+  'gas.scan.paused': 'warn',
+  'gas.range.skipped': 'warn',
+  'gas.destination.conflict': 'warn',
+  'gas.mode.mixed': 'warn',
+  'reference.starved': 'warn',
+  'reference.recovered': 'info',
+  'reference.parity': 'warn',
+  'store.migrated': 'info',
+  'store.persist.failed': 'warn',
+  'store.swaps.drift': 'warn',
   'source.sim': 'info',
 };
 

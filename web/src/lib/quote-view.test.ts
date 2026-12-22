@@ -45,7 +45,8 @@ describe('time zoom / pan', () => {
     expect(timeWindow(back, { ...b, oldest: 90_000 })).toEqual({ win: 30_000, offset: -7_500, end: 92_500 }); // a quarter span back
   });
   it('leaves the price range alone when time zooms or pans', () => {
-    const y = { mn: 1, mx: 2 }, v: QuoteView = { win: 30_000, offset: -1_000, y };
+    const y = { mn: 1, mx: 2 },
+      v: QuoteView = { win: 30_000, offset: -1_000, y };
     expect(zoomTime(v, 0.3, 2, b).y).toBe(y);
     expect(panTime(v, 0.2, b).y).toBe(y);
   });
@@ -57,13 +58,19 @@ describe('value zoom / pan / axis', () => {
     expect(panValue(y, 0.1)).toEqual({ mn: 101, mx: 111 });
   });
   it('axis drag down zooms in, up zooms out, centred', () => {
-    const d = scaleValue(y, 0.1), u = scaleValue(y, -0.1);
-    expect(d.mx - d.mn).toBeLessThan(10); expect(u.mx - u.mn).toBeGreaterThan(10);
+    const d = scaleValue(y, 0.1),
+      u = scaleValue(y, -0.1);
+    expect(d.mx - d.mn).toBeLessThan(10);
+    expect(u.mx - u.mn).toBeGreaterThan(10);
     expect((d.mn + d.mx) / 2).toBeCloseTo(105);
   });
   it('keeps the axis range finite and open however far it is dragged', () => {
-    let a = y, b = y;
-    for (let i = 0; i < 50; i++) { a = scaleValue(a, 0.9); b = scaleValue(b, -0.9); }
+    let a = y,
+      b = y;
+    for (let i = 0; i < 50; i++) {
+      a = scaleValue(a, 0.9);
+      b = scaleValue(b, -0.9);
+    }
     expect(a.mx).toBeGreaterThan(a.mn);
     expect(b.mx - b.mn).toBeLessThanOrEqual(2 * 105 * 10 + 1e-6);
   });

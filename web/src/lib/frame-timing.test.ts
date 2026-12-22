@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { timingSummary, type FrameTiming } from './frame-timing';
 
-const s = (proposalTs: number | undefined, receivedAt: number, drawnAt: number, paintOpportunityAt?: number): FrameTiming =>
-  ({ block: 1, revision: 0, ts: 0, proposalTs, receivedAt, decodedAt: receivedAt, drawnAt, paintOpportunityAt });
+const s = (proposalTs: number | undefined, receivedAt: number, drawnAt: number, paintOpportunityAt?: number): FrameTiming => ({
+  block: 1,
+  revision: 0,
+  ts: 0,
+  proposalTs,
+  receivedAt,
+  decodedAt: receivedAt,
+  drawnAt,
+  paintOpportunityAt,
+});
 
 describe('timing summary', () => {
   it('reports each hop over painted samples only', () => {
@@ -18,7 +26,7 @@ describe('timing summary', () => {
     expect(t['receive → draw']?.n).toBe(3);
   });
 
-  it('has no proposal hop without a proposal time (today\'s producer)', () => {
+  it("has no proposal hop without a proposal time (today's producer)", () => {
     const t = timingSummary([s(undefined, 10, 12, 20)]);
     expect(t['proposal → paint']).toBeNull();
     expect(t['receive → paint']).toEqual({ p50: 10, p90: 10, n: 1 });
