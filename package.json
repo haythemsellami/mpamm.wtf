@@ -12,7 +12,8 @@
     "dev": "bun run --cwd web dev",
     "build": "bun run --cwd web build",
     "typecheck": "bun run --cwd web typecheck",
-    "test": "bun run --cwd web test"
+    "test": "bun run --cwd web test",
+    "fmt": "bun fmt --no-script web shared/src"
   },
   "license": "AGPL-3.0-only",
   "repository": {

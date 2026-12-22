@@ -21,6 +21,7 @@ service/scripts/cargo-linux.sh clippy --workspace --all-targets -- -D warnings  
 cd service && cargo run -p mpamm-api --example fake      # synthetic live API on :8787, no chain …
 bun run --cwd web dev                                    # … for the dashboard on :5173
 bun run typecheck && bun run build                       # web and shared
+bun run fmt                                              # formats both in place; CI runs it with --check
 bun run --cwd web test:e2e                               # the dashboard's browser suite against the Rust API
 service/scripts/build-linux.sh                           # release binaries → service/dist/ (never build on the node host)
 service/scripts/deploy.sh <node-host>                    # binary, settings, dashboard and tools; --rollback

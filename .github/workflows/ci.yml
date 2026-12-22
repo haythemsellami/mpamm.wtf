@@ -1,7 +1,7 @@
 name: CI
 
 # The dashboard and its shared types on every push to main and every PR:
-# typecheck, unit tests and the production build. The service (service/) and
+# format, typecheck, unit tests and the production build. The service (service/) and
 # the dashboard's browser suite against its API run in service.yml; deploys
 # are service/scripts/deploy.sh (docs/deploy.md).
 #
@@ -47,6 +47,9 @@ jobs:
 
       - name: Install deps
         run: bun install --frozen-lockfile
+
+      - name: Format (web + shared)
+        run: bun run fmt --check
 
       - name: Typecheck (web + shared)
         run: bun run typecheck

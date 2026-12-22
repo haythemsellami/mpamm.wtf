@@ -5,3 +5,9 @@
 # and the Bun release pinned in package.json waits them out too.
 [install]
 minimumReleaseAge = 604800 # seconds
+
+# `bun run fmt`: the dashboard's sources (web/, shared/src). shared/registry.json is
+# left out, since it keeps one token or market per line by hand.
+[fmt]
+singleQuote = true
+printWidth = 140
