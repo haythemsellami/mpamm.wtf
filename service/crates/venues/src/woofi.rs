@@ -28,7 +28,7 @@
 use std::collections::{HashMap, HashSet};
 
 use alloy_primitives::{address, Address, U256};
-use alloy_sol_types::sol;
+use alloy_sol_types::{sol, SolError};
 use async_trait::async_trait;
 use mpamm_chain::Rpc;
 use mpamm_core::{
@@ -36,7 +36,7 @@ use mpamm_core::{
     VenueError,
 };
 use mpamm_registry::{parse_address, Registry};
-use mpamm_ring::{Addr, TopicFilter, WatchSet};
+use mpamm_ring::{hex, Addr, TopicFilter, WatchSet};
 use mpamm_types::{Fill, FillCategory, QuoteRow, Side, ThemeColor, VenueKind, VenueMeta, VenueRole};
 use parking_lot::RwLock;
 
@@ -83,6 +83,21 @@ sol! {
     function query(address fromToken, address toToken, uint256 fromAmount) view returns (uint256 toAmount);
     event WooSwap(address indexed fromToken, address indexed toToken, uint256 fromAmount, uint256 toAmount, address from, address indexed to, address rebateTo, uint256 swapVol, uint256 swapFee);
     event Upgraded(address indexed implementation);
+    /// No usable Wooracle price for a token the leg trades: zero (how WOOFi's
+    /// keeper switches a token off), older than `staleDuration`, or further
+    /// than `bound` from Chainlink's. A swap reverts with it too.
+    error OracleInfeasible();
+}
+
+/// An outage's error with the pool's `OracleInfeasible()` named: the chain
+/// client renders a custom error as its bare selector.
+fn name_infeasible(e: VenueError) -> VenueError {
+    let raw = format!("custom error 0x{}", hex(&OracleInfeasible::SELECTOR));
+    let named = format!("{raw}, OracleInfeasible(): the Wooracle's price is zero, stale or too far from Chainlink's");
+    match e {
+        VenueError::Chain(m) => VenueError::Chain(m.replace(&raw, &named)),
+        e => e,
+    }
 }
 
 pub fn meta() -> VenueMeta {
@@ -416,7 +431,7 @@ impl Woofi {
             return Ok(Vec::new());
         }
         let res = reads.query(&calls, block).await?;
-        check_outage("WOOFi sPMM", &res)?;
+        check_outage("WOOFi sPMM", &res).map_err(name_infeasible)?;
 
         // A leg the pool cannot fill REVERTS (short reserve, the capBal cap,
         // the per-token notional/gamma caps) and never answers a partial

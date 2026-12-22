@@ -357,6 +357,8 @@ struct Stub {
     listed: HashMap<Addr, (u128, u64)>,
     /// false: every `query` reverts.
     query_live: bool,
+    /// A reverting `query`'s error.
+    revert: &'static str,
     /// Every `query` spending this token reverts (the pool cannot pay the other side).
     query_fails_from: Option<Addr>,
     /// Every `query` leg asked, with the block hash it was pinned to.
@@ -370,6 +372,7 @@ impl Default for Stub {
             oracle: addr("0xf9b0c8Ee13AE2fC0665764ecbdB417685dEa8081"),
             listed: listed(),
             query_live: true,
+            revert: CAP_EXCEEDED,
             query_fails_from: None,
             queries: Mutex::new(Vec::new()),
         }
@@ -410,7 +413,7 @@ impl WoofiQuoteReads for Stub {
             .iter()
             .map(|l| {
                 let answer = recorded.get(l).filter(|_| self.query_live && self.query_fails_from != Some(l.0));
-                answer.copied().ok_or_else(|| VenueError::Chain(CAP_EXCEEDED.into()))
+                answer.copied().ok_or_else(|| VenueError::Chain(self.revert.into()))
             })
             .collect())
     }
@@ -674,14 +677,24 @@ async fn keeps_a_half_market_as_one_sided() {
 /// missing for the block with that reason.
 #[tokio::test]
 async fn every_leg_reverting_is_an_error_naming_the_failure() {
-    let stub = Stub { query_live: false, ..Stub::default() };
-    let err = quote(&stub, &Frame, &[100.0]).await.unwrap_err();
-    assert_eq!(
-        err,
-        VenueError::Chain(format!(
-            "WOOFi sPMM quotes unavailable — all 4 legs failed with \"{CAP_EXCEEDED}\" (venue disabled, or the ABI drifted from the contract)"
-        ))
-    );
+    // The second is every leg's error since block 132,664,786 (2026-12-21),
+    // where WOOFi's keeper zeroed the last of its prices.
+    for (revert, named) in [
+        (CAP_EXCEEDED, CAP_EXCEEDED),
+        (
+            "query(address,address,uint256): rpc error 3: execution reverted (custom error 0x5c4a89e1)",
+            "query(address,address,uint256): rpc error 3: execution reverted (custom error 0x5c4a89e1, OracleInfeasible(): the Wooracle's price is zero, stale or too far from Chainlink's)",
+        ),
+    ] {
+        let stub = Stub { query_live: false, revert, ..Stub::default() };
+        let err = quote(&stub, &Frame, &[100.0]).await.unwrap_err();
+        assert_eq!(
+            err,
+            VenueError::Chain(format!(
+                "WOOFi sPMM quotes unavailable — all 4 legs failed with \"{named}\" (venue disabled, or the ABI drifted from the contract)"
+            ))
+        );
+    }
 }
 
 #[tokio::test]
