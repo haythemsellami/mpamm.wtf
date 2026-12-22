@@ -10,9 +10,11 @@ name: Release
 # commit touched. The bundle is made of
 # what they checked: the three binaries (reporting the tag), the dashboard
 # the browser suite ran against, the pinned Litestream and both settings
-# files, with SHA-256 sums and a build provenance attestation. The release
-# is created as a draft and published once every asset is attached: a
-# published release is immutable.
+# files, with SHA-256 sums and a build provenance attestation of both the
+# bundle and its SHA256SUMS: deploy.sh verifies the 99 bytes of SHA256SUMS on
+# the operator's machine and has the node host check the bundle it downloads
+# against them. The release is created as a draft and published once every
+# asset is attached: a published release is immutable.
 #
 # A push to a branch that changes these files is a dry run: the same jobs
 # and bundle (version `dry-run`), kept as an artifact, nothing published.
@@ -91,7 +93,9 @@ jobs:
 
       - uses: actions/attest@v4
         with:
-          subject-path: release/${{ steps.pack.outputs.name }}
+          subject-path: |
+            release/${{ steps.pack.outputs.name }}
+            release/SHA256SUMS
 
       - uses: actions/upload-artifact@v7
         with:
@@ -137,8 +141,8 @@ jobs:
             echo 'Check a download by hand:'
             echo
             echo '```bash'
+            echo "gh attestation verify SHA256SUMS --repo $GITHUB_REPOSITORY --source-ref refs/tags/$TAG"
             echo 'shasum -a 256 -c SHA256SUMS'
-            echo "gh attestation verify $NAME --repo $GITHUB_REPOSITORY --source-ref refs/tags/$TAG"
             echo '```'
             echo
             if [[ -n $prev ]]; then

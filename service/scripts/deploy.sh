@@ -2,24 +2,28 @@
 # Installs a release of the service on the node host and checks it, or puts
 # the previous release back (docs/deploy.md → Deploy and roll back).
 #
-#   service/scripts/deploy.sh <node-host> v2.0.0      # the release with that tag
+#   service/scripts/deploy.sh <node-host> v2.0.2      # the release with that tag
 #   service/scripts/deploy.sh <node-host> --rollback  # the release before it
 #
-# The bundle is downloaded into a temporary directory here from the
-# release's public URL, resuming after a stall or a dropped connection, then
-# checked against the release's SHA256SUMS and its build provenance
-# attestation (made by release.yml for that tag), streamed into
-# /var/lib/mpamm as mpamm, where only mpamm and root can write, checked
-# there against the digest checked here before anything unpacks it, then
-# file by file, and deleted from both. It goes in as one unit, every file at
-# the path mpamm.service and mpamm.toml name: RELEASE, the binaries, the
-# tools, the reader, Litestream, both settings files and the dashboard. What
-# each replaces stays beside it as the rollback slot (*.prev,
-# web/dist.prev), and a file the previous set lacked has no slot, so a
-# rollback puts back exactly the set that ran before. The dashboard's files
-# get one new mtime as they go live: a browser revalidating a page newer than
-# the restored one gets a 304 from the server otherwise, and keeps that page;
-# and a file and its .br and .gz copies keep one Last-Modified.
+# The bundle never crosses the operator's connection. The release's
+# SHA256SUMS is downloaded here and its build provenance attestation (made by
+# release.yml for that tag) verified, which the host can't do: it has no gh.
+# The host then downloads the bundle from the release's public URL as mpamm,
+# into /var/lib/mpamm, where only mpamm and root can write, resuming after a
+# stall or a dropped connection, checks it against the digest verified here
+# before anything unpacks it, then file by file, and deletes it. v2.0.0 and
+# v2.0.1 were published without that attestation of their SHA256SUMS: only
+# the deploy.sh of their own tag installs them.
+#
+# The bundle goes in as one unit, every file at the path mpamm.service and
+# mpamm.toml name: RELEASE, the binaries, the tools, the reader, Litestream,
+# both settings files and the dashboard. What each replaces stays beside it
+# as the rollback slot (*.prev, web/dist.prev), and a file the previous set
+# lacked has no slot, so a rollback puts back exactly the set that ran
+# before. The dashboard's files get one new mtime as they go live: a browser
+# revalidating a page newer than the restored one gets a 304 from the server
+# otherwise, and keeps that page; and a file and its .br and .gz copies keep
+# one Last-Modified.
 #
 # Then the unit restarts and the gate waits up to MPAMM_DEPLOY_TIMEOUT
 # (default 120 s) for the unit to be active and /api/health to answer 200
@@ -48,9 +52,9 @@
 # A deploy holds the host from its staging until its gate passes or the set
 # before it is back: release.switching, created only where there is none,
 # names the deploy and its phase, and every other deploy is refused while
-# it is there, with that phase. A download that gives up has changed
-# nothing on the host, and a deploy that fails before its switch lets go of
-# it. --rollback lets go of one cut off before its switch, changing nothing
+# it is there, with that phase. A deploy that fails before its switch, its
+# download giving up included, has changed nothing live and lets go of the
+# host. --rollback lets go of one cut off before its switch, changing nothing
 # live, and from the switch on puts back the set before it; one cut off
 # once its switch finished (`checking`) can also be run again, which
 # restarts and checks it again. A deploy is refused too while RELEASE names
@@ -62,13 +66,15 @@
 #
 # deploy.sh is for one operator, one invocation at a time. Each step on the
 # host holds release.lock, so no two steps interleave, and the lock goes
-# with the step, never left behind by a client cut off. A second deploy is
-# refused by the marker; a --rollback during another invocation aborts that
-# one, and at worst restarts the service once more. Neither loses or mixes
-# files.
+# with the step, never left behind by a client cut off. Only the download
+# lets go of it, so a --rollback never waits for one, nor for one that runs
+# on after its client was cut off. A second deploy is refused by the marker;
+# a --rollback during another invocation aborts that one, and at worst
+# restarts the service once more. Neither loses or mixes files.
 #
-# Needs gh (signed in), jq, curl, shasum and ssh here; on the host, running
-# commands as mpamm and restarting mpamm.service. Never builds anything.
+# Needs gh (signed in), jq, curl and ssh here; on the host, curl that reaches
+# GitHub, running commands as mpamm and restarting mpamm.service. Never
+# builds anything.
 set -euo pipefail
 
 usage='usage: deploy.sh <node-host> <vMAJOR.MINOR.PATCH | --rollback>'
@@ -80,20 +86,20 @@ port=${MPAMM_DEPLOY_PORT:-8787}
 timeout=${MPAMM_DEPLOY_TIMEOUT:-120}
 public=${MPAMM_DEPLOY_PUBLIC:-https://mpamm.wtf}
 before=none
-for c in gh jq curl ssh shasum; do
+for c in gh jq curl ssh; do
   command -v "$c" > /dev/null || { echo "deploy.sh needs $c" >&2; exit 1; }
 done
 
 # The files a release installs under /var/lib/mpamm, besides web/dist.
 unit="RELEASE bin/mpamm bin/mpamm-tools bin/mpamm-reader bin/litestream mpamm.toml litestream.yml"
 
-# ── On the host, as mpamm (host_run sends them) ────────────────────────────
+# ── On the host, as mpamm (host_script sends them) ─────────────────────────
 #
 # Beside each file of the live set, its .prev (web/dist.prev for the
 # dashboard) is the rollback slot: the set the live one replaced, as hard
 # links. A deploy holds the host from its staging until its gate passes or
 # a rollback undoes it: release.switching names its phase and version,
-# `staging` (the bundle arriving as release.upload, then unpacked into
+# `staging` (the bundle downloading as release.upload, then unpacked into
 # release.new), `staged` (release.new is checked), `linking` the slot to the
 # live set, which changes no live file, `moving` the new set in, then
 # `checking` it, with what the set before answered, for the gate. While a
@@ -113,27 +119,55 @@ host_state() {
   fi
 }
 
-# Takes the host for the deploy of $1 when nothing holds it:
-# release.switching, created only where there is none. Otherwise prints
-# what holds it, as host_state does, and exits 5.
-host_lock() {
+# Takes the host for the deploy of $1 when nothing holds it
+# (release.switching, created only where there is none), then downloads its
+# bundle from $2 ($3 bytes) into release.upload, with curl's meter $4.
+# Otherwise prints what holds the host, as host_state does, and exits 5.
+#
+# It holds release.lock only until the file is there, not while it
+# downloads, and a client cut off can leave it running. So it writes to the
+# file it opened, never to the path: once a --rollback has let go of the
+# host, it can't bring release.upload back or write into a later deploy's.
+# It then exits 6. Each attempt resumes where the one before stopped (curl's
+# own --retry starts over), one that stalls under 1 KB/s for a minute is cut,
+# and five in a row that get nothing give up.
+host_fetch() {
   cd /var/lib/mpamm || return 1
-  if [ ! -e release.restoring ] && (set -C && echo "staging $1" > release.switching) 2> /dev/null; then
-    return 0
+  exec 4>> release.lock && flock -w 60 4 || return 1
+  if [ -e release.restoring ] || ! (set -C && echo "staging $1" > release.switching) 2> /dev/null; then
+    if [ -e release.restoring ]; then echo restoring; else cat release.switching 2> /dev/null; fi
+    return 5
   fi
-  if [ -e release.restoring ]; then echo restoring; else cat release.switching 2> /dev/null; fi
-  return 5
+  umask 077
+  rm -f release.upload
+  exec 3>> release.upload || return 1
+  exec 4>&-
+  local have=0 got stuck=0
+  while [ "$have" -lt "$3" ]; do
+    [ "$have" = 0 ] || echo "the download: $((have * 100 / $3))% so far, resuming" >&2
+    curl "$4" -fL -C "$have" --connect-timeout 30 --speed-limit 1024 --speed-time 60 "$2" >&3 || true
+    [ release.upload -ef /dev/fd/3 ] || return 6
+    got=$(stat -L -c %s /dev/fd/3) || return 1
+    if [ "$got" -gt "$have" ]; then
+      have=$got stuck=0
+    elif [ $((stuck += 1)) -lt 5 ]; then
+      sleep $((stuck * 5))
+    else
+      echo "the download stopped getting anywhere, five attempts in a row: run the deploy again" >&2
+      return 1
+    fi
+  done
 }
 
-# Unpacks the upload into release.new, beside what it replaces, and checks
-# it: the upload against the digest deploy.sh verified ($1) before anything
+# Unpacks the download into release.new, beside what it replaces, and checks
+# it: the download against the digest deploy.sh verified ($1) before anything
 # reads it, every file against its sums, the whole unit there, and its
 # version ($2).
 host_stage() {
   cd /var/lib/mpamm || return 1
   [ "$(cat release.switching 2> /dev/null)" = "staging $2" ] || { echo "the deploy of $2 doesn't hold the host" >&2; return 1; }
   if [ "$(sha256sum < release.upload | cut -d' ' -f1)" != "$1" ]; then
-    echo "the upload isn't the bundle deploy.sh verified: refused before unpacking it" >&2
+    echo "the download doesn't match the digest deploy.sh verified: refused before unpacking it" >&2
     return 1
   fi
   rm -rf release.new && mkdir release.new || return 1
@@ -176,7 +210,7 @@ host_switch() {
 }
 
 # Lets go of the host where the deploy of $1 holds it in phase $2 (or $3),
-# with what it uploaded and staged. Exits 6, changing nothing, when that
+# with what it downloaded and staged. Exits 6, changing nothing, when that
 # deploy doesn't hold it there: something took the host from it, such as a
 # --rollback, finished or part way.
 host_unlock() {
@@ -259,12 +293,18 @@ host_restore() {
 
 # ── Here ───────────────────────────────────────────────────────────────────
 
-# Runs one of the host_* functions on the host as mpamm, with its arguments,
-# holding release.lock: no two steps interleave, and the lock dies with the
-# step.
+# One of the host_* functions with its arguments, as a script for the host.
+host_script() {
+  declare -p unit
+  declare -f "$1"
+  printf '%q ' "$@"
+  echo
+}
+
+# Runs one on the host as mpamm, holding release.lock: no two steps
+# interleave, and the lock dies with the step.
 host_run() {
-  { declare -p unit; declare -f "$1"; printf '%q ' "$@"; echo; } \
-    | ssh "$host" 'sudo -u mpamm flock -w 60 /var/lib/mpamm/release.lock bash -s'
+  host_script "$@" | ssh "$host" 'sudo -u mpamm flock -w 60 /var/lib/mpamm/release.lock bash -s'
 }
 
 # What the service on the host answers: sets `code`, `status` and `ran` (the
@@ -338,28 +378,9 @@ check_public() {
   fi
 }
 
-# Downloads release asset $1 into $tmp from its public URL. Each attempt
-# resumes where the one before stopped (curl's own --retry starts over), an
-# attempt that stalls under 1 KB/s for a minute is cut, and five in a row
-# that get nothing give up.
-fetch() {
-  local url size have=0 got stuck=0 meter=-sS
-  url=$(jq -r --arg f "$1" '.assets[] | select(.name == $f) | .url' <<< "$rel")
-  size=$(jq -r --arg f "$1" '.assets[] | select(.name == $f) | .size' <<< "$rel")
-  [[ -n $url ]] || { echo "$version has no $1" >&2; return 1; }
-  [[ ! -t 2 ]] || meter=-#
-  while ((have < size)); do
-    ((have == 0)) || echo "$1: $((have * 100 / size))% so far, resuming" >&2
-    curl "$meter" -fL -C - --connect-timeout 30 --speed-limit 1024 --speed-time 60 -o "$tmp/$1" "$url" || true
-    got=$(wc -c 2> /dev/null < "$tmp/$1" || echo 0)
-    if ((got > have)); then
-      have=$got stuck=0
-    elif ((++stuck < 5)); then
-      sleep $((stuck * 5))
-    else
-      return 1
-    fi
-  done
+# Field $2 (url, size) of release asset $1.
+asset() {
+  jq -r --arg f "$1" --arg k "$2" '.assets[] | select(.name == $f) | .[$k]' <<< "$rel"
 }
 
 # Restarts the unit and waits for the set it runs to pass both checks with
@@ -423,7 +444,7 @@ finish() {
 }
 
 # Refuses the deploy while something holds the host: $1, as host_state or
-# host_lock reports it.
+# host_fetch reports it.
 refuse_held() {
   local p v
   read -r p v _ <<< "$1"
@@ -473,17 +494,19 @@ fi
 version=$arg
 tmp='' mine=''
 # A deploy that stops lets go of the host before its switch (mine=staging),
-# and from the switch on (mine=switch) leaves it to --rollback.
+# and from the switch on (mine=switch) leaves it to --rollback. One that
+# can't reach the host to let go can't tell whether it is held, and a
+# --rollback on a host that isn't would put back the release before the live
+# one. So it asks for another run, which is refused only while it is held.
+# It goes by `mine` alone: Ctrl-C can leave $? at 0.
 cleanup() {
-  local rc=$?
   if [[ -n $tmp ]]; then rm -rf "$tmp"; fi
-  ((rc != 0)) || return 0
   if [[ $mine == staging ]]; then
     # 6: a --rollback let go of it already, which changes nothing live either
     if host_run host_unlock "$version" staging staged || (($? == 6)); then
       echo "nothing on $host changed" >&2
     else
-      echo "$host may still be held for $version: let go of it with $rollback, which changes nothing live" >&2
+      echo "nothing live changed, but $host may still be held for $version. Run this again once $host answers: if it is held, that says how to let go" >&2
     fi
   elif [[ $mine == switch ]]; then
     echo "$host may hold $version, whole or in part, unchecked: put back the set before it with $rollback" >&2
@@ -512,30 +535,39 @@ bundle=$(jq -r --arg p "mpamm-$version-node-" '.assets[].name | select(startswit
 [[ -n $bundle && $bundle != *$'\n'* ]] || { echo "$version has no bundle to deploy" >&2; exit 1; }
 
 tmp=$(mktemp -d)
-for f in SHA256SUMS "$bundle"; do
-  fetch "$f" || { echo "downloading $f stopped getting anywhere: nothing on $host changed; run this again" >&2; exit 1; }
-done
-(cd "$tmp" && shasum -a 256 -c SHA256SUMS > /dev/null) \
-  || { echo "$bundle doesn't match SHA256SUMS: nothing on $host changed" >&2; exit 1; }
-gh attestation verify "$tmp/$bundle" -R "$repo" --signer-workflow "$repo/.github/workflows/release.yml" \
+curl -fsSL --connect-timeout 30 --max-time 60 --retry 4 --retry-all-errors -o "$tmp/SHA256SUMS" "$(asset SHA256SUMS url)" \
+  || { echo "downloading $version's SHA256SUMS failed: nothing on $host changed; run this again" >&2; exit 1; }
+gh attestation verify "$tmp/SHA256SUMS" -R "$repo" --signer-workflow "$repo/.github/workflows/release.yml" \
   --source-ref "refs/tags/$version" --deny-self-hosted-runners > /dev/null \
-  || { echo "$bundle has no attestation from release.yml on $version: nothing on $host changed" >&2; exit 1; }
+  || { echo "$version's SHA256SUMS didn't verify as built by release.yml on that tag: nothing on $host changed. v2.0.0 and v2.0.1 were published without that attestation: deploy them with the deploy.sh of their own tag (docs/deploy.md → Deploy and roll back)" >&2; exit 1; }
+sum=$(awk -v f="$bundle" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
+[[ $sum =~ ^[0-9a-f]{64}$ ]] || { echo "$version's SHA256SUMS doesn't name $bundle: nothing on $host changed" >&2; exit 1; }
 node=${bundle#mpamm-"$version"-node-}
 node=${node%.tar.gz}
-echo "deploying $version ($bundle, verified) to $host; live: ${live:-the set from before the first release}"
+echo "deploying $version ($bundle, its digest verified) to $host; live: ${live:-the set from before the first release}"
 if [[ -n $live_node && $node != "$live_node" ]]; then
   echo "warning: built for node $node, the live release for $live_node: deploy it once the node runs $node (docs/runbooks.md → Node upgrade)" >&2
 fi
 
-sum=$(shasum -a 256 < "$tmp/$bundle")
+meter=-sS
+[[ ! -t 2 ]] || meter=-#
 rc=0
-holder=$(host_run host_lock "$version") || rc=$?
-((rc != 5)) || refuse_held "$holder"
-((rc == 0)) || exit 1
 mine=staging
-ssh "$host" "sudo -u mpamm sh -c 'umask 077 && cat > /var/lib/mpamm/release.upload'" < "$tmp/$bundle" \
-  || { echo "the upload to $host failed" >&2; exit 1; }
-host_run host_stage "${sum%% *}" "$version"
+# The one step that can take minutes, with nothing to send from here: ssh
+# asks the host for a sign of life, so a dead connection ends it in a minute.
+holder=$(host_script host_fetch "$version" "$(asset "$bundle" url)" "$(asset "$bundle" size)" "$meter" \
+  | ssh -o ServerAliveInterval=15 "$host" 'sudo -u mpamm bash -s') || rc=$?
+case $rc in
+  0) ;;
+  5) mine=''; refuse_held "$holder" ;;
+  6)
+    mine=''
+    echo "something took $host from this deploy during its download (most likely a --rollback): $version isn't installed, and nothing live changed" >&2
+    exit 1
+    ;;
+  *) echo "the download of $bundle to $host failed" >&2; exit 1 ;;
+esac
+host_run host_stage "$sum" "$version"
 read_before
 mine=switch
 host_run host_switch "$version" "$before"

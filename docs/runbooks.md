@@ -45,8 +45,8 @@ holding too just before the restart, and `fallback` only where that set answered
 Actions built and published ([deploy.md](deploy.md) → *Releases*):
 
 ```bash
-service/scripts/release.sh v2.0.1                 # tags a pushed commit; prints the release's URL once published
-service/scripts/deploy.sh <node-host> v2.0.1      # installs it, restarts, checks it; the previous release goes back if the check fails
+service/scripts/release.sh v2.0.2                 # tags a pushed commit; prints the release's URL once published
+service/scripts/deploy.sh <node-host> v2.0.2      # installs it, restarts, checks it; the previous release goes back if the check fails
 service/scripts/deploy.sh <node-host> --rollback  # the release before it
 ```
 
@@ -56,12 +56,15 @@ roll back*.
 
 The check passes only when the unit is active and `/api/health` answers with the release's
 version, so a hand-started run left on the port can't pass for a unit that failed: stop
-any such run first. One deploy runs at a time: from staging until its check passes, a
-deploy holds the host, and another is refused, naming it and its phase. One cut off part
-way (a dropped connection, a laptop gone to sleep) prints the `--rollback` command, which
-lets go of it, or puts back the release before it once its switch began; one cut off
-during its check can also be run again, which checks it again. A download that gives up
-has changed nothing on the host: run the deploy again. A restart is down about 2 s, since
+any such run first. One deploy runs at a time: from its download until its check passes, a
+deploy holds the host, and another is refused, naming it and its phase. After one cut off
+part way (a dropped connection, a laptop gone to sleep), run the deploy again: it goes
+ahead when the host isn't held, checks the release again when only its check was cut off,
+and otherwise is refused with the `--rollback` command, which lets go of the host, or puts
+back the release before it once the switch began. The host downloads the
+bundle from GitHub itself, and a download that gives up has changed nothing live and let
+go of the host: run the deploy again. If it keeps giving up, check that the host reaches
+GitHub (`sudo -u mpamm curl -sSIL <the bundle's URL>`). A restart is down about 2 s, since
 the files are in place before it, and resumes at the cursor + 1 from the ring (rehearsed
 2026-12-01: a deploy, a rollback in 9 s and a deploy again).
 
@@ -307,29 +310,29 @@ L0's copy is pruned after 5 minutes.
    file, and the TLS proxy ([deploy.md](deploy.md) → *The public endpoint*). Nothing of
    ours is installed yet, and the service must not start on an empty database.
 2. Litestream for the restore comes from the release you will deploy: its bundle carries
-   the pinned binary at `bin/litestream`.
+   the pinned binary at `bin/litestream`. The operator's machine verifies the release's
+   `SHA256SUMS`, and the new host downloads the bundle itself and checks it against them.
 
    ```bash
    # on the operator's machine
-   gh release download v2.0.1 -R haythemsellami/mpamm.wtf -p 'mpamm-*.tar.gz' -p SHA256SUMS
-   shasum -a 256 -c SHA256SUMS
-   gh attestation verify mpamm-v2.0.1-node-<tag>.tar.gz --repo haythemsellami/mpamm.wtf --source-ref refs/tags/v2.0.1
-   ssh <new-host> "sudo -u mpamm sh -c 'umask 077 && mkdir -p /var/lib/mpamm/restore && cat > /var/lib/mpamm/restore/bundle.tar.gz'" \
-     < mpamm-v2.0.1-node-<tag>.tar.gz
-   # on the new host: only Litestream out of it, as mpamm
-   sudo -u mpamm tar -xzf /var/lib/mpamm/restore/bundle.tar.gz -C /var/lib/mpamm/restore \
-     --strip-components=2 mpamm-v2.0.1-node-<tag>/bin/litestream
-   sudo -u mpamm mkdir -p /var/lib/mpamm/data
+   gh release download v2.0.2 -R haythemsellami/mpamm.wtf -p SHA256SUMS
+   gh attestation verify SHA256SUMS --repo haythemsellami/mpamm.wtf --source-ref refs/tags/v2.0.2
+   ssh <new-host> "sudo -u mpamm sh -c 'umask 077 && mkdir -p /var/lib/mpamm/restore && cat > /var/lib/mpamm/restore/SHA256SUMS'" < SHA256SUMS
+   # on the new host, as mpamm (sudo -u mpamm bash): only Litestream out of the bundle
+   cd /var/lib/mpamm/restore
+   curl -fLO https://github.com/haythemsellami/mpamm.wtf/releases/download/v2.0.2/mpamm-v2.0.2-node-<tag>.tar.gz
+   sha256sum -c SHA256SUMS && tar -xzf mpamm-v2.0.2-node-<tag>.tar.gz --strip-components=2 mpamm-v2.0.2-node-<tag>/bin/litestream
+   mkdir -p /var/lib/mpamm/data
    ```
 
    Run the restore in *Replication and restore* with `/var/lib/mpamm/restore/litestream`
    in place of `/var/lib/mpamm/bin/litestream`, and point `MPAMM_REPLICA_URL` at a new
-   path, as it says. Then delete both (`sudo -u mpamm rm -r /var/lib/mpamm/restore`).
+   path, as it says. Then delete the download (`sudo -u mpamm rm -r /var/lib/mpamm/restore`).
 3. Deploy the release without the public checks, since the public names point at the lost
    host until DNS moves:
 
    ```bash
-   MPAMM_DEPLOY_PUBLIC=none service/scripts/deploy.sh <new-host> v2.0.1
+   MPAMM_DEPLOY_PUBLIC=none service/scripts/deploy.sh <new-host> v2.0.2
    ```
 
    With nothing installed before it, it has no rollback slot. The service catches up from

@@ -59,8 +59,8 @@ if the check fails (the host's layout, the TLS proxy and every setting:
 [docs/deploy.md](../docs/deploy.md)):
 
 ```bash
-service/scripts/release.sh v2.0.1                      # tag a pushed commit; GitHub Actions checks, builds and publishes it
-service/scripts/deploy.sh <node-host> v2.0.1           # --rollback: the release before it
+service/scripts/release.sh v2.0.2                      # tag a pushed commit; GitHub Actions checks, builds and publishes it
+service/scripts/deploy.sh <node-host> v2.0.2           # --rollback: the release before it
 ssh <node-host> 'curl -s 127.0.0.1:8787/api/health'    # version and commit say what runs
 ssh -N -L 18787:127.0.0.1:8787 <node-host>             # the dashboard at http://localhost:18787
 ```
