@@ -176,14 +176,17 @@ host_switch() {
 }
 
 # Lets go of the host where the deploy of $1 holds it in phase $2 (or $3),
-# with what it uploaded and staged.
+# with what it uploaded and staged. Exits 6, changing nothing, when that
+# deploy doesn't hold it there: something took the host from it, such as a
+# --rollback, finished or part way.
 host_unlock() {
   cd /var/lib/mpamm || return 1
   local phase='' v='' rest=''
   if [ -e release.switching ]; then read -r phase v rest < release.switching; fi
-  if [ "$v" = "$1" ] && { [ "$phase" = "$2" ] || [ "$phase" = "${3:-}" ]; }; then
-    rm -rf release.upload release.new release.switching.new && rm -f release.switching
+  if [ -e release.restoring ] || [ "$v" != "$1" ] || { [ "$phase" != "$2" ] && [ "$phase" != "${3:-}" ]; }; then
+    return 6
   fi
+  rm -rf release.upload release.new release.switching.new && rm -f release.switching
 }
 
 # Finishes a rollback that was cut off, undoes a deploy that holds the host,
@@ -390,15 +393,19 @@ restart_and_check() {
 # Restarts the unit and gates $version: lets go of the host once it passes,
 # or puts the set before it back and checks that.
 finish() {
+  local rc=0 restored
   if restart_and_check "$version"; then
     mine=''
-    host_run host_unlock "$version" checking \
-      || { echo "$version passed its checks on $host but still holds it: run this again, which checks it again" >&2; exit 1; }
+    host_run host_unlock "$version" checking || rc=$?
+    if ((rc == 6)); then
+      echo "$version passed its checks, but something took $host from this deploy before it let go (most likely a --rollback), so $version may not be live" >&2
+      exit 1
+    fi
+    ((rc == 0)) || { echo "$version passed its checks on $host but still holds it: run this again, which checks it again" >&2; exit 1; }
     echo "$version is live on $host"
     exit 0
   fi
   echo "$version failed its checks: putting back the set before it" >&2
-  local rc=0 restored
   restored=$(host_run host_restore) || rc=$?
   if ((rc == 3)); then
     mine=''
@@ -472,7 +479,8 @@ cleanup() {
   if [[ -n $tmp ]]; then rm -rf "$tmp"; fi
   ((rc != 0)) || return 0
   if [[ $mine == staging ]]; then
-    if host_run host_unlock "$version" staging staged; then
+    # 6: a --rollback let go of it already, which changes nothing live either
+    if host_run host_unlock "$version" staging staged || (($? == 6)); then
       echo "nothing on $host changed" >&2
     else
       echo "$host may still be held for $version: let go of it with $rollback, which changes nothing live" >&2
