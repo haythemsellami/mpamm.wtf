@@ -976,6 +976,124 @@ describe('shared rolling statistics', () => {
     expect(dashboard.series.venue.points.map((point) => point.block)).toEqual([2, 3, 4, 5]);
   });
 
+  it('draws a baseline turned on from the history, over blocks streamed without its rows', async () => {
+    window.history.replaceState(null, '', '/');
+    const bootstrap = await vi.mocked(api.fetchMarkets)();
+    bootstrap.state.venues = [
+      { id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } },
+      { id: 'uni', name: 'Uniswap', kind: 'amm', role: 'baseline', color: { dark: '#fff', light: '#000' } },
+    ];
+    const quote = (block: number, bids: Record<string, number>): QuoteSnapshot => ({
+      ...bootstrap.quotes,
+      block,
+      rows: Object.entries(bids).map(([venueId, bidPx]) => ({
+        venueId,
+        market: 'MON/USDC',
+        sizeUsd: 1000,
+        bidPx,
+        askPx: bidPx + 1,
+        bidBps: 0,
+        askBps: 1,
+        spreadBps: 1,
+        filledFull: true,
+        feeBps: 0,
+        ts: Date.now(),
+      })),
+    });
+    const bids = (id: string) => dashboard.series[id].points.map((point) => point.bid);
+    await mount();
+    await act(async () => message({ ch: 'quotes', data: quote(10, { venue: 1 }) }));
+    await act(async () => message({ ch: 'quotes', data: quote(11, { venue: 2 }) }));
+    vi.mocked(api.fetchQuoteHistory).mockResolvedValue([
+      quote(9, { venue: 3, uni: 4 }),
+      quote(10, { venue: 5, uni: 6 }),
+      quote(11, { uni: 7 }),
+    ]);
+    await act(async () => dashboard.toggleVenue('uni'));
+    expect(bids('uni')).toEqual([4, 6, 7]);
+    // A row the stream did deliver stands.
+    expect(bids('venue')).toEqual([3, 1, 2]);
+  });
+
+  // The stream's first frame waits for its socket, so blocks quoted after the
+  // history was answered reach the page by neither.
+  // The service has no frame for block 11, and one answer still ends short:
+  // either way what is missing stays a gap, and is asked for once.
+  it.each([
+    ['before', [8, 9, 10, 12, 13], [8, 9, 10, 12, 13, 14, 16]],
+    ['after', [8, 9, 10, 12, 13], [8, 9, 10, 12, 13, 14, 16]],
+    ['before', [8, 9], [8, 9, 13, 14, 16]],
+  ] as const)(
+    'asks once more for the blocks between the history and the first live frame, the history landing %s it, and draws %j',
+    async (landing, answer, drawn) => {
+      window.history.replaceState(null, '', '/');
+      const bootstrap = await vi.mocked(api.fetchMarkets)();
+      bootstrap.state.venues = [{ id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } }];
+      const quote = (block: number): QuoteSnapshot => ({ ...bootstrap.quotes, block });
+      const points = () => dashboard.series.venue.points.map((point) => point.block);
+      const first = deferred<QuoteSnapshot[]>(),
+        again = deferred<QuoteSnapshot[]>();
+      vi.mocked(api.fetchQuoteHistory).mockReturnValueOnce(first.promise).mockReturnValueOnce(again.promise);
+      await mount();
+      if (landing === 'before') await act(async () => first.resolve([quote(8), quote(9)]));
+      await act(async () => message({ ch: 'quotes', data: quote(13) }));
+      if (landing === 'after') await act(async () => first.resolve([quote(8), quote(9)]));
+      // Drawn at once, with its gap, while the rest is asked for.
+      expect(points()).toEqual([8, 9, 13]);
+      expect(api.fetchQuoteHistory).toHaveBeenCalledTimes(2);
+      await act(async () => message({ ch: 'quotes', data: quote(14) }));
+      await act(async () => again.resolve(answer.map(quote)));
+      await act(async () => message({ ch: 'quotes', data: quote(16) }));
+      expect(points()).toEqual(drawn);
+      expect(api.fetchQuoteHistory).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    ['a pair switch', () => dashboard.set('pair', 'BTC/USDC')],
+    ['a size switch', () => dashboard.set('size', 100)],
+    ['a baseline toggle', () => dashboard.toggleVenue('uni')],
+    [
+      'a drop',
+      () => {
+        status('reconnecting');
+        status('live');
+      },
+    ],
+    [
+      'a switch while the stream is down',
+      () => {
+        status('reconnecting');
+        dashboard.set('pair', 'BTC/USDC');
+      },
+    ],
+  ] as const)('asks once more for the blocks missed by %s', async (_, change) => {
+    window.history.replaceState(null, '', '/');
+    const bootstrap = await vi.mocked(api.fetchMarkets)();
+    bootstrap.state.venues = [
+      { id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } },
+      { id: 'uni', name: 'Uniswap', kind: 'amm', role: 'baseline', color: { dark: '#fff', light: '#000' } },
+    ];
+    const quote = (block: number): QuoteSnapshot => ({ ...bootstrap.quotes, block });
+    const points = () => dashboard.series.venue.points.map((point) => point.block);
+    vi.mocked(api.fetchQuoteHistory).mockResolvedValueOnce([quote(8), quote(9)]);
+    await mount();
+    await act(async () => message({ ch: 'quotes', data: quote(10) }));
+    expect(points()).toEqual([8, 9, 10]);
+    vi.mocked(api.fetchQuoteHistory)
+      .mockClear()
+      .mockResolvedValueOnce([quote(9), quote(10), quote(11)])
+      .mockResolvedValueOnce([quote(10), quote(11), quote(12), quote(13)]);
+    await act(async () => change());
+    await act(async () => {
+      status('live');
+      message({ ch: 'quotes', data: quote(13) });
+    });
+    await act(async () => message({ ch: 'quotes', data: quote(14) }));
+    expect(points().slice(-5)).toEqual([10, 11, 12, 13, 14]);
+    expect(api.fetchQuoteHistory).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps samples older than one window across a reseed so a held view can pan back', async () => {
     window.history.replaceState(null, '', '/');
     const bootstrap = await vi.mocked(api.fetchMarkets)();
