@@ -428,6 +428,28 @@ fn file_store_reopens_and_readers_see_commits() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Litestream holds the write lock for a moment at each checkpoint: a commit
+/// that meets it waits, instead of failing with "database is locked".
+#[test]
+fn a_commit_waits_for_another_connections_write_lock() {
+    let dir = std::env::temp_dir().join(format!("mpamm-store-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("mpamm.db");
+    let mut s = Store::open(&path).unwrap();
+    s.commit_block(&block(10, DAY1, vec![])).unwrap();
+    let copier = Connection::open(&path).unwrap();
+    copier.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        copier.execute_batch("ROLLBACK").unwrap();
+    });
+    s.commit_block(&block(11, DAY1, vec![fill("a", "metric", 1.0, 11)])).unwrap();
+    release.join().unwrap();
+    assert_eq!(s.cursor(FINAL_CURSOR).unwrap().unwrap().block, 11);
+    assert!(s.trade("a").unwrap().is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The service seeds its volume and gas from these and adds only blocks above
 /// their cursor, read on a reader beside the writer.
 #[test]
