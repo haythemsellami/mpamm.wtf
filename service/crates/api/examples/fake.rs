@@ -102,6 +102,14 @@ const MODELS: &[Model] = &[
         cap: 100_000.0,
         markets: &["MON/USDC", "ETH/USDC", "BTC/USDC"],
     },
+    Model {
+        id: "kuru-v2",
+        half: 8.0,
+        impact: 4.0,
+        fee: 4.5,
+        cap: 10_000.0,
+        markets: &["MON/USDC", "ETH/USDC", "XAUt/USDC", "SPYx/USDC"],
+    },
 ];
 const MARKETS: &[&str] = &["MON/USDC", "BTC/USDC", "ETH/USDC", "MON/USDT0", "XAUt/USDC", "SPYx/USDC"];
 const TRADERS: &[&str] = &["Relay", "KyberSwap", "0x", "0x12…34ab", "0x9f…01cd", "FastLane"];
@@ -126,7 +134,7 @@ fn colored(mut v: VenueMeta, light: &str, dark: &str) -> VenueMeta {
 }
 
 /// Ids, names and fees as the service's registry has them (the dashboard
-/// keys some copy on them: the baseline, Kraken's xStock notes).
+/// keys some copy on them: the baselines, Kraken's xStock notes).
 fn venues() -> Vec<VenueMeta> {
     let reference = |id: &str, name: &str, light: &str, dark: &str, taker_bps: f64| {
         let mut v = colored(venue(id, name, VenueKind::Cex, VenueRole::Reference), light, dark);
@@ -139,11 +147,14 @@ fn venues() -> Vec<VenueMeta> {
     let mut uniswap =
         colored(venue("uniswap-v4", "Uniswap v4", VenueKind::Amm, VenueRole::Baseline), "#3F6212", "#4D7C0F");
     uniswap.quote_note = Some("0.05% fee tier".into());
+    let mut kuru = colored(venue("kuru-v2", "Kuru v2", VenueKind::Clob, VenueRole::Baseline), "#1E0B4B", "#97FF52");
+    kuru.default_on = Some(true);
     vec![
         colored(venue("poe", "LFJ POE", VenueKind::Amm, VenueRole::Venue), "#1d4ed8", "#60a5fa"),
         colored(venue("clober-vault", "Clober", VenueKind::Clob, VenueRole::Venue), "#047857", "#34d399"),
         colored(venue("metric", "Metric", VenueKind::Amm, VenueRole::Venue), "#7c3aed", "#c4b5fd"),
         uniswap,
+        kuru,
         bybit,
         binance,
         kraken,
@@ -435,7 +446,7 @@ async fn main() -> std::io::Result<()> {
         d.history = history;
         // As the service would estimate them; Metric's correlation is too
         // weak to read, so the legend shows both kinds of cell.
-        d.lag_ms = [("poe", 400.0), ("clober-vault", 1_300.0), ("uniswap-v4", 850.0)]
+        d.lag_ms = [("poe", 400.0), ("clober-vault", 1_300.0), ("uniswap-v4", 850.0), ("kuru-v2", 600.0)]
             .into_iter()
             .map(|(venue, ms)| (venue.to_string(), ms))
             .collect();
