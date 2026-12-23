@@ -1,70 +1,105 @@
-# propAMM · Monad — execution monitor
+# mpamm.wtf
 
 **Live at [mpamm.wtf](https://mpamm.wtf).**
 
-A real-time dashboard for **propAMMs on Monad mainnet**: venues where a market maker (or the
-oracle it anchors to) sets the price. Every pair is benchmarked against its **own exchange
-reference**, converted into the pair's own terms (live stable cross and wrapped/native basis,
-never a $1 peg). Four views: live execution quality per block (with a standard-DEX baseline),
-filled volume and quote-update gas burn, swap markouts, and a markout leaderboard.
+Real-time execution monitor for **propAMMs on Monad mainnet**: venues where a market maker
+or oracle sets the price on-chain. Every pair is benchmarked against its own exchange
+reference (Bybit, Binance, or Kraken) converted into the pair's own quote and wrapper basis,
+never a $1 peg.
+
+Tracked across crypto, stablecoin, gold (`XAUt0`), FX (`EURW`), and tokenized-equity
+(`xStocks`) markets for 10 propAMMs (LFJ POE, Clober, Metric, Hanji pAMM Vault, Lunarbase,
+ThogAMM, Capricorn pAMM, Crystal Vault, WOOFi sPMM, and BTR) alongside a Uniswap v4
+baseline. See [`service/crates/venues/src/lib.rs`](service/crates/venues/src/lib.rs) and
+[`shared/registry.json`](shared/registry.json) for the live roster.
 
 ![mpamm.wtf — realtime execution comparison](docs/assets/dashboard.png)
 
-One Rust service runs beside its own Monad node. It reads the node's Execution Events,
-quotes every venue at each proposed block, counts each trade when its block is final with
-exact gas, and serves the API, the live stream and the dashboard:
+## What it shows
 
-```
-┌──────────────────────┐  Execution Events ring   ┌──────────────────┐   REST + WS    ┌────────────┐
-│ Monad node (local)   │─────────────────────────▶│     service/     │───────────────▶│    web/    │
-│ + JSON-RPC           │  discovery / cold seed   │ Rust · monad-evm2│  /api /stream  │ React tabs │
-├──────────────────────┤                          │      SQLite      │                └────────────┘
-│ Exchange feeds       │── reference books ──────▶│                  │
-├──────────────────────┤                          │                  │
-│ Hosted RPC           │── archive (history),  ──▶│                  │
-│                      │   hot node (fallback)    └──────────────────┘
+1. **Execution** — Per-block bid/ask quotes against the pair's exchange reference, rolling
+   5-minute spread distributions, and live 25-size depth curves (`$100` to `$1M`).
+2. **Volume** — Daily and cumulative filled notional, market share, and exact quote-update
+   gas burn in MON from finalized receipts.
+3. **Markouts** — Per-swap markouts at `0s`, `5s`, `10s`, `30s`, and `60s` horizons with
+   taker and router attribution.
+4. **Leaderboard** — Volume-weighted markout rankings, `-5s` to `+15s` markout curves, and
+   top swaps by USD markout.
+
+## Architecture
+
+One Rust binary (`service/`) runs beside a dedicated Monad full node. It reads the node's
+Execution Events ring directly, maintains a local `StateMirror` to quote every venue in
+process on `monad-evm2` at each proposed block (no RPC round-trips per quote), commits
+finalized trades, exact gas, and cursor state atomically to SQLite, and serves the REST
+API, WebSocket stream, SSE depth feed, and built dashboard from one process.
+
+```text
+┌──────────────────────┐  Execution Events ring   ┌────────────────────┐   REST / WS / SSE    ┌────────────┐
+│ Monad node (local)   │─────────────────────────▶│      service/      │─────────────────────▶│    web/    │
+│ + JSON-RPC           │  discovery / mirror fill │ Rust · monad-evm2  │ /api /stream /depth  │ React UI   │
+├──────────────────────┤                          │       SQLite       │                      └────────────┘
+│ Bybit · Binance ·    │── live books & archives ▶│                    │
+│ Kraken feeds         │                          │                    │
+├──────────────────────┤                          │                    │
+│ Hosted RPC           │── archive (history),  ──▶│                    │
+│                      │   hot node (fallback)    └────────────────────┘
 └──────────────────────┘
 ```
 
 ## Quick start
 
-The dashboard against the service's API with synthetic live data (no chain, any OS):
+Run the dashboard locally against synthetic live data (no Monad node required, macOS or
+Linux). Requires Rust, **Bun** (pinned in `package.json`), and **Node ≥ 24** (for Vite,
+Vitest, and Playwright):
 
 ```bash
-bun install                                             # Bun, the version package.json pins
-(cd service && cargo run -p mpamm-api --example fake)   # API on :8787
-bun run --cwd web dev                                   # http://localhost:5173
+bun install
+(cd service && cargo run -p mpamm-api --example fake)   # synthetic API + stream on :8787
+bun run --cwd web dev                                   # dashboard on http://localhost:5173
 ```
 
-The real service needs a Monad node publishing Execution Events (Linux): building it is in
-[service/README.md](service/README.md), hosting and deploying it in
-[docs/deploy.md](docs/deploy.md), running it in [docs/runbooks.md](docs/runbooks.md). Tests:
+### Tests and checks
 
 ```bash
-(cd service && cargo test --workspace)
-bun run typecheck && bun run --cwd web test:e2e         # the dashboard's browser suite against the Rust API
+(cd service && cargo test --workspace)                  # Rust workspace (everything except ring SDK)
+bun run typecheck && bun run test                       # TypeScript check + Vitest unit tests
+bun run --cwd web test:e2e                              # Playwright suite against the Rust fake API
 ```
 
-## Add your venue
+The real service runs on Linux beside a Monad node publishing Execution Events. Building
+with the Linux ring SDK, running `fmt` and `clippy`, and verifying venues against live RPC
+with `mpamm-tools` are covered in [service/README.md](service/README.md).
 
-The service is venue-agnostic: **one module and one line** list a new protocol. Volume,
-trades, markouts, the leaderboard, gas burn and the dashboard all follow, with its on-chain
-history backfilled from the archive. Start with **[docs/venues.md](docs/venues.md)**.
+## Add a venue
+
+The core and dashboard are venue-agnostic. Adding a protocol takes **one module** under
+`service/crates/venues/src/` and **one line** in `all()`. Live quotes, depth curves,
+volume, exact gas burn, markouts, leaderboard stats, and archive history backfill follow
+automatically. Start with **[docs/venues.md](docs/venues.md)**.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| [`service/`](service/) | Rust Cargo workspace: `mpamm` binary, ring reader, `monad-evm2` quote engine, venues, SQLite store, API, and `mpamm-tools` CLI |
+| [`web/`](web/) | Vite + React dashboard, unit tests, and Playwright E2E suite |
+| [`shared/`](shared/) | Shared API types and [`registry.json`](shared/registry.json) (compiled into the Rust service and imported by the dashboard) |
+| [`docs/`](docs/) | Architecture, venue guide, deployment, and operations runbooks |
+| [`design/`](design/) | Pixel-level design source for the dashboard |
+| [`infra/`](infra/) | Edge cache worker for immutable analytics aggregates |
 
 ## Docs
 
-| | |
-|---|---|
-| [docs/architecture.md](docs/architecture.md) | How it works and why: Execution Events, one-block quotes, trades at finality, exact gas, the store, the stream |
-| [docs/venues.md](docs/venues.md) | Writing a venue module: the trait, correctness rules, history and gas repairs, verification |
-| [docs/deploy.md](docs/deploy.md) | Hosting the service: the node host, the TLS proxy, files and settings, releases, deploy and rollback, seeding the database |
-| [docs/runbooks.md](docs/runbooks.md) | Operations on the node host: health and alerts, deploy and rollback, node upgrades, fallback mode, history repairs, replication |
-
-The pixel-level design source lives under [`design/`](design/).
+| Document | Covers |
+| --- | --- |
+| [docs/architecture.md](docs/architecture.md) | System design: Execution Events, `StateMirror` + `monad-evm2` quotes, depth curves, finality, exact gas, store, and stream protocol |
+| [docs/venues.md](docs/venues.md) | Writing a venue module: trait contract, error rules, history and gas revisions, and live verification |
+| [service/README.md](service/README.md) | Crate map, Linux container builds, `mpamm-tools` commands, and host binaries |
+| [docs/deploy.md](docs/deploy.md) | Node host layout, TLS proxy, configuration, GitHub Actions releases, deploy/rollback, and database seeding |
+| [docs/runbooks.md](docs/runbooks.md) | Operations: health and alerts, node upgrades, fallback mode, in-process quoting, history repairs, and Litestream restores |
 
 ## License
 
-[AGPL-3.0-only](LICENSE). Fork it, modify it, build on it — but if you run a
-modified version as a network service, the AGPL requires you to offer your
-users the complete corresponding source. Improvements stay public, the same
-way this project is.
+[AGPL-3.0-only](LICENSE). Fork it, modify it, build on it — if you run a modified version
+as a network service, the AGPL requires offering users the complete corresponding source.
