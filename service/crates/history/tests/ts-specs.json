@@ -64,5 +64,9 @@
  "uniswap-v4": {
   "fromUtc": null,
   "specs": []
+ },
+ "kuru-v2": {
+  "fromUtc": null,
+  "specs": []
  }
 }
