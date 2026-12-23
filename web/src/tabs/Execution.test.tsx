@@ -123,3 +123,37 @@ describe('ExecutionTab LAG column', () => {
     expect(lag('a')).toBe('—');
   });
 });
+
+describe('ExecutionTab baselines', () => {
+  const baseline = (id: string, name: string, kind: VenueMeta['kind']): VenueMeta => ({ ...venue, id, name, kind, role: 'baseline' });
+  const row = (venueId: string, spreadBps: number): QuoteRow => ({
+    venueId,
+    market: 'MON/USDC',
+    sizeUsd: 100,
+    bidBps: -spreadBps / 2,
+    askBps: spreadBps / 2,
+    bidPx: 0.99,
+    askPx: 1.01,
+    spreadBps,
+    filledFull: true,
+    feeBps: 5,
+    ts: 1,
+  });
+  const text = (id: string) => document.querySelector(`[data-legend-venue="${id}"]`)?.textContent ?? '';
+
+  it('names the pool tier of an AMM only, and never stars a baseline however tight', () => {
+    const uni = baseline('uni', 'Uniswap v4', 'amm'),
+      kuru = baseline('kuru', 'Kuru v2', 'clob');
+    Object.assign(dashboard, {
+      baselines: [uni, kuru],
+      venues: [venue, uni, kuru],
+      venueToggles: { a: true, uni: true, kuru: true },
+      quotes: { ...snapshot(1), rows: [row('kuru', 2), row('uni', 4), row('a', 10)] },
+    });
+    act(() => root.render(<ExecutionTab />));
+    expect(text('uni')).toContain('Uniswap v4 · 0.05%');
+    expect(text('kuru')).toContain('Kuru v2');
+    expect(text('kuru')).not.toContain('%');
+    expect(['a', 'uni', 'kuru'].filter((id) => text(id).includes('★'))).toEqual(['a']);
+  });
+});

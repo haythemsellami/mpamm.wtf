@@ -152,8 +152,8 @@ export function ExecutionTab() {
   }, [d.quotes, d.state?.quoteMarkets]);
   const pairVenues = d.displayVenues.filter((v) => seenVenuePairs.current.has(`${v.id}|${pair}`));
   // toggle chips: the propAMM venues that support this pair + any BASELINE that
-  // quotes it (the standard-DEX band — only pairs with a live, sane Uniswap
-  // pool ever emit rows, so illiquid/poolless pairs never grow the chip) + the
+  // quotes it (the standard-DEX band — only pairs with a live, sane pool or
+  // book ever emit rows, so illiquid/poolless pairs never grow the chip) + the
   // pair's CEX reference. (Before the first quote tick, fall back to all
   // venues so the row isn't empty.)
   const shown = pairVenues.length ? pairVenues : d.displayVenues;
@@ -174,10 +174,11 @@ export function ExecutionTab() {
   const row = (v: VenueMeta, s: number): QuoteRow | undefined =>
     d.quotes?.rows.find((r) => r.venueId === v.id && r.market === pair && r.sizeUsd === s);
 
-  // baseline label = venue name + the ACTUAL pool tier used for this pair
-  // (the adapter reports the pool's fee in QuoteRow.feeBps: 5 → "0.05%").
+  // AMM baseline label = venue name + the ACTUAL pool tier used for this pair
+  // (the adapter reports the pool's fee in QuoteRow.feeBps: 5 → "0.05%"). An
+  // order book has no tiers to tell apart, so its fee isn't part of its name.
   const displayName = (v: VenueMeta): string => {
-    if (v.role !== 'baseline') return v.name;
+    if (v.role !== 'baseline' || v.kind !== 'amm') return v.name;
     const r = d.quotes?.rows.find((x) => x.venueId === v.id && x.market === pair);
     return r ? `${v.name} · ${(r.feeBps / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}%` : v.name;
   };
