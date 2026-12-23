@@ -331,7 +331,7 @@ pub struct DepthSnapshot {
     pub revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_venues: Option<Vec<String>>,
-    /// Those of `missing_venues` that did quote, but no size in full.
+    /// Venues and exchanges with no curve that did quote, but no size in full.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub partial_venues: Vec<String>,
     pub market: String,

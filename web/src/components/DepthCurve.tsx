@@ -259,7 +259,7 @@ export function DepthCurveChart({
                 letterSpacing: '.04em',
               }}
             >
-              {snapshot ? `no venue quotes ${snapshot.market} inside ±${DEPTH_AX_BPS} bps` : 'sampling depth…'}
+              {snapshot ? `no venue fills $100 or more of ${snapshot.market} in full inside ±${DEPTH_AX_BPS} bps` : 'sampling depth…'}
             </div>
           )}
         </div>

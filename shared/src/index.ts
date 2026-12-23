@@ -549,7 +549,7 @@ export interface DepthSnapshot {
   revision?: number;
   /** Venues with no executable curve for this market in this pass. */
   missingVenues?: string[];
-  /** Those of `missingVenues` that did quote, but no size in full. Absent when none. */
+  /** Venues and exchanges with no curve that did quote, but no size in full. Absent when none. */
   partialVenues?: string[];
   market: string;
   /** the Monad block every curve was read at (a synthetic block in sim). */

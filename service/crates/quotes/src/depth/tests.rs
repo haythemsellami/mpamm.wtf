@@ -677,6 +677,33 @@ async fn a_venue_filling_no_size_in_full_is_told_apart_from_one_not_quoting() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_exchange_whose_book_fills_no_size_is_partial_and_an_empty_one_is_not() {
+    let d = depth(vec![Stub::new("a", &[MON], 5, false)], 150);
+    let row = |id: &str, px: f64| QuoteRow {
+        venue_id: id.into(),
+        market: MON.into(),
+        size_usd: 100.0,
+        bid_bps: -5.0,
+        ask_bps: 5.0,
+        bid_px: px,
+        ask_px: px,
+        spread_bps: 10.0,
+        filled_full: false,
+        one_sided: None,
+        fee_bps: 0.0,
+        cex_ask_bps: None,
+        cex_bid_bps: None,
+        ts: 0.0,
+    };
+    let frame = Arc::new(FramePricer::capture(&d.prices, d.registry).only_markets(&[MON.to_string()]));
+    // An empty book walks to a price of 0.
+    let pass = d.pass(&[MON.to_string()], block(10, 1), frame, vec![row("bybit", 0.03), row("kraken", 0.0)]).await;
+    let s = &pass.snapshots[0];
+    assert_eq!(s.partial_venues, ["bybit"]);
+    assert_eq!(s.missing_venues, Some(vec![]), "exchanges are never listed missing");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_pass_whose_block_is_replaced_publishes_nothing() {
     let a = Stub::new("a", &[MON], 100, false);
     let d = depth(vec![a.clone()], 1_000);
