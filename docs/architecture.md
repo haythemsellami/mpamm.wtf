@@ -474,7 +474,7 @@ Decided 2026-11-30: keep the v2 protocol. At 3.7 KB/s per Execution tab nothing 
 
 | Topic | Messages | When |
 | --- | --- | --- |
-| quotes (market, size, baseline) | Every venue's rows for one block, with block, block id and proposal time; while subscribed, the selection is watched (*Quote engine*) | When every venue's watched job has answered, or at the deadline |
+| quotes (market, size, baseline) | Every venue's rows for one block (an opt-in baseline's only when `baseline` is set; a `default_on` one's always), with block, block id and proposal time; while subscribed, the selection is watched (*Quote engine*) | When every venue's watched job has answered, or at the deadline |
 | fill | A final trade, or a resync when stored trades changed | At Finalized; once per repair |
 | depth | A market's depth curves | On the first block past each `depth_min_interval_ms`, at most a second after the last while blocks come (about every other block, as shipped) |
 | volume | A day's totals whenever blocks add to it (today's, or yesterday's for blocks stamped before midnight), or a resync when closed days changed | On change; once per repair |

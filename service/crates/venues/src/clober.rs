@@ -164,6 +164,7 @@ pub fn meta() -> VenueMeta {
         taker_bps: None,
         since_utc: Some("2025-10-28".into()),
         quote_note: None,
+        default_on: None,
     }
 }
 

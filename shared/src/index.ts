@@ -35,8 +35,9 @@ export type DataSourceMode = 'live' | 'sim';
  * Volume/Markouts/Leaderboard. `role: 'reference'` = a CEX benchmark venue
  * (Bybit for MON, Binance for BTC/ETH): it provides the markout/quote reference
  * and shows only in Execution. `role: 'baseline'` = a quote-only standard-DEX
- * comparison (Uniswap v4): Execution-page only — rendered as a cost-envelope
- * band, toggled OFF by default, never in volume/markouts/leaderboard, never ★.
+ * comparison (Uniswap v4, Kuru v2): Execution-page only — rendered as a
+ * cost-envelope band, toggled OFF unless `defaultOn`, never in
+ * volume/markouts/leaderboard, never ★.
  */
 export interface VenueMeta {
   /** stable key used everywhere as `Fill.venueId` / `QuoteRow.venueId` (e.g. 'poe', 'clober-vault', 'bybit'). */
@@ -62,6 +63,9 @@ export interface VenueMeta {
   sinceUtc?: string;
   /** User-facing assumption for interpreting this venue's indicative quotes. */
   quoteNote?: string;
+  /** Baselines only: shown without being turned on, its rows streamed on every
+   *  quotes topic. Unset, a baseline is opt-in and streams only when asked. */
+  defaultOn?: boolean;
 }
 
 // ──────────────────────────────────────────────────────────────────────────

@@ -608,6 +608,7 @@ mod tests {
             taker_bps: None,
             since_utc: None,
             quote_note: None,
+            default_on: None,
         }
     }
 

@@ -88,6 +88,7 @@ pub fn venue(id: &str, name: &str, kind: VenueKind, role: VenueRole) -> VenueMet
         taker_bps: None,
         since_utc: None,
         quote_note: None,
+        default_on: None,
     }
 }
 

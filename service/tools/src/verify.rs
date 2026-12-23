@@ -307,6 +307,7 @@ mod tests {
             taker_bps: None,
             since_utc: since.map(str::to_string),
             quote_note: None,
+            default_on: None,
         }
     }
 

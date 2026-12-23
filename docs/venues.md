@@ -11,7 +11,7 @@ One file (or directory) under `service/crates/venues/src/`, implementing
 
 | Method | What it does | Rules |
 | --- | --- | --- |
-| `id`, `meta` | The venue id its trades carry, and its registry entry (name, colours, kind, role, `since_utc`) | A protocol that redeploys keeps its id (renaming deletes its history on boot) |
+| `id`, `meta` | The venue id its trades carry, and its registry entry (name, colours, kind, role, `since_utc`; a quote-only `Baseline` is opt-in unless `default_on`) | A protocol that redeploys keeps its id (renaming deletes its history on boot) |
 | `discover` | Reads the chain (`ChainCx`: the local node, the registry) | Runs at boot (retried until it succeeds) and every 10 min, and at once when a block holds on `NotReady` (5 s debounce). It MERGES into the venue's state, never replaces it |
 | `watch` | What the reader copies out of each block: log addresses with topic filters, and addresses whose calldata is kept | Must cover every log `decode` and the gas rules read. `NotReady` while discovery hasn't resolved it |
 | `decode` | One final block → trades (`DecodeCx`: registry, a pricer as of the block's time, the venue's durable state) | Pure: no chain reads. Emit only registered pairs (`registry.pair_of`). Ids `venue-txHash-logIndex` with the block-level log index. Skip one malformed log; return `Err` only when the block as a whole can't be decoded |

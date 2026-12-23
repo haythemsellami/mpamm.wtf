@@ -34,7 +34,7 @@ use bytes::Bytes;
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use indexmap::{IndexMap, IndexSet};
 use mpamm_registry::Registry;
-use mpamm_types::{QuoteSnapshot, StreamMessage, StreamState, VenueRole};
+use mpamm_types::{QuoteSnapshot, StreamMessage, StreamState, VenueMeta, VenueRole};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -510,14 +510,16 @@ fn gzip(data: &[u8]) -> std::io::Result<Bytes> {
     Ok(Bytes::from(e.finish()?))
 }
 
-fn baseline_ids(source: &dyn ApiSource) -> HashSet<String> {
-    source.venues().into_iter().filter(|v| v.role == VenueRole::Baseline).map(|v| v.id).collect()
+/// The baselines a viewer has to turn on: a default-on one is on every topic.
+fn opt_in_baseline_ids(source: &dyn ApiSource) -> HashSet<String> {
+    let opt_in = |v: &VenueMeta| v.role == VenueRole::Baseline && v.default_on != Some(true);
+    source.venues().into_iter().filter(opt_in).map(|v| v.id).collect()
 }
 
 /// What a topic takes of a source message, or nothing. Quote rows are
-/// filtered to the topic's market and size (baseline venues only on a
+/// filtered to the topic's market and size (opt-in baselines only on a
 /// baseline topic) and lose the frame telemetry; state loses the registry.
-fn select(topic: &StreamTopic, message: &StreamMessage, baselines: &HashSet<String>) -> Option<TopicMessage> {
+fn select(topic: &StreamTopic, message: &StreamMessage, opt_in: &HashSet<String>) -> Option<TopicMessage> {
     if message.channel() != topic.channel() {
         return None;
     }
@@ -527,7 +529,7 @@ fn select(topic: &StreamTopic, message: &StreamMessage, baselines: &HashSet<Stri
                 .rows
                 .iter()
                 .filter(|r| {
-                    &r.market == market && r.size_usd == *size_usd && (*baseline || !baselines.contains(&r.venue_id))
+                    &r.market == market && r.size_usd == *size_usd && (*baseline || !opt_in.contains(&r.venue_id))
                 })
                 .cloned()
                 .collect();
@@ -696,7 +698,7 @@ impl Core {
             }
             StreamTopic::Quotes { market, size_usd, .. } => {
                 let quotes = StreamMessage::Quotes(Box::new(self.source.quote_snapshot(market, *size_usd)));
-                select(topic, &quotes, &baseline_ids(&*self.source))
+                select(topic, &quotes, &opt_in_baseline_ids(&*self.source))
             }
             StreamTopic::Volume => {
                 self.source.volume().pop().map(|today| TopicMessage::Stream(StreamMessage::Volume(Box::new(today))))
@@ -719,7 +721,7 @@ impl Core {
 
     fn on_message(&mut self, message: StreamMessage) {
         let now = self.now();
-        let mut baselines: Option<HashSet<String>> = None;
+        let mut opt_in: Option<HashSet<String>> = None;
         let keys: Vec<Arc<str>> = self.groups.keys().cloned().collect();
         for key in keys {
             let Some(group) = self.groups.get(&key) else { continue };
@@ -730,11 +732,11 @@ impl Core {
                 continue;
             }
             // read the registry once per message, however many quote topics
-            if matches!(message, StreamMessage::Quotes(_)) && baselines.is_none() {
-                baselines = Some(baseline_ids(&*self.source));
+            if matches!(message, StreamMessage::Quotes(_)) && opt_in.is_none() {
+                opt_in = Some(opt_in_baseline_ids(&*self.source));
             }
             let empty = HashSet::new();
-            let Some(selected) = select(&group.topic, &message, baselines.as_ref().unwrap_or(&empty)) else {
+            let Some(selected) = select(&group.topic, &message, opt_in.as_ref().unwrap_or(&empty)) else {
                 continue;
             };
             match &selected {
