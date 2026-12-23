@@ -331,6 +331,9 @@ pub struct DepthSnapshot {
     pub revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missing_venues: Option<Vec<String>>,
+    /// Venues and exchanges with no curve that did quote, but no size in full.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partial_venues: Vec<String>,
     pub market: String,
     pub as_of_block: u64,
     pub ref_mid: f64,
@@ -799,7 +802,8 @@ mod tests {
         }));
         assert_eq!((s.rows[0].lag_ms, s.rows[1].lag_ms), (Some(850.0), None), "no lag stays absent, not 0");
         let d: DepthSnapshot = round_trip(json!({
-            "blockHash": "0x01", "revision": 1, "missingVenues": ["clober"], "market": "MON/USDC", "asOfBlock": 7,
+            "blockHash": "0x01", "revision": 1, "missingVenues": ["clober", "hanji"], "partialVenues": ["hanji"],
+            "market": "MON/USDC", "asOfBlock": 7,
             "refMid": 0.024, "ts": 100,
             "venues": [{ "venueId": "poe", "maxNotional": 10000,
                 "points": [{ "notional": 100, "bidBps": -3, "askBps": 4 }, { "notional": 1000, "askBps": 9 }] }]

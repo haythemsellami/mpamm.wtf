@@ -24,6 +24,10 @@
 //!   those markets alone.
 //! - A venue that misses the deadline or fails is missing from that pass's
 //!   curves and listed in `missingVenues`; the other venues are published.
+//!   One that quoted but filled no size in full has no curve either: it is
+//!   listed there too, and in `partialVenues`, since it isn't an outage. So
+//!   is an exchange whose book is that thin, in `partialVenues` alone:
+//!   `missingVenues` names only venues the pass quoted.
 //! - A pass whose block was replaced while it ran publishes nothing.
 //! - Each snapshot is serialized once; every viewer gets the same string.
 //!
@@ -136,6 +140,7 @@ pub fn build_snapshot(
         block_hash: None,
         revision: None,
         missing_venues: None,
+        partial_venues: Vec::new(),
         market: market.to_string(),
         as_of_block,
         ref_mid,
@@ -595,6 +600,14 @@ impl Depth {
                     .filter(|id| !present.contains(&id.as_str()))
                     .cloned()
                     .collect();
+                // With no curve, every executable row a venue has is a partial fill.
+                let mut partial: Vec<String> = Vec::new();
+                for r in rows.iter().filter(|r| r.market == *market && sides_of(r, r.size_usd).is_some()) {
+                    if !present.contains(&r.venue_id.as_str()) && !partial.contains(&r.venue_id) {
+                        partial.push(r.venue_id.clone());
+                    }
+                }
+                s.partial_venues = partial;
                 s.missing_venues = Some(missing);
                 s
             })

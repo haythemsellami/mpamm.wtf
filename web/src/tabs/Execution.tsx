@@ -305,6 +305,10 @@ export function ExecutionTab() {
       notes.push(
         `${pair} trades ${baseSym}, a wrapped asset with NO CEX basis market — the ${refName} reference assumes parity with native ${p.base} (${baseSym} is 1:1 mint/redeemable, typically sub-bp; there is no live basis feed to price it).`,
       );
+    else if (p.base === 'EURW')
+      notes.push(
+        `EURW has no exchange book of its own: the reference prices it from the ${refName} EUR/USDT book, assuming 1 EURW = 1 euro, so any gap between the token and the euro shows up in the venues’ bps.`,
+      );
     const usdBase = cexForBase(p.base) === 'kraken';
     if (p.quoteKind === 'asset') {
       notes.push(
