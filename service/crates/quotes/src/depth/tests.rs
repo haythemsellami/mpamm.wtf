@@ -677,7 +677,7 @@ async fn a_venue_filling_no_size_in_full_is_told_apart_from_one_not_quoting() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_exchange_whose_book_fills_no_size_is_partial_and_an_empty_one_is_not() {
+async fn an_exchange_that_fills_no_size_is_partial_and_one_without_a_price_is_not() {
     let d = depth(vec![Stub::new("a", &[MON], 5, false)], 150);
     let row = |id: &str, px: f64| QuoteRow {
         venue_id: id.into(),
@@ -696,7 +696,8 @@ async fn an_exchange_whose_book_fills_no_size_is_partial_and_an_empty_one_is_not
         ts: 0.0,
     };
     let frame = Arc::new(FramePricer::capture(&d.prices, d.registry).only_markets(&[MON.to_string()]));
-    // An empty book walks to a price of 0.
+    // A price of 0: neither a book nor a ticker. An empty book with a ticker
+    // has a price, and is partial here as it is in the quote table.
     let pass = d.pass(&[MON.to_string()], block(10, 1), frame, vec![row("bybit", 0.03), row("kraken", 0.0)]).await;
     let s = &pass.snapshots[0];
     assert_eq!(s.partial_venues, ["bybit"]);
