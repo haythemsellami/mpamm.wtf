@@ -307,7 +307,7 @@ export function ExecutionTab() {
       );
     else if (p.base === 'EURW')
       notes.push(
-        `EURW has no exchange book of its own: the ${refName} reference is its EUR/USDT book and assumes 1 EURW = 1 euro, so any gap between the token and the euro shows up in the venues’ bps.`,
+        `EURW has no exchange book of its own: the reference prices it from the ${refName} EUR/USDT book, assuming 1 EURW = 1 euro, so any gap between the token and the euro shows up in the venues’ bps.`,
       );
     const usdBase = cexForBase(p.base) === 'kraken';
     if (p.quoteKind === 'asset') {
