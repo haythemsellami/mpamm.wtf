@@ -11,13 +11,15 @@ use serde_json::Value;
 use super::*;
 
 /// A venue that quotes, after `delay`, every market of its own the frame
-/// has a mid for (as real venues do), filling in full up to $100k; it
+/// has a mid for (as real venues do), filling in full up to `full_to`; it
 /// records what each call saw.
 struct Stub {
     id: &'static str,
     markets: Vec<&'static str>,
     delay: Duration,
     fail: bool,
+    /// The largest size it fills in full.
+    full_to: f64,
     calls: AtomicUsize,
     /// Per call: the block, and the markets it had a mid for.
     seen: parking_lot::Mutex<Vec<(u64, Vec<String>)>>,
@@ -28,11 +30,15 @@ struct Stub {
 
 impl Stub {
     fn new(id: &'static str, markets: &[&'static str], delay_ms: u64, fail: bool) -> Arc<Self> {
+        Self::filling_to(id, markets, delay_ms, fail, 100_000.0)
+    }
+    fn filling_to(id: &'static str, markets: &[&'static str], delay_ms: u64, fail: bool, full_to: f64) -> Arc<Self> {
         Arc::new(Self {
             id,
             markets: markets.to_vec(),
             delay: Duration::from_millis(delay_ms),
             fail,
+            full_to,
             calls: AtomicUsize::new(0),
             seen: parking_lot::Mutex::new(Vec::new()),
             at: parking_lot::Mutex::new(Vec::new()),
@@ -102,7 +108,7 @@ impl Venue for Stub {
                     bid_px: mid * (1.0 - bps / 1e4),
                     ask_px: mid * (1.0 + bps / 1e4),
                     spread_bps: 2.0 * bps,
-                    filled_full: size <= 100_000.0,
+                    filled_full: size <= self.full_to,
                     one_sided: None,
                     fee_bps: 0.0,
                     cex_ask_bps: None,
@@ -221,6 +227,7 @@ fn a_snapshot_goes_out_to_a_hundredth_of_a_bp_and_an_eight_digit_mid() {
         block_hash: None,
         revision: None,
         missing_venues: None,
+        partial_venues: Vec::new(),
         market: MON.into(),
         as_of_block: 7,
         ref_mid,
@@ -255,6 +262,7 @@ fn every_mid_and_bps_goes_out_a_number_of_its_own_size() {
             block_hash: None,
             revision: None,
             missing_venues: None,
+            partial_venues: Vec::new(),
             market: MON.into(),
             as_of_block: 7,
             ref_mid,
@@ -651,6 +659,21 @@ async fn a_late_venue_is_missing_only_from_its_pass() {
     assert_eq!(ids(&s, "venues"), ["fast", "bybit"]);
     assert_eq!(ids(&s, "missingVenues"), ["slow"]);
     assert!(d.view().last_error["slow"].starts_with("late"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_venue_filling_no_size_in_full_is_told_apart_from_one_not_quoting() {
+    let some = Stub::new("some", &[MON], 5, false);
+    let partial = Stub::filling_to("partial", &[MON], 5, false, 0.0);
+    let down = Stub::new("down", &[MON], 5, true);
+    let d = depth(vec![some, partial, down], 150);
+    let rx = d.watch(MON);
+    d.on_executed(block(10, 1));
+    settle().await;
+    let s = json(&rx);
+    assert_eq!(ids(&s, "venues"), ["some", "bybit"], "no curve from partial fills");
+    assert_eq!(ids(&s, "missingVenues"), ["partial", "down"], "both still listed for older pages");
+    assert_eq!(ids(&s, "partialVenues"), ["partial"]);
 }
 
 #[tokio::test(start_paused = true)]

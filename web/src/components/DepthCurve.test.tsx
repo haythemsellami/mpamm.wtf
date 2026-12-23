@@ -11,11 +11,20 @@ const curve = (venueId: string, bidBps?: number, askBps?: number): DepthCurve =>
 });
 
 /** The line above the plot, for these curves with every venue switched on but `off`. */
-function header(curves: DepthCurve[], missingVenues: string[] = [], off: string[] = []): string {
+function header(curves: DepthCurve[], missingVenues: string[] = [], off: string[] = [], partialVenues?: string[]): string {
   const ids = [...curves.map((c) => c.venueId), ...missingVenues].filter((id) => !off.includes(id));
   const html = renderToStaticMarkup(
     <DepthCurveChart
-      snapshot={{ market: 'MON/USDC', asOfBlock: 7, blockHash: '0x01', refMid: 1, ts: Date.now(), venues: curves, missingVenues }}
+      snapshot={{
+        market: 'MON/USDC',
+        asOfBlock: 7,
+        blockHash: '0x01',
+        refMid: 1,
+        ts: Date.now(),
+        venues: curves,
+        missingVenues,
+        partialVenues,
+      }}
       venues={ids.map((id) => ({ id, label: id.toUpperCase(), color: '#000000' }))}
       refName="Bybit"
     />,
@@ -30,6 +39,11 @@ describe('the depth header', () => {
 
   it('names a one-sided venue beyond the frame, but not one with a side in it', () => {
     expect(header([curve('askonly', undefined, 26), curve('skewed', -40, 6)])).toBe('BLOCK 7 · OUTSIDE ±18 BPS ASKONLY');
+  });
+
+  it('calls a venue that fills no size in full partial, not unavailable', () => {
+    expect(header([curve('in', -5, 5)], ['thin', 'dark'], [], ['thin'])).toBe('BLOCK 7 · PARTIAL THIN · UNAVAILABLE DARK');
+    expect(header([curve('in', -5, 5)], ['thin', 'dark'], ['thin'], ['thin'])).toBe('BLOCK 7 · UNAVAILABLE DARK');
   });
 
   it('says nothing of a venue switched off', () => {

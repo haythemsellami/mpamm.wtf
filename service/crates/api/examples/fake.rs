@@ -246,6 +246,7 @@ fn depth(rng: &mut Rng, market: &str, mid: f64, block: u64, now: f64) -> DepthSn
         block_hash: None,
         revision: None,
         missing_venues: None,
+        partial_venues: Vec::new(),
         market: market.into(),
         as_of_block: block,
         ref_mid: mid,

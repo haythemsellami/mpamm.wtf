@@ -50,10 +50,15 @@ export function DepthCurveChart({
 }) {
   const { mobile } = useViewport();
   const stale = useSnapshotStale(snapshot?.ts);
-  const unavailable = (snapshot?.missingVenues ?? []).flatMap((id) => {
-    const venue = venues.find((candidate) => candidate.id === id);
-    return venue ? [venue.label] : [];
-  });
+  const labelsOf = (ids: string[] = []) =>
+    ids.flatMap((id) => {
+      const venue = venues.find((candidate) => candidate.id === id);
+      return venue ? [venue.label] : [];
+    });
+  // PARTIAL as in the quote table, which shows these venues' prices: calling
+  // them unavailable here would contradict it.
+  const partial = labelsOf(snapshot?.partialVenues);
+  const unavailable = labelsOf(snapshot?.missingVenues?.filter((id) => !snapshot.partialVenues?.includes(id)));
   // Legs and legend are derived from ONE pass over the active set, so a venue
   // can never own a chip without a line or a line without a chip. A venue that
   // quotes only beyond the frame has neither: it is named above the plot, or
@@ -150,6 +155,7 @@ export function DepthCurveChart({
       <div data-depth-block={snapshot?.asOfBlock} style={{ fontSize: 9, color: stale ? C.amber : C.dim2, marginBottom: 10 }}>
         {snapshot ? `BLOCK ${snapshot.asOfBlock.toLocaleString()}${stale ? ' · STALE' : ''}` : 'WAITING FOR DEPTH'}
         {!!outside.length && ` · OUTSIDE ±${DEPTH_AX_BPS} BPS ${outside.join(', ')}`}
+        {!!partial.length && ` · PARTIAL ${partial.join(', ')}`}
         {!!unavailable.length && ` · UNAVAILABLE ${unavailable.join(', ')}`}
       </div>
       {/* One row on desktop, exactly as designed. On a phone the legend cannot
