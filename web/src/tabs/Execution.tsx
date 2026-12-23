@@ -419,7 +419,7 @@ export function ExecutionTab() {
           sub={`${pair} · ${sizeLabel(size)} · last 60s${indicative ? ' · indicative reference' : ''}`}
           right={
             <div style={{ fontSize: 9, color: C.faint2 }}>
-              solid = ask · dashed = bid · ★ = tightest · vs CEX = realized buy vs {refName} (+ = worse)
+              solid = ask · dashed = bid · ★ = tightest · vs CEX = realized buy vs {refName} (+ = worse) · LAG = mid delay vs CEX (60s)
             </div>
           }
         />
