@@ -23,7 +23,7 @@ use mpamm_types::{
     fill_log_index, utc_day, DailyVolume, Fill, FillCategory, FillCursor, FillFilter, GasDay, Side, TimeSource,
     VenueDaily, VenueGasDaily, CURVE_OFFSETS_S,
 };
-use rusqlite::{params, types::Value, Connection, OpenFlags, OptionalExtension, Transaction};
+use rusqlite::{params, types::Value, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 
 /// Bumped only for a structural change no additive migration can express.
 pub const SCHEMA_VERSION: &str = "1";
@@ -359,7 +359,12 @@ impl Store {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
+        // Litestream writes to this database too, around each checkpoint. A
+        // transaction that reads before it writes can't wait for that lock
+        // (SQLite refuses it at once, whatever the busy timeout), so each one
+        // takes the write lock as it begins, where the timeout applies.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         conn.pragma_update(None, "journal_mode", "WAL")?;
         // Durable against a crash of the process; a power loss can drop the
         // last commits, and then the cursor drops with them.
