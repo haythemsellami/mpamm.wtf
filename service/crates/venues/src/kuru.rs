@@ -245,7 +245,9 @@ fn walk(levels: impl Iterator<Item = (f64, f64)>, px_mid: f64, base_needed: f64)
         if remaining <= 0.0 {
             break;
         }
-        if (px / px_mid - 1.0).abs() * 1e4 > PER_SIDE_BAND_BPS {
+        // NaN is never in band.
+        let in_band = (px / px_mid - 1.0).abs() * 1e4 <= PER_SIDE_BAND_BPS;
+        if !in_band {
             continue;
         }
         let take = base.min(remaining);
@@ -315,6 +317,11 @@ impl Venue for Kuru {
                 }
                 continue;
             }
+            // Every price and size is divided by these.
+            if c.params.pricePrecision == 0 || c.params.sizePrecision.is_zero() {
+                tracing::warn!(target: "venues", "Kuru v2: book {address} reports a zero precision — skipped");
+                continue;
+            }
             let Some((market, base_tok)) = pair_for(cx.registry, c.base, c.quote) else {
                 tracing::debug!(target: "venues", "Kuru v2: book {address} trades no registered pair — skipped");
                 continue;
@@ -343,7 +350,7 @@ impl Venue for Kuru {
             return Err(e);
         }
         let open = books.iter().filter(|b| b.open).count();
-        let fee = books.first().map_or("?".to_string(), |b| b.fee_bps.to_string());
+        let fee = books.iter().find(|b| b.open).map_or("?".to_string(), |b| b.fee_bps.to_string());
         tracing::info!(target: "venues", "Kuru v2: {open} open book(s), taker fee {fee}bps");
         Ok(())
     }
