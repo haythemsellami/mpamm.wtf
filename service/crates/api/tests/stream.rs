@@ -17,9 +17,9 @@ use common::*;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use indexmap::IndexMap;
-use mpamm_api::testing::{sample_state, FakeSource};
+use mpamm_api::testing::{sample_state, venue, FakeSource};
 use mpamm_api::ApiSource;
-use mpamm_types::{StreamMessage, StreamState, TailStatus};
+use mpamm_types::{StreamMessage, StreamState, TailStatus, VenueKind, VenueRole};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -432,17 +432,26 @@ async fn reads_the_baseline_registry_once_per_publication_across_quote_topics() 
 }
 
 #[tokio::test]
-async fn baseline_rows_go_only_to_baseline_topics() {
+async fn an_opt_in_baselines_rows_go_only_to_baseline_topics() {
     let source = source();
-    source.with(|d| d.quotes.rows.push(row("uniswap", "MON/USDC", 1000.0)));
+    source.with(|d| {
+        let mut kuru = venue("kuru", "Kuru", VenueKind::Clob, VenueRole::Baseline);
+        kuru.default_on = Some(true);
+        d.state.venues.push(kuru);
+        d.quotes.rows.push(row("uniswap", "MON/USDC", 1000.0));
+        d.quotes.rows.push(row("kuru", "MON/USDC", 1000.0));
+    });
     let s = server(source);
     let addr = listen(&s).await;
     let mut c = Client::connect(addr, &[JSON_PROTOCOL]).await;
     let with_baseline = json!({ "channel": "quotes", "market": "MON/USDC", "sizeUsd": 1000, "baseline": true });
     c.subscribe(json!([quotes_topic("MON/USDC", 1000), with_baseline])).await;
     wait_for(|| c.count() == 2).await;
-    let venues = |topic: &str| -> Vec<String> {
-        let f = c.frames().into_iter().find(|f| f["topic"] == topic).unwrap();
+    // A pushed frame is filtered as the first one is.
+    s.source.push(StreamMessage::Quotes(Box::new(s.source.with(|d| d.quotes.clone()))));
+    wait_for(|| c.count() == 4).await;
+    let venues = |topic: &str, nth: usize| -> Vec<String> {
+        let f = c.frames().into_iter().filter(|f| f["topic"] == topic).nth(nth).unwrap();
         f["message"]["data"]["rows"]
             .as_array()
             .unwrap()
@@ -450,8 +459,10 @@ async fn baseline_rows_go_only_to_baseline_topics() {
             .map(|r| r["venueId"].as_str().unwrap().to_string())
             .collect()
     };
-    assert_eq!(venues("quotes:MON/USDC:1000:0"), ["poe"]);
-    assert_eq!(venues("quotes:MON/USDC:1000:1"), ["poe", "uniswap"]);
+    for nth in [0, 1] {
+        assert_eq!(venues("quotes:MON/USDC:1000:0", nth), ["poe", "kuru"]);
+        assert_eq!(venues("quotes:MON/USDC:1000:1", nth), ["poe", "uniswap", "kuru"]);
+    }
 }
 
 #[tokio::test]

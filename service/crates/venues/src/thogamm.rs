@@ -126,6 +126,7 @@ pub fn meta() -> VenueMeta {
              FastLane execution charges; same-block treatment also affects those charges."
                 .into(),
         ),
+        default_on: None,
     }
 }
 

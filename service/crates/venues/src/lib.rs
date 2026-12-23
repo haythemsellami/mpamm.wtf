@@ -9,6 +9,7 @@ pub mod clober;
 pub mod crystal;
 pub mod generations;
 pub mod hanji;
+pub mod kuru;
 pub mod logs;
 pub mod lunarbase;
 pub mod metric;
@@ -37,5 +38,6 @@ pub fn all() -> Vec<Arc<dyn Venue>> {
         Arc::new(woofi::Woofi::default()),
         Arc::new(btr::Btr::default()),
         Arc::new(uniswap::Uniswap::default()),
+        Arc::new(kuru::Kuru::default()),
     ]
 }

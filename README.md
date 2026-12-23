@@ -9,8 +9,8 @@ never a $1 peg.
 
 Tracked across crypto, stablecoin, gold (`XAUt0`), FX (`EURW`), and tokenized-equity
 (`xStocks`) markets for 10 propAMMs (LFJ POE, Clober, Metric, Hanji pAMM Vault, Lunarbase,
-ThogAMM, Capricorn pAMM, Crystal Vault, WOOFi sPMM, and BTR) alongside a Uniswap v4
-baseline. See [`service/crates/venues/src/lib.rs`](service/crates/venues/src/lib.rs) and
+ThogAMM, Capricorn pAMM, Crystal Vault, WOOFi sPMM, and BTR) alongside Uniswap v4 and
+Kuru v2 baselines. See [`service/crates/venues/src/lib.rs`](service/crates/venues/src/lib.rs) and
 [`shared/registry.json`](shared/registry.json) for the live roster.
 
 ![mpamm.wtf — realtime execution comparison](docs/assets/dashboard.png)

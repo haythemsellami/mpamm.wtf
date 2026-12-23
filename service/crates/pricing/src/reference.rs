@@ -58,6 +58,7 @@ pub fn reference_venues(fees: &Fees) -> Vec<VenueMeta> {
         taker_bps: Some(taker_bps),
         since_utc: None,
         quote_note: None,
+        default_on: None,
     };
     vec![
         meta("bybit", "Bybit (Supreme VIP)", "#8A8375", "#B9BCC6", fees.bybit),

@@ -208,6 +208,7 @@ impl Venue for Fake {
             taker_bps: None,
             since_utc: None,
             quote_note: None,
+            default_on: None,
         }]
     }
     async fn discover(&self, _: &ChainCx<'_>) -> Result<(), VenueError> {

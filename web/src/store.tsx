@@ -451,10 +451,10 @@ export function DashboardProvider({
       const next = { ...s.venueToggles };
       let changed = false;
       for (const v of venues) {
-        // baselines (standard-DEX comparison band) default OFF — an opt-in
-        // overlay, per the product decision; everything else defaults on.
+        // baselines (standard-DEX comparison band) default OFF unless the
+        // registry says on, per the product decision; everything else defaults on.
         if (!(v.id in next)) {
-          next[v.id] = chartVenues ? chartVenues.includes(v.id) : v.role !== 'baseline';
+          next[v.id] = chartVenues ? chartVenues.includes(v.id) : v.role !== 'baseline' || !!v.defaultOn;
           changed = true;
         }
       }
@@ -462,7 +462,8 @@ export function DashboardProvider({
     });
   };
 
-  const baselineOn = (state?.venues ?? []).some((v) => v.role === 'baseline' && ui.venueToggles[v.id]);
+  // Only an opt-in baseline moves the quotes topic: a default-on one's rows are on every topic.
+  const baselineOn = (state?.venues ?? []).some((v) => v.role === 'baseline' && !v.defaultOn && ui.venueToggles[v.id]);
 
   // cold start + stream. The snapshot is (re)loaded on mount, on every tab
   // change and on every WS (re)connect, so an initial fetch that races a

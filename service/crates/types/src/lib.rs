@@ -105,6 +105,10 @@ pub struct VenueMeta {
     pub since_utc: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quote_note: Option<String>,
+    /// A baseline drawn without being asked for: its rows go out on every
+    /// quotes topic. Unset, a baseline is opt-in; other roles are always on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_on: Option<bool>,
 }
 
 /// Where a trade's time came from.

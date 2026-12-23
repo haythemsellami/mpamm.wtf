@@ -252,6 +252,7 @@ pub fn meta() -> VenueMeta {
         // The CLOBs' on-chain deploy day.
         since_utc: Some("2026-06-05".into()),
         quote_note: None,
+        default_on: None,
     }
 }
 

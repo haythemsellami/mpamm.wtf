@@ -1015,6 +1015,23 @@ describe('shared rolling statistics', () => {
     expect(bids('venue')).toEqual([3, 1, 2]);
   });
 
+  it('starts with a default-on baseline on, over the topic every viewer has', async () => {
+    window.history.replaceState(null, '', '/');
+    const bootstrap = await vi.mocked(api.fetchMarkets)();
+    bootstrap.state.venues = [
+      { id: 'uni', name: 'Uniswap', kind: 'amm', role: 'baseline', color: { dark: '#fff', light: '#000' } },
+      { id: 'kuru', name: 'Kuru', kind: 'clob', role: 'baseline', defaultOn: true, color: { dark: '#fff', light: '#000' } },
+    ];
+    await mount();
+    const baseline = () => listeners.flatMap((l) => l.topics).flatMap((t) => (t.channel === 'quotes' ? [t.baseline] : []));
+    expect(dashboard.venueToggles).toEqual({ uni: false, kuru: true });
+    expect(baseline()).toEqual([false]);
+    await act(async () => dashboard.toggleVenue('kuru'));
+    expect(baseline()).toEqual([false]);
+    await act(async () => dashboard.toggleVenue('uni'));
+    expect(baseline()).toEqual([true]);
+  });
+
   // The stream's first frame waits for its socket, so blocks quoted after the
   // history was answered reach the page by neither.
   // The service has no frame for block 11, and one answer still ends short:
