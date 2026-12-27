@@ -1,7 +1,8 @@
 import type { CSSProperties, MouseEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { useDashboard, type Tab } from '../store';
 import { LOGO_PURPLE } from '../theme';
-import { STALL_MS, useStalledFor } from '../lib/freshness';
+import { useStalledFor } from '../lib/freshness';
 import { fmtInt, fmtLag } from '../lib/format';
 import { urlForTab } from '../lib/tab-route';
 import { useViewport } from '../lib/viewport';
@@ -28,7 +29,11 @@ function TabLinks({ style }: { style: (on: boolean) => CSSProperties }) {
     const go = (e: MouseEvent) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
-      d.set('tab', id);
+      if (on) return;
+      // The page and its URL first: scrolling before the push would overwrite the
+      // position Back returns to.
+      flushSync(() => d.set('tab', id));
+      window.scrollTo(0, 0);
       // A phone's links come after the page they open: the next Tab must enter it.
       document.querySelector('main')?.focus({ preventScroll: true });
     };
@@ -52,11 +57,22 @@ export function Header({ view, setView }: { view: View; setView: (view: View) =>
   const pro = view === 'pro';
   const exec = d.tab === 'exec';
   const shown = exec ? d.quotes : d.state;
-  const stalledFor = useStalledFor(shown, exec ? STALL_MS : STATE_STALL_MS);
+  // Timed apart: opening another tab must not restart the clock of a frozen chain.
+  const quotesStalledFor = useStalledFor(exec ? d.quotes : null);
+  const stateStalledFor = useStalledFor(d.state, STATE_STALL_MS);
+  const stalledFor = exec ? quotesStalledFor : stateStalledFor;
   const block = shown && shown.block > 0 ? fmtInt(shown.block) : null;
-  // The socket opens before the first block arrives, and has nothing live to show.
+  // The socket opens before the first block or quote arrives, and has nothing live to show.
   const word =
-    d.conn === 'reconnecting' ? 'Reconnecting' : d.conn === 'connecting' || !block ? 'Connecting' : stalledFor ? 'Stalled' : 'Live';
+    d.conn === 'reconnecting'
+      ? 'Reconnecting'
+      : d.conn === 'connecting' || !block
+        ? 'Connecting'
+        : exec && !d.quotesObserved
+          ? 'Waiting for quotes'
+          : stalledFor
+            ? 'Stalled'
+            : 'Live';
   const live = word === 'Live';
 
   // The design draws the healthy feed. Quotes and trades arrive separately, so
@@ -64,7 +80,10 @@ export function Header({ view, setView }: { view: View; setView: (view: View) =>
   // service reports that they trail the chain. A phone has no status in its header.
   const tail = d.state?.tail;
   const notice = [
-    word === 'Stalled' && `No new block for ${stalledFor}s, last block ${block}. The page resumes as soon as blocks arrive.`,
+    word === 'Stalled' &&
+      (exec
+        ? `No new quotes for ${stalledFor}s, last quoted block ${block}. The page resumes as soon as quotes arrive.`
+        : `No new block for ${stalledFor}s, last block ${block}. The page resumes as soon as blocks arrive.`),
     mobile && !live && word !== 'Stalled' && `${word}…`,
     tail &&
       (tail.held
@@ -75,7 +94,7 @@ export function Header({ view, setView }: { view: View; setView: (view: View) =>
     .join(' ');
   // What a screen reader hears: once per change of status, never the counting seconds.
   const announced = [
-    word === 'Stalled' && 'No new blocks.',
+    word === 'Stalled' && (exec ? 'No new quotes.' : 'No new blocks.'),
     word === 'Reconnecting' && 'Reconnecting.',
     tail && (tail.held ? 'Trades, volume and markouts have stopped.' : 'Trades, volume and markouts are behind.'),
   ]

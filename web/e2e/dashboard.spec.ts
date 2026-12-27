@@ -469,8 +469,10 @@ test('?ui=v2 opens the v2 shell: its view, theme and flag survive the tabs and a
   await expect(page.getByRole('button', { name: 'Switch to Light theme' })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(nav).toBeInViewport();
+  await page.evaluate(() => window.scrollTo(0, 600));
   await nav.getByRole('link', { name: 'Markouts' }).click();
   await expect(page).toHaveURL(/\/markouts\?ui=v2$/);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await page.keyboard.press('Tab');
   await expect(page.locator('main :focus')).toHaveCount(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);

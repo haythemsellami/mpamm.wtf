@@ -26,8 +26,8 @@ export function useStalledFor(head: { block: number; revision?: number } | null,
     revision = head?.revision;
   const [seenAt, setSeenAt] = useState<number>();
   useEffect(() => {
-    if (block) setSeenAt(Date.now());
-  }, [stallMs, block, revision]);
+    setSeenAt(block ? Date.now() : undefined);
+  }, [block, revision]);
   const stale = useSnapshotStale(block ? seenAt : undefined, stallMs);
   const [, tick] = useState(0);
   useEffect(() => {
