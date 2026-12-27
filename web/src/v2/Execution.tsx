@@ -50,6 +50,9 @@ const one = (x: number) => x.toFixed(Math.abs(x) >= 99.95 ? 0 : 1);
 const plain = (x: number, digits: number) => x.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const list = (venues: readonly VenueMeta[]) => venues.map(quoterName).join(', ');
 
+/** The markets a propAMM has quoted since the page was loaded: one that skips a poll stays on offer, on every visit to the tab. */
+const quoted = new Set<string>();
+
 /** Every market's quotes at $1k; null until the first answer. */
 function useBoard(every: number): QuoteRow[] | null {
   const [board, setBoard] = useState<QuoteRow[] | null>(null);
@@ -1185,13 +1188,11 @@ export function Execution({ view }: { view: View }) {
     return reference ? [...onchain, reference] : onchain;
   }, [d.displayVenues, d.baselines, quoteMarkets, d.pair, reference]);
   const board = useBoard((pro && !mobile) || pairOf(d.pair)?.quoteKind === 'asset' ? BOARD_POLL_MS : MARKETS_POLL_MS);
-  // The markets to choose from: those a propAMM has quoted since the page opened, so one that
-  // skips a poll doesn't leave the list under the pointer. Until the board answers, those a propAMM has a pool or book for.
-  const quoted = useRef(new Set<string>());
+  // The markets to choose from. Until the board first answers, those a propAMM has a pool or book for.
   const registered = d.state?.markets;
   const markets = useMemo(() => {
-    for (const m of boardSpreads(board ?? [], new Map(d.displayVenues.map((v) => [v.id, v]))).keys()) quoted.current.add(m);
-    const found = quoted.current.size ? quoted.current : new Set(d.displayVenues.flatMap((v) => quoteMarkets?.[v.id] ?? []));
+    for (const m of boardSpreads(board ?? [], new Map(d.displayVenues.map((v) => [v.id, v]))).keys()) quoted.add(m);
+    const found = board || quoted.size ? quoted : new Set(d.displayVenues.flatMap((v) => quoteMarkets?.[v.id] ?? []));
     const some = (registered ?? []).filter((m) => found.has(m) || m === d.pair);
     return some.length ? some : [d.pair];
   }, [board, registered, quoteMarkets, d.displayVenues, d.pair]);
