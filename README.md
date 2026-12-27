@@ -86,7 +86,7 @@ automatically. Start with **[docs/venues.md](docs/venues.md)**.
 | [`web/`](web/) | Vite + React dashboard, unit tests, and Playwright E2E suite |
 | [`shared/`](shared/) | Shared API types and [`registry.json`](shared/registry.json) (compiled into the Rust service and imported by the dashboard) |
 | [`docs/`](docs/) | Architecture, venue guide, deployment, and operations runbooks |
-| [`design/`](design/) | Pixel-level design source for the dashboard |
+| [`design/`](design/) | Design source for the v2 dashboard, Standard and Pro (Claude Design files; start at `Ticket.dc.html`) |
 | [`infra/`](infra/) | Edge cache worker for immutable analytics aggregates |
 
 ## Docs

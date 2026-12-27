@@ -1,4 +1,4 @@
-/** Numeric + string formatting helpers, ported from propAMM.dc.html's DCLogic. */
+/** Numeric + string formatting helpers, ported from the original design's DCLogic. */
 
 export function sgn(x: number, dp = 2): string {
   return (x >= 0 ? '+' : '') + x.toFixed(dp);
