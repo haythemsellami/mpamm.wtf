@@ -86,9 +86,9 @@ function Standard({ d, lb, mobile }: { d: Dash; lb: LeaderboardResponse; mobile:
       .filter((f) => f.usd >= 100)
       .slice(0, 7);
   }, [d.fills, list, lists, moment]);
-  const pick =
-    trades.find((f) => f.id === pickId) ??
-    (trades.length ? trades.reduce((a, b) => (Math.abs(got(b, moment)) > Math.abs(got(a, moment)) ? b : a)) : null);
+  // The largest result opens, and an even one before a trade without any.
+  const weight = (f: Fill) => (markout(f, moment) === null ? -1 : Math.abs(got(f, moment)));
+  const pick = trades.find((f) => f.id === pickId) ?? (trades.length ? trades.reduce((a, b) => (weight(b) > weight(a) ? b : a)) : null);
   const market = pick && atMarket(pick);
   const first = pick ? got(pick, 0) : 0;
 
@@ -315,11 +315,15 @@ function Standard({ d, lb, mobile }: { d: Dash; lb: LeaderboardResponse; mobile:
                   </span>
                 </span>
                 <span style={{ textAlign: 'right' }}>
-                  <span
-                    title={x !== null ? undefined : settled(f, now) ? 'No market price to compare with' : 'No result yet'}
-                    style={{ display: 'block', font: `600 20px ${DISPLAY}`, color: tone(x) }}
-                  >
-                    {x === null ? '—' : gain(x)}
+                  <span style={{ display: 'block', font: `600 20px ${DISPLAY}`, color: tone(x) }}>
+                    {x !== null ? (
+                      gain(x)
+                    ) : (
+                      <>
+                        <span aria-hidden="true">—</span>
+                        <span className="v2-hidden">{settled(f, now) ? 'no price' : 'not yet'}</span>
+                      </>
+                    )}
                   </span>
                   <span style={{ display: 'block', color: 'var(--mut)', fontSize: 14 }}>
                     {f.usd >= 1e4 ? usd(f.usd) : `$${whole(f.usd)}`} trade
