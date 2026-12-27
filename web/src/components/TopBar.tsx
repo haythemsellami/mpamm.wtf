@@ -24,7 +24,7 @@ export function TopBar() {
   const displayed = d.tab === 'exec' ? d.quotes : d.state;
   const monPx = displayed ? displayed.monUsd.toFixed(5) : '—';
   const block = displayed && displayed.block > 0 ? fmtInt(displayed.block) : '—';
-  const stalledFor = useStalledFor(d.tab, d.quotes);
+  const stalledFor = useStalledFor(d.tab === 'exec' ? d.quotes : null);
   const stale = stalledFor > 0;
   const liveColor = d.conn === 'live' ? C.green : d.conn === 'reconnecting' ? C.amber : C.faint;
 

@@ -471,6 +471,8 @@ test('?ui=v2 opens the v2 shell: its view, theme and flag survive the tabs and a
   await expect(nav).toBeInViewport();
   await nav.getByRole('link', { name: 'Markouts' }).click();
   await expect(page).toHaveURL(/\/markouts\?ui=v2$/);
+  await page.keyboard.press('Tab');
+  await expect(page.locator('main :focus')).toHaveCount(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   expect(errors).toEqual([]);
   // The flag is the only way in: the saved view and theme don't bring v2 to v1's address.

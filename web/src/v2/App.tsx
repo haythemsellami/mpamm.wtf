@@ -46,7 +46,10 @@ export default function AppV2() {
     <div style={{ ...PAGE[view], minHeight: '100vh', display: 'flex', flexDirection: 'column', color: 'var(--ink)', lineHeight: 1.4 }}>
       <Header view={view} setView={choose} />
       {/* v1's tabs, in v1's type, until each one's v2 page replaces it */}
-      <main style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: 16, lineHeight: 'normal', color: 'var(--text)' }}>
+      <main
+        tabIndex={-1}
+        style={{ flex: 1, minWidth: 0, outline: 'none', fontFamily: MONO, fontSize: 16, lineHeight: 'normal', color: 'var(--text)' }}
+      >
         {tab === 'exec' && <ExecutionTab />}
         {tab === 'volume' && <VolumeTab />}
         {tab === 'markouts' && <MarkoutsTab />}

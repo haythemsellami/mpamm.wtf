@@ -14,7 +14,8 @@ vi.mock('../lib/viewport', () => ({ useViewport: () => viewport }));
 
 let root: Root, container: HTMLDivElement;
 const render = () => act(async () => root.render(<Header view="standard" setView={() => {}} />));
-const notice = () => container.querySelector('[role="status"]')?.textContent;
+const notice = () => container.querySelector('[data-notice]')?.textContent;
+const announced = () => container.querySelector('[role="status"]')!.textContent;
 beforeEach(() => {
   vi.useFakeTimers();
   Object.assign(dashboard, { tab: 'exec', conn: 'live', quotes: { block: 101 }, state: { block: 99 } });
@@ -34,10 +35,15 @@ it('says Live only while blocks arrive, and counts a stall', async () => {
   await act(async () => vi.advanceTimersByTimeAsync(3_100));
   expect(container.textContent).toContain('Stalled, last block 101');
   expect(notice()).toContain('No new block for 3s');
+  expect(announced()).toBe('No new blocks.');
+  await act(async () => vi.advanceTimersByTimeAsync(1_000));
+  expect(notice()).toContain('No new block for 4s');
+  expect(announced()).toBe('No new blocks.');
   dashboard.quotes = { block: 102 };
   await render();
   expect(container.textContent).toContain('Live at block 102');
   expect(notice()).toBeUndefined();
+  expect(announced()).toBe('');
 });
 
 it('says when trades trail the chain, on a phone too', async () => {
@@ -52,4 +58,20 @@ it('tells a phone, which has no status in its header, that it is reconnecting', 
   viewport.mobile = true;
   await render();
   expect(notice()).toBe('Reconnecting…');
+});
+
+it('is not live before the first block', async () => {
+  dashboard.quotes = { block: 0 };
+  await render();
+  expect(container.textContent).toContain('Connecting');
+  expect(container.textContent).not.toContain('Live');
+});
+
+it('allows the other tabs their slower state frames, then reports the stall beside the trade lag', async () => {
+  Object.assign(dashboard, { tab: 'volume', state: { block: 99, tail: { held: false, block: 42, lagMs: 300_000 } } });
+  await render();
+  await act(async () => vi.advanceTimersByTimeAsync(4_000));
+  expect(container.textContent).toContain('Live at block 99');
+  await act(async () => vi.advanceTimersByTimeAsync(2_000));
+  expect(notice()).toMatch(/^No new block for 6s, last block 99\..* about 5m behind/);
 });

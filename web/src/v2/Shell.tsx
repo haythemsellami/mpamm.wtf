@@ -1,7 +1,7 @@
 import type { CSSProperties, MouseEvent } from 'react';
 import { useDashboard, type Tab } from '../store';
 import { LOGO_PURPLE } from '../theme';
-import { useStalledFor } from '../lib/freshness';
+import { STALL_MS, useStalledFor } from '../lib/freshness';
 import { fmtInt, fmtLag } from '../lib/format';
 import { urlForTab } from '../lib/tab-route';
 import { useViewport } from '../lib/viewport';
@@ -16,6 +16,10 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'leaderboard', label: 'Leaderboard' },
 ];
 
+/** The other tabs read the block from state frames, which come at most once a
+ *  second and were seen 2 s apart: only a longer gap is a stall. */
+const STATE_STALL_MS = 5_000;
+
 /** Real links, so a tab can be opened beside this one; a plain click stays in the app. */
 function TabLinks({ style }: { style: (on: boolean) => CSSProperties }) {
   const d = useDashboard();
@@ -25,9 +29,17 @@ function TabLinks({ style }: { style: (on: boolean) => CSSProperties }) {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
       d.set('tab', id);
+      // A phone's links come after the page they open: the next Tab must enter it.
+      document.querySelector('main')?.focus({ preventScroll: true });
     };
     return (
-      <a key={id} href={urlForTab(id, window.location.search)} aria-current={on ? 'page' : undefined} onClick={go} style={style(on)}>
+      <a
+        key={id}
+        href={urlForTab(id, window.location.search, window.location.hash)}
+        aria-current={on ? 'page' : undefined}
+        onClick={go}
+        style={style(on)}
+      >
         {label}
       </a>
     );
@@ -37,29 +49,38 @@ function TabLinks({ style }: { style: (on: boolean) => CSSProperties }) {
 export function Header({ view, setView }: { view: View; setView: (view: View) => void }) {
   const d = useDashboard();
   const { mobile } = useViewport();
-  const stalledFor = useStalledFor(d.tab, d.quotes);
   const pro = view === 'pro';
-  const shown = d.tab === 'exec' ? d.quotes : d.state;
-  const block = shown && shown.block > 0 ? fmtInt(shown.block) : '—';
-  const live = d.conn === 'live' && !stalledFor;
-  const word = d.conn === 'connecting' ? 'Connecting' : d.conn === 'reconnecting' ? 'Reconnecting' : stalledFor ? 'Stalled' : 'Live';
+  const exec = d.tab === 'exec';
+  const shown = exec ? d.quotes : d.state;
+  const stalledFor = useStalledFor(shown, exec ? STALL_MS : STATE_STALL_MS);
+  const block = shown && shown.block > 0 ? fmtInt(shown.block) : null;
+  // The socket opens before the first block arrives, and has nothing live to show.
+  const word =
+    d.conn === 'reconnecting' ? 'Reconnecting' : d.conn === 'connecting' || !block ? 'Connecting' : stalledFor ? 'Stalled' : 'Live';
+  const live = word === 'Live';
 
   // The design draws the healthy feed. Quotes and trades arrive separately, so
   // "Live" alone would be false about trades, volume and markouts whenever the
   // service reports that they trail the chain. A phone has no status in its header.
   const tail = d.state?.tail;
-  const notice =
-    d.conn !== 'live'
-      ? mobile
-        ? `${word}…`
-        : ''
-      : stalledFor
-        ? `No new block for ${stalledFor}s, last block ${block}. Quotes resume as soon as blocks arrive.`
-        : tail
-          ? tail.held
-            ? `Trades, volume and markouts stopped at block ${fmtInt(tail.block)}, about ${fmtLag(tail.lagMs)} ago. Quotes are live.`
-            : `Trades, volume and markouts are about ${fmtLag(tail.lagMs)} behind and catching up. Quotes are live.`
-          : '';
+  const notice = [
+    word === 'Stalled' && `No new block for ${stalledFor}s, last block ${block}. The page resumes as soon as blocks arrive.`,
+    mobile && !live && word !== 'Stalled' && `${word}…`,
+    tail &&
+      (tail.held
+        ? `Trades, volume and markouts stopped at block ${fmtInt(tail.block)}, about ${fmtLag(tail.lagMs)} ago.`
+        : `Trades, volume and markouts are about ${fmtLag(tail.lagMs)} behind and catching up.`),
+  ]
+    .filter(Boolean)
+    .join(' ');
+  // What a screen reader hears: once per change of status, never the counting seconds.
+  const announced = [
+    word === 'Stalled' && 'No new blocks.',
+    word === 'Reconnecting' && 'Reconnecting.',
+    tail && (tail.held ? 'Trades, volume and markouts have stopped.' : 'Trades, volume and markouts are behind.'),
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const other = pro ? 'Standard' : 'Pro';
   const otherTheme = d.theme === 'dark' ? 'Light' : 'Dark';
@@ -109,8 +130,8 @@ export function Header({ view, setView }: { view: View; setView: (view: View) =>
     </svg>
   );
   const blockNumber = (
-    <span data-quote-block={d.tab === 'exec' ? shown?.block : undefined} style={{ color: pro ? 'var(--ink)' : undefined }}>
-      {block}
+    <span data-quote-block={exec ? shown?.block : undefined} style={{ color: pro ? 'var(--ink)' : undefined }}>
+      {block ?? '—'}
     </span>
   );
 
@@ -195,16 +216,21 @@ export function Header({ view, setView }: { view: View; setView: (view: View) =>
               </>
             ) : (
               <span style={{ marginRight: 10 }}>
-                {live ? 'Live at' : `${word}, last`} block {blockNumber}
+                {live ? 'Live at block ' : word}
+                {!live && block && ', last block '}
+                {block && blockNumber}
               </span>
             )}
             {buttons}
           </div>
         </header>
       )}
+      <span role="status" className="v2-hidden">
+        {announced}
+      </span>
       {notice && (
         <div
-          role="status"
+          data-notice
           style={{
             padding: mobile ? '10px 16px' : pro ? '8px 16px' : '10px 48px',
             background: 'var(--pn)',

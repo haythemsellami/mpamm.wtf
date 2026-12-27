@@ -69,3 +69,12 @@
 :root[data-view='pro'] :is(button, a):focus-visible {
   outline-offset: -2px;
 }
+
+.v2-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
