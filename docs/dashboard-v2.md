@@ -8,8 +8,8 @@ v2 lives in `web/src/v2/` and reads the same store, stream and REST routes as v1
 | --- | --- |
 | The design | Done (#241) |
 | Shared parts: tokens, fonts, header, phone navigation, view and theme switches | Done |
-| Volume | Next |
-| Leaderboard | |
+| Volume | Done |
+| Leaderboard | Next |
 | Markouts | |
 | Execution | |
 | Switch over: v2 for everyone, v1 deleted, tour and browser suite updated | |
