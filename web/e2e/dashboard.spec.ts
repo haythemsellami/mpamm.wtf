@@ -482,3 +482,24 @@ test('?ui=v2 opens the v2 shell: its view, theme and flag survive the tabs and a
   await expect(page.getByRole('button', { name: 'Switch to Standard view' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /VOLUME$/ })).toBeVisible();
 });
+
+test('v2 Volume: a bar narrows the breakdown to its day, and Pro hides a venue from the charts alone', async ({ page }) => {
+  await page.goto('/volume?ui=v2');
+  await expect(page.getByRole('heading', { level: 1, name: /^propAMMs traded \$[\d.]+[kM] in 30 days\.$/ })).toBeVisible();
+  const bars = page.locator('main button[aria-label*=", $"]');
+  await bars.last().click();
+  const picked = (await bars.last().getAttribute('aria-label'))!.split(', ');
+  await expect(page.getByRole('heading', { level: 2, name: picked[0], exact: true })).toBeVisible();
+  await expect(page.getByText(`${picked[1]} in total`)).toBeVisible();
+  await page.getByRole('button', { name: 'Show 30 days' }).click();
+  await expect(page.getByRole('heading', { name: 'Who handled it' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Switch to Pro view' }).click();
+  const total = page.getByRole('row', { name: /^Total/ });
+  const before = await total.innerText();
+  const label = await bars.last().getAttribute('aria-label');
+  await page.getByRole('group', { name: 'Show or hide venues' }).getByRole('button').first().click();
+  await expect(page.getByRole('heading', { name: 'Share of shown venues' })).toBeVisible();
+  await expect(bars.last()).not.toHaveAttribute('aria-label', label!);
+  expect(await total.innerText()).toBe(before);
+});

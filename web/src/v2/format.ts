@@ -1,0 +1,49 @@
+/** v2's numbers and dates, as the design writes them (design/*.dc.html). v1's
+ *  helpers in lib/format.ts carry more digits, for its denser tiles. */
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** `2026-12-26` → `26 Dec`, or `26 Dec 2026`. */
+export function day(iso: string, year = false): string {
+  const [y, m, d] = iso.split('-');
+  return `${Number(d)} ${MONTHS[Number(m) - 1]}${year ? ` ${y}` : ''}`;
+}
+/** `2026-12-26` → `Dec 2026`. */
+export const month = (iso: string): string => `${MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`;
+
+/** `$1.75B`, `$105M`, `$340k`, `$12`: three digits in millions and billions. */
+export function usd(x: number): string {
+  const f = (v: number) => (v >= 99.95 ? v.toFixed(0) : v >= 9.995 ? v.toFixed(1) : v.toFixed(2));
+  if (x >= 999.5e6) return `$${f(x / 1e9)}B`;
+  if (x >= 999.5e3) return `$${f(x / 1e6)}M`;
+  return x >= 999.5 ? `$${Math.round(x / 1e3)}k` : `$${Math.round(x)}`;
+}
+/** A round axis value: `$12M`, `$1.5B`, `$250`. */
+export function usdAxis(x: number): string {
+  if (x >= 1e9) return `$${+(x / 1e9).toFixed(2)}B`;
+  if (x >= 1e6) return `$${+(x / 1e6).toFixed(2)}M`;
+  return x >= 1e3 ? `$${+(x / 1e3).toFixed(1)}k` : `$${+x.toFixed(2)}`;
+}
+/** A count: `4.27M`, `740k`, `7,236`. */
+export function count(x: number): string {
+  if (x >= 999.5e3) return `${(x / 1e6).toFixed(x >= 1e7 ? 1 : 2)}M`;
+  return x >= 1e4 ? `${Math.round(x / 1e3)}k` : Math.round(x).toLocaleString('en-US');
+}
+/** A share in words: `71%`, `under 1%`. */
+export const share = (x: number): string => (x > 0 && x < 0.01 ? 'under 1%' : `${Math.round(x * 100)}%`);
+
+/** `up 294%`, `down 40%`, `up 12 times`, `new`, or nothing when both are zero.
+ *  Less than half a dollar is written `$0`, so it counts as zero here too. */
+export function change(now: number, before: number): string {
+  if (before < 0.5) return now >= 0.5 ? 'new' : '';
+  const p = Math.round((now / before - 1) * 100);
+  if (p === 0) return 'no change';
+  return p > 999 ? `up ${Math.round(now / before)} times` : `${p > 0 ? 'up' : 'down'} ${Math.abs(p)}%`;
+}
+
+/** The round number at or above `max` that an axis ends on. */
+export function niceMax(max: number): number {
+  if (!(max > 0)) return 1;
+  const e = 10 ** Math.floor(Math.log10(max));
+  return ([1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8].find((k) => k * e >= max) ?? 10) * e;
+}
