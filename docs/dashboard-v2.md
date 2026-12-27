@@ -9,8 +9,8 @@ v2 lives in `web/src/v2/` and reads the same store, stream and REST routes as v1
 | The design | Done (#241) |
 | Shared parts: tokens, fonts, header, phone navigation, view and theme switches | Done |
 | Volume | Done |
-| Leaderboard | Next |
-| Markouts | |
+| Leaderboard | Done |
+| Markouts | Next |
 | Execution | |
 | Switch over: v2 for everyone, v1 deleted, tour and browser suite updated | |
 
@@ -56,7 +56,7 @@ To be decided one by one before the switch over: keep, move or drop.
 
 **Leaderboard**
 
-- Links from a trade to the explorer, and its block, age, recipient and token amounts.
+- Links from a trade to the explorer, and its block, age, recipient and token amounts. Pointing at a trade shows its venue, time and hash.
 - P5, P25, P75 and P95 for every row at once. The design draws them as a box and prints them for the selected row.
 - The choice of how many top trades to list.
 - Reading the markout curve's values under the pointer.

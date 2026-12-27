@@ -503,3 +503,30 @@ test('v2 Volume: a bar narrows the breakdown to its day, and Pro hides a venue f
   await expect(bars.last()).not.toHaveAttribute('aria-label', label!);
   expect(await total.innerText()).toBe(before);
 });
+
+test('v2 Leaderboard: opens on 30 days, follows its period and rank, and Pro groups and filters', async ({ page }) => {
+  const asked: string[] = [];
+  page.on('request', (r) => {
+    if (/\/api\/(leaderboard|markout-curves)/.test(r.url())) asked.push(new URL(r.url()).search);
+  });
+  await page.goto('/leaderboard?ui=v2');
+  const title = page.getByRole('heading', { level: 1 });
+  await expect(title).toHaveText(/ in 30 days\.$/);
+  await page.getByRole('button', { name: '7 days', exact: true }).click();
+  await expect(title).toHaveText(/ in 7 days\.$/);
+  await page.getByRole('button', { name: 'Volume', exact: true }).click();
+  await expect(title).toHaveText(/ traded the most, /);
+  const last = page.locator('main button', { hasText: / trades/ }).last();
+  await last.click();
+  await expect(last).toHaveAttribute('aria-pressed', 'true');
+
+  await page.getByRole('button', { name: 'Switch to Pro view' }).click();
+  await expect(page.getByRole('button', { name: '7D', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('columnheader', { name: 'Volume' }).getByRole('button').click();
+  await expect(page.getByRole('columnheader', { name: 'Volume' })).toHaveAttribute('aria-sort', 'descending');
+  await page.getByRole('group', { name: 'Group the table by' }).getByRole('button', { name: 'Came via' }).click();
+  await expect(page.getByRole('columnheader', { name: 'Came via' })).toBeVisible();
+  await page.getByRole('button', { name: 'Reset' }).click();
+  await expect(page.getByRole('columnheader', { name: 'Venue' })).toBeVisible();
+  expect(new Set(asked.filter((q) => q !== '?days=1'))).toEqual(new Set(['?days=30', '?days=7']));
+});
