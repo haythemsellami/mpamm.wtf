@@ -262,7 +262,7 @@ class Component extends DCLogic {
   }
   renderVals() {
     const pro = (this.state.mode ?? this.props.mode) === 'pro', dk = (this.state.theme ?? this.props.theme) === 'dark', d = (this.state.theme ?? this.props.theme) === 'dark';
-    return { lnav: (pro ? (((this.state.theme ?? this.props.theme) === 'dark') ? 'LeaderboardPro' : 'LeaderboardProLight') : (((this.state.theme ?? this.props.theme) === 'dark') ? 'LeaderboardDark' : 'Leaderboard')) + '.dc.html', mnav: (pro ? (dk ? 'MarkoutsPro' : 'MarkoutsProLight') : (dk ? 'MarkoutsDark' : 'Markouts')) + '.dc.html', vnav: (pro ? (d ? 'VolumePro' : 'VolumeProLight') : (d ? 'VolumeDark' : 'Volume')) + '.dc.html', isStd: !pro, isPro: pro, toPro: () => this.setState({ mode: 'pro' }), toStd: () => this.setState({ mode: 'standard' }), std: pro ? {} : this.standardVals(), pro: pro ? this.proVals() : {} };
+    return { lnav: (pro ? (((this.state.theme ?? this.props.theme) === 'dark') ? 'LeaderboardPro' : 'LeaderboardProLight') : (((this.state.theme ?? this.props.theme) === 'dark') ? 'LeaderboardDark' : 'Leaderboard')) + '.dc.html', mnav: (pro ? (dk ? 'MarkoutsPro' : 'MarkoutsProLight') : (dk ? 'MarkoutsDark' : 'Markouts')) + '.dc.html', vnav: (pro ? (d ? 'VolumePro' : 'VolumeProLight') : (d ? 'VolumeDark' : 'Volume')) + '.dc.html', isStd: !pro, isPro: pro, toPro: () => this.setState({ mode: 'pro' }), toStd: () => this.setState({ mode: 'standard', ...(this.state.size === 100000 && { i: 12, size: 10000 }) }), std: pro ? {} : this.standardVals(), pro: pro ? this.proVals() : {} };
   }
 }
 </script>
