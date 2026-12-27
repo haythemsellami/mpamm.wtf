@@ -10,8 +10,8 @@ v2 lives in `web/src/v2/` and reads the same store, stream and REST routes as v1
 | Shared parts: tokens, fonts, header, phone navigation, view and theme switches | Done |
 | Volume | Done |
 | Leaderboard | Done |
-| Markouts | Next |
-| Execution | |
+| Markouts | Done |
+| Execution | Next |
 | Switch over: v2 for everyone, v1 deleted, tour and browser suite updated | |
 
 Until a tab is built, v2 shows v1's tab inside the new header.
@@ -51,6 +51,7 @@ To be decided one by one before the switch over: keep, move or drop.
 **Markouts**
 
 - Links from a trade to the explorer. The design shows the transaction hash as text.
+- Filters that search the last 24 hours on the service. v2 filters the trades it has loaded, and "Load older" fetches 250 more.
 - The $10k, $100k and $500k size filters. The design has $100 and $1k.
 - The rows-per-page choice, and the ≈ mark on pairs with an indicative reference.
 

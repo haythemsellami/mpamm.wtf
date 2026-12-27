@@ -3,9 +3,9 @@ import { TimingOverlay } from '../components/TimingOverlay';
 import { useViewport } from '../lib/viewport';
 import { useDashboard } from '../store';
 import { ExecutionTab } from '../tabs/Execution';
-import { MarkoutsTab } from '../tabs/Markouts';
 import { MONO } from '../theme';
 import { Leaderboard } from './Leaderboard';
+import { Markouts } from './Markouts';
 import { Header, PhoneNav, type View } from './Shell';
 import { Volume } from './Volume';
 import './v2.css';
@@ -56,11 +56,12 @@ export default function AppV2() {
           <Volume view={view} />
         ) : tab === 'leaderboard' ? (
           <Leaderboard view={view} />
+        ) : tab === 'markouts' ? (
+          <Markouts view={view} />
         ) : (
           // v1's tabs, in v1's type, until each one's v2 page replaces it
           <div style={{ fontFamily: MONO, fontSize: 16, lineHeight: 'normal', color: 'var(--text)' }}>
             {tab === 'exec' && <ExecutionTab />}
-            {tab === 'markouts' && <MarkoutsTab />}
           </div>
         )}
       </main>

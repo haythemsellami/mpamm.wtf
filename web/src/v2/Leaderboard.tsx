@@ -8,7 +8,23 @@ import { venueColor } from '../theme';
 import { amount, bps, count, day, gain, money, niceMax, share, tone, usd } from './format';
 import { aheadText, MOMENTS, overTime, venueSide, viaName, type Row } from './leaderboard-model';
 import type { View } from './Shell';
-import { cardStyle, cardTitle, Choice, CLIP, DISPLAY, Figures, GROTESK, Lines, PRO_TITLE, StandardPage, Steps, type Line } from './ui';
+import {
+  Busy,
+  cardStyle,
+  cardTitle,
+  Choice,
+  CLIP,
+  DISPLAY,
+  FactRows,
+  Figures,
+  Filter,
+  GROTESK,
+  Lines,
+  PRO_TITLE,
+  StandardPage,
+  Steps,
+  type Line,
+} from './ui';
 
 type Dash = ReturnType<typeof useDashboard>;
 interface Shared {
@@ -18,6 +34,8 @@ interface Shared {
   color: (r: Pick<Row, 'venue'>) => string;
 }
 
+/** No trade had aged this far: that is not zero. */
+const result = (x: number | null) => (x === null ? 'none' : gain(x));
 const swapsText = (n: number) => n.toLocaleString('en-US');
 
 type Rank = 'pnl' | 'avg' | 'vol';
@@ -205,7 +223,12 @@ function Standard({ d, lb, mobile, color }: Shared) {
             <p aria-live="polite" style={{ margin: '10px 0 18px', fontSize: 18, lineHeight: 1.45 }}>
               {story}
             </p>
-            <Steps steps={MOMENTS.map((m, i) => ({ label: m.text, value: steps[i] }))} height={210} size={14} gap={10} />
+            <Steps
+              steps={MOMENTS.map((m, i) => ({ label: m.text, value: steps[i], text: result(steps[i]) }))}
+              height={210}
+              size={14}
+              gap={10}
+            />
             <div style={{ height: 18 }} />
             {[
               ['Volume', `${usd(pick.vol)}, ${share(pick.vol / vol)} of all`],
@@ -345,50 +368,6 @@ function Spark({ values, color }: { values: readonly number[]; color: string }) 
     <svg viewBox="0 0 90 24" preserveAspectRatio="none" width="100%" height="22" aria-hidden="true" style={{ display: 'block' }}>
       {d.length > 1 && <path d={`M${d.join('L')}`} fill="none" stroke={color} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />}
     </svg>
-  );
-}
-
-function Filter<T extends string>({
-  title,
-  options,
-  value,
-  onChange,
-  mobile,
-  columns = 2,
-}: {
-  title: string;
-  options: readonly (readonly [T, string])[];
-  value: string;
-  onChange: (v: T) => void;
-  mobile: boolean;
-  columns?: number;
-}) {
-  return (
-    <>
-      <span style={{ color: 'var(--mut)', fontSize: 12, marginTop: 6 }}>{title}</span>
-      <div
-        role="group"
-        aria-label={title}
-        style={{ display: 'grid', gridTemplateColumns: `repeat(${columns}, 1fr)`, border: '1px solid var(--ln)' }}
-      >
-        {options.map(([v, text]) => (
-          <button
-            key={v}
-            type="button"
-            aria-pressed={v === value}
-            onClick={() => onChange(v)}
-            style={{
-              minHeight: mobile ? 44 : 32,
-              textAlign: 'center',
-              background: v === value ? 'var(--ac)' : 'transparent',
-              color: v === value ? 'var(--on)' : 'var(--ink)',
-            }}
-          >
-            {text}
-          </button>
-        ))}
-      </div>
-    </>
   );
 }
 
@@ -637,7 +616,11 @@ function Pro({ d, lb, mobile, color }: Shared) {
         <span style={{ color: 'var(--mut)' }}>{window}</span>
       </div>
       <Steps
-        steps={overTime(lb, group.grouping, sel.key, d.venuesById).map((value, i) => ({ label: MOMENTS[i].pro, value }))}
+        steps={overTime(lb, group.grouping, sel.key, d.venuesById).map((value, i) => ({
+          label: MOMENTS[i].pro,
+          value,
+          text: result(value),
+        }))}
         height={140}
         size={12}
         gap={8}
@@ -659,22 +642,7 @@ function Pro({ d, lb, mobile, color }: Shared) {
           </div>
         ))}
       </div>
-      {facts.map(([k, v]) => (
-        <div
-          key={k}
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            gap: 12,
-            minHeight: 28,
-            alignItems: 'center',
-            borderTop: '1px solid var(--ln)',
-          }}
-        >
-          <span style={{ color: 'var(--mut)' }}>{k}</span>
-          <span>{v}</span>
-        </div>
-      ))}
+      <FactRows facts={facts} height={28} />
     </section>
   );
 
@@ -817,7 +785,7 @@ function Pro({ d, lb, mobile, color }: Shared) {
     <div style={{ flex: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'stretch' }}>
       <aside
         aria-label="Grouping and filters"
-        style={{ flex: '1 0 224px', borderRight: '1px solid var(--ln)', display: 'flex', flexDirection: 'column' }}
+        style={{ flex: '1 0 224px', minWidth: 0, borderRight: '1px solid var(--ln)', display: 'flex', flexDirection: 'column' }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 14px', minHeight: 58 }}>
           <h2 style={PRO_TITLE}>Group and filter</h2>
@@ -936,7 +904,7 @@ function Pro({ d, lb, mobile, color }: Shared) {
       </div>
       <aside
         aria-label="Selected row and top trades"
-        style={{ flex: '1 0 336px', borderLeft: '1px solid var(--ln)', display: 'flex', flexDirection: 'column' }}
+        style={{ flex: '1 0 336px', minWidth: 0, borderLeft: '1px solid var(--ln)', display: 'flex', flexDirection: 'column' }}
       >
         {selected}
         {singleTrades}
@@ -951,20 +919,5 @@ export function Leaderboard({ view }: { view: View }) {
   if (!d.lb)
     return <p style={{ margin: 0, padding: mobile || view === 'pro' ? 16 : '28px 48px', color: 'var(--mut)' }}>Loading leaderboard…</p>;
   const shared: Shared = { d, lb: d.lb, mobile, color: ({ venue }) => (venue ? venueColor(venue, d.theme) : 'var(--mut)') };
-  // Until the chosen period arrives the page shows the one before, under its own name.
-  const busy = d.lb.days !== LB_WIN_DAYS[d.lbWin];
-  return (
-    <div
-      aria-busy={busy}
-      style={{
-        flex: 1,
-        display: 'flex',
-        flexDirection: 'column',
-        opacity: busy ? 0.5 : 1,
-        transition: busy ? 'opacity .1s .2s' : undefined,
-      }}
-    >
-      {view === 'pro' ? <Pro {...shared} /> : <Standard {...shared} />}
-    </div>
-  );
+  return <Busy on={d.lb.days !== LB_WIN_DAYS[d.lbWin]}>{view === 'pro' ? <Pro {...shared} /> : <Standard {...shared} />}</Busy>;
 }

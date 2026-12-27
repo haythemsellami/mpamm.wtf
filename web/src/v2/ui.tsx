@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { gain, niceMax, tone } from './format';
+import { niceMax, tone } from './format';
 import type { View } from './Shell';
 
 export const DISPLAY = "'Bricolage Grotesque', sans-serif";
@@ -49,10 +49,10 @@ export function Choice<T extends string | number>({
             color: v === value ? 'var(--on)' : 'var(--ink)',
             whiteSpace: 'nowrap',
             textAlign: 'center',
-            flex: fill ? 1 : undefined,
+            flex: !fill ? undefined : pro ? 1 : '1 1 auto',
             ...(pro
               ? { minHeight: fill ? 46 : 34, padding: fill ? 0 : '0 12px' }
-              : { minHeight: 46, padding: fill ? '0 4px' : '0 22px', borderRadius: 24, fontSize: fill ? 16 : undefined }),
+              : { minHeight: 46, padding: fill ? '0 8px' : '0 22px', borderRadius: 24, fontSize: fill ? 16 : undefined }),
           }}
         >
           {text}
@@ -151,14 +151,9 @@ export function Figures({ mobile, items }: { mobile: boolean; items: readonly (r
   );
 }
 
-/** Pro's selected item: its name, then one ruled line per fact. */
-export function Facts({ name, color, facts }: { name: string; color: string; facts: readonly (readonly [string, string])[] }) {
+export function FactRows({ facts, height }: { facts: readonly (readonly [string, ReactNode])[]; height: number }) {
   return (
-    <div style={{ marginTop: 'auto', borderTop: '1px solid var(--ln)', padding: '14px 16px 16px', background: 'var(--pn)' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 8 }}>
-        <i style={{ width: 10, height: 10, background: color }} />
-        <h2 style={{ margin: 0, font: `600 18px ${GROTESK}` }}>{name}</h2>
-      </div>
+    <>
       {facts.map(([k, v]) => (
         <div
           key={k}
@@ -166,7 +161,7 @@ export function Facts({ name, color, facts }: { name: string; color: string; fac
             display: 'flex',
             justifyContent: 'space-between',
             gap: 12,
-            minHeight: 30,
+            minHeight: height,
             alignItems: 'center',
             borderTop: '1px solid var(--ln)',
           }}
@@ -175,6 +170,19 @@ export function Facts({ name, color, facts }: { name: string; color: string; fac
           <span>{v}</span>
         </div>
       ))}
+    </>
+  );
+}
+
+/** Pro's selected item: its name, then one ruled line per fact. */
+export function Facts({ name, color, facts }: { name: string; color: string; facts: readonly (readonly [string, string])[] }) {
+  return (
+    <div style={{ marginTop: 'auto', borderTop: '1px solid var(--ln)', padding: '14px 16px 16px', background: 'var(--pn)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 8 }}>
+        <i style={{ width: 10, height: 10, background: color }} />
+        <h2 style={{ margin: 0, font: `600 18px ${GROTESK}` }}>{name}</h2>
+      </div>
+      <FactRows facts={facts} height={30} />
     </div>
   );
 }
@@ -201,6 +209,51 @@ export function AxisY({ labels, width, size }: { labels: readonly string[]; widt
   );
 }
 
+/** One of Pro's filters: its name over its options. */
+export function Filter<T extends string>({
+  title,
+  options,
+  value,
+  onChange,
+  mobile,
+  columns = 2,
+}: {
+  title: string;
+  options: readonly (readonly [T, string])[];
+  value: string;
+  onChange: (v: T) => void;
+  mobile: boolean;
+  columns?: number;
+}) {
+  return (
+    <>
+      <span style={{ color: 'var(--mut)', fontSize: 12, marginTop: 6 }}>{title}</span>
+      <div
+        role="group"
+        aria-label={title}
+        style={{ display: 'grid', gridTemplateColumns: `repeat(${columns}, 1fr)`, border: '1px solid var(--ln)' }}
+      >
+        {options.map(([v, text]) => (
+          <button
+            key={v}
+            type="button"
+            aria-pressed={v === value}
+            onClick={() => onChange(v)}
+            style={{
+              minHeight: mobile ? 44 : 32,
+              textAlign: 'center',
+              background: v === value ? 'var(--ac)' : 'transparent',
+              color: v === value ? 'var(--on)' : 'var(--ink)',
+            }}
+          >
+            {text}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
 /** One bar per moment after a trade, up for a gain and down for a loss, all on one scale. */
 export function Steps({
   steps,
@@ -208,25 +261,29 @@ export function Steps({
   size,
   gap,
   on,
+  middle,
 }: {
-  steps: readonly { label: string; value: number | null }[];
-  height: number;
+  steps: readonly { label: string; value: number | null; text: string }[];
+  /** Fills what its column leaves when not given. */
+  height?: number;
   size: number;
   gap: number;
   on?: number;
+  /** Keeps the market price in the middle, whichever way the bars go. */
+  middle?: boolean;
 }) {
   const values = steps.map((s) => s.value ?? 0);
   const max = niceMax(Math.max(0.01, ...values.map(Math.abs)) * 1.02);
-  const down = values.some((x) => x < 0),
-    up = values.some((x) => x > 0) || !down;
+  const down = middle || values.some((x) => x < 0),
+    up = middle || values.some((x) => x > 0) || !down;
   const bar = (x: number): CSSProperties => ({
     display: 'block',
     width: '100%',
     height: x > 0 ? `${Math.max(2, (x / max) * 100)}%` : 0,
   });
   return (
-    <div style={{ height, display: 'flex', gap }}>
-      {steps.map(({ label, value }, i) => (
+    <div style={{ ...(height ? { height } : { flex: 1, minHeight: 210 }), display: 'flex', gap }}>
+      {steps.map(({ label, value, text }, i) => (
         <div key={label} style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', textAlign: 'center' }}>
           <div
             style={{
@@ -235,7 +292,7 @@ export function Steps({
               ...(size > 13 ? { font: `600 17px ${DISPLAY}` } : { fontSize: size, fontWeight: i === on ? 700 : 400 }),
             }}
           >
-            {value === null ? 'none' : gain(value)}
+            {text}
           </div>
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', margin: size > 13 ? '8px 0' : '5px 0' }}>
             <div style={{ flex: `${up ? 1 : 0} 1 0`, display: 'flex', alignItems: 'flex-end', borderBottom: '1px solid var(--mut)' }}>
@@ -382,6 +439,18 @@ export function Lines({
           </span>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** Until the chosen period arrives a page shows the one before, under its own name. A quick answer never dims it. */
+export function Busy({ on, children }: { on: boolean; children: ReactNode }) {
+  return (
+    <div
+      aria-busy={on}
+      style={{ flex: 1, display: 'flex', flexDirection: 'column', opacity: on ? 0.5 : 1, transition: on ? 'opacity .1s .2s' : undefined }}
+    >
+      {children}
     </div>
   );
 }

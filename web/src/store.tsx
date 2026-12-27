@@ -60,6 +60,8 @@ interface UiState {
   mkSide: string;
   mkSize: string;
   mkPaused: boolean;
+  /** the window of `mkLb`; its outliers are the last 24 h whatever it is. */
+  mkWin: string;
   // Volume tab windows — per chart, per the design. The two BAR charts are
   // brush-windowed (start/end = day indexes into d.volume; null = the default
   // trailing six-month window, derived per render so it tracks the newest
@@ -108,7 +110,7 @@ interface Dashboard extends UiState {
   /** server-side aggregates for the CURRENT leaderboard window (lbWin). */
   lb: LeaderboardResponse | null;
   /** the 24h aggregate (outlier feed) — polled while the Markouts tab is open. */
-  lbDay: LeaderboardResponse | null;
+  mkLb: LeaderboardResponse | null;
   /** markout curves for the CURRENT leaderboard window (lbWin). */
   curves: MarkoutCurvesResponse | null;
   /** QUOTE_UPDATE_BURN series — loaded on entering the Volume tab, then kept
@@ -175,6 +177,7 @@ export function DashboardProvider({
     mkSide: 'ALL',
     mkSize: 'ANY',
     mkPaused: false,
+    mkWin: '24H',
     volStart: null,
     volEnd: null,
     burnStart: null,
@@ -206,7 +209,7 @@ export function DashboardProvider({
   const [volume, setVolume] = useState<DailyVolume[]>([]);
   const [fills, setFills] = useState<Fill[]>([]);
   const [lb, setLb] = useState<LeaderboardResponse | null>(null);
-  const [lbDay, setLbDay] = useState<LeaderboardResponse | null>(null);
+  const [mkLb, setMkLb] = useState<LeaderboardResponse | null>(null);
   const [curves, setCurves] = useState<MarkoutCurvesResponse | null>(null);
   const [gas, setGas] = useState<GasResponse | null>(null);
   const [frame, setFrame] = useState(0);
@@ -717,13 +720,13 @@ export function DashboardProvider({
 
   // server-side leaderboard aggregates: fetch on tab entry + window change, then
   // poll every 30s while the tab is open (fills stream live, aggregates don't).
-  const lbDays = LB_WIN_DAYS[ui.lbWin] ?? 1;
+  const mkLbs = LB_WIN_DAYS[ui.lbWin] ?? 1;
   useEffect(() => {
     if (ui.tab !== 'leaderboard') return;
     let on = true;
     const load = () => {
       if (document.hidden) return;
-      fetchLeaderboard(lbDays)
+      fetchLeaderboard(mkLbs)
         .then((d) => {
           if (on) setLb(d);
         })
@@ -739,7 +742,7 @@ export function DashboardProvider({
       clearInterval(id);
       document.removeEventListener('visibilitychange', load);
     };
-  }, [ui.tab, lbDays]);
+  }, [ui.tab, mkLbs]);
   // markout curves: same window, slower poll — the aggregate moves with whole
   // fills aging past +15s, and the server caches it per window anyway.
   useEffect(() => {
@@ -747,7 +750,7 @@ export function DashboardProvider({
     let on = true;
     const load = () => {
       if (document.hidden) return;
-      fetchMarkoutCurves(lbDays)
+      fetchMarkoutCurves(mkLbs)
         .then((d) => {
           if (on) setCurves(d);
         })
@@ -763,16 +766,17 @@ export function DashboardProvider({
       clearInterval(id);
       document.removeEventListener('visibilitychange', load);
     };
-  }, [ui.tab, lbDays]);
-  // the Markouts tab's OUTLIER_FEED reads the 24h aggregate.
+  }, [ui.tab, mkLbs]);
+  // the Markouts tab's own aggregate: its window is not the Leaderboard's.
+  const mkDays = LB_WIN_DAYS[ui.mkWin] ?? 1;
   useEffect(() => {
     if (ui.tab !== 'markouts') return;
     let on = true;
     const load = () => {
       if (document.hidden) return;
-      fetchLeaderboard(1)
+      fetchLeaderboard(mkDays)
         .then((d) => {
-          if (on) setLbDay(d);
+          if (on) setMkLb(d);
         })
         .catch(() => {
           /* retried on the next poll */
@@ -786,7 +790,7 @@ export function DashboardProvider({
       clearInterval(id);
       document.removeEventListener('visibilitychange', load);
     };
-  }, [ui.tab]);
+  }, [ui.tab, mkDays]);
   // Chart buffers and their REST history are needed only on Execution. Entry
   // also re-keys them after pair/registry changes made on another page, and
   // a baseline toggle reloads the history its venues' lines are drawn from.
@@ -844,7 +848,7 @@ export function DashboardProvider({
       volume,
       fills,
       lb,
-      lbDay,
+      mkLb,
       curves,
       gas,
       frame,
@@ -897,7 +901,7 @@ export function DashboardProvider({
       volume,
       fills,
       lb,
-      lbDay,
+      mkLb,
       curves,
       gas,
       frame,

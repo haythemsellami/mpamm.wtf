@@ -530,3 +530,32 @@ test('v2 Leaderboard: opens on 30 days, follows its period and rank, and Pro gro
   await expect(page.getByRole('columnheader', { name: 'Venue' })).toBeVisible();
   expect(new Set(asked.filter((q) => q !== '?days=1'))).toEqual(new Set(['?days=30', '?days=7']));
 });
+
+test('v2 Markouts: Standard explains a trade, and Pro filters, pauses and loads older ones', async ({ page }) => {
+  await page.goto('/markouts?ui=v2');
+  await expect(page.getByRole('heading', { level: 1, name: /^Traders came out .* the market\.$/ })).toBeVisible();
+  await page.getByRole('button', { name: '1 min', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: /^A minute later, traders were .* the market\.$/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Worst', exact: true }).click();
+  await expect(page.getByText(/^Someone (bought|sold) .+ for \$[\d,]+ on .+\.$/)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Switch to Pro view' }).click();
+  await page.getByRole('button', { name: 'Pause', exact: true }).click();
+  const rows = page.locator('main tbody tr');
+  await expect(rows).toHaveCount(12);
+  const newest = await rows.first().innerText();
+  await page.getByRole('button', { name: 'Sells', exact: true }).click();
+  await expect(rows.first().getByRole('cell').nth(2)).toHaveText('Sell');
+  expect(new Set(await rows.locator('td:nth-child(4)').allInnerTexts())).toEqual(new Set(['Sell']));
+  await page.getByRole('button', { name: 'Reset' }).click();
+  expect(await rows.first().innerText()).toBe(newest);
+  await rows.nth(3).getByRole('button').click();
+  await expect(rows.nth(3).getByRole('button')).toHaveAttribute('aria-pressed', 'true');
+
+  const loaded = page.getByText(/^newest [\d,]+ loaded$/);
+  const before = await loaded.innerText();
+  const older = page.getByRole('button', { name: 'Older', exact: true });
+  while (await older.isVisible()) await older.click();
+  await page.getByRole('button', { name: 'Load older' }).click();
+  await expect(loaded).not.toHaveText(before);
+});
