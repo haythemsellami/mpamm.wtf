@@ -29,6 +29,20 @@ export function count(x: number): string {
   if (x >= 999.5e3) return `${(x / 1e6).toFixed(x >= 1e7 ? 1 : 2)}M`;
   return x >= 1e4 ? `${Math.round(x / 1e3)}k` : Math.round(x).toLocaleString('en-US');
 }
+/** An amount without its sign, to the cent when small: `$11k`, `$6,350`, `$302`, `$6.29`. */
+export function money(x: number): string {
+  const a = Math.abs(x);
+  return a >= 9999.5 ? usd(a) : a >= 99.995 ? `$${Math.round(a).toLocaleString('en-US')}` : `$${a.toFixed(2)}`;
+}
+/** A gain or a loss: `+$6,350`, `−$6.29`, `even`. */
+export const gain = (x: number): string => (Math.abs(x) < 0.005 ? 'even' : `${x < 0 ? '−' : '+'}${money(x)}`);
+/** Signed basis points: `+7.3`, `−119`. */
+export const bps = (x: number, digits = Math.abs(x) >= 99.95 ? 0 : 1): string => `${x < 0 ? '−' : '+'}${Math.abs(x).toFixed(digits)}`;
+/** A token amount: `1.13M`, `42k`, `1,250`, `0.0312`. */
+export const amount = (x: number): string => (x >= 1e6 ? `${(x / 1e6).toFixed(2)}M` : x >= 100 ? count(x) : String(+x.toPrecision(3)));
+/** The colour of a gain or a loss. */
+export const tone = (x: number | null): string => (!x ? 'var(--mut)' : x < 0 ? 'var(--no)' : 'var(--ok)');
+
 /** A share in words: `71%`, `under 1%`. */
 export const share = (x: number): string => (x > 0 && x < 0.01 ? 'under 1%' : `${Math.round(x * 100)}%`);
 

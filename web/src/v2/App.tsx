@@ -1,11 +1,11 @@
-import { useLayoutEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useState, type CSSProperties } from 'react';
 import { TimingOverlay } from '../components/TimingOverlay';
 import { useViewport } from '../lib/viewport';
 import { useDashboard } from '../store';
 import { ExecutionTab } from '../tabs/Execution';
-import { LeaderboardTab } from '../tabs/Leaderboard';
 import { MarkoutsTab } from '../tabs/Markouts';
 import { MONO } from '../theme';
+import { Leaderboard } from './Leaderboard';
 import { Header, PhoneNav, type View } from './Shell';
 import { Volume } from './Volume';
 import './v2.css';
@@ -26,13 +26,19 @@ const PAGE: Record<View, CSSProperties> = {
 
 /** The v2 dashboard, opened with `?ui=v2` until it replaces v1 (docs/dashboard-v2.md). */
 export default function AppV2() {
-  const { tab } = useDashboard();
+  const { tab, set } = useDashboard();
   const { mobile } = useViewport();
   const [view, setView] = useState(initialView);
   // The tokens in v2.css are keyed by it; the theme attribute is the store's.
   useLayoutEffect(() => {
     document.documentElement.dataset.view = view;
   }, [view]);
+  // The design opens the leaderboard on 30 days; v1, whose default the store holds, on 24 hours.
+  useEffect(() => {
+    set('lbWin', '30D');
+    // Once: `set` is a new function on every store update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const choose = (next: View) => {
     setView(next);
     try {
@@ -48,12 +54,13 @@ export default function AppV2() {
       <main tabIndex={-1} style={{ flex: 1, minWidth: 0, outline: 'none', display: 'flex', flexDirection: 'column' }}>
         {tab === 'volume' ? (
           <Volume view={view} />
+        ) : tab === 'leaderboard' ? (
+          <Leaderboard view={view} />
         ) : (
           // v1's tabs, in v1's type, until each one's v2 page replaces it
           <div style={{ fontFamily: MONO, fontSize: 16, lineHeight: 'normal', color: 'var(--text)' }}>
             {tab === 'exec' && <ExecutionTab />}
             {tab === 'markouts' && <MarkoutsTab />}
-            {tab === 'leaderboard' && <LeaderboardTab />}
           </div>
         )}
       </main>

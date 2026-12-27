@@ -13,6 +13,7 @@
   --ac: #4f35d2;
   --on: #ffffff;
   --ok: #07694a;
+  --no: #a31b3b;
 }
 :root[data-view='standard'][data-theme='dark'] {
   --bg: #150f2b;
@@ -23,6 +24,7 @@
   --ac: #a797ff;
   --on: #150f2b;
   --ok: #5ad3a5;
+  --no: #ff8fa3;
 }
 :root[data-view='pro'] {
   --bg: #e8e5fb;
@@ -49,6 +51,13 @@
   --no: #ff7a8c;
 }
 
+:root[data-view] summary {
+  cursor: pointer;
+  list-style: none;
+}
+:root[data-view] summary::-webkit-details-marker {
+  display: none;
+}
 :root[data-view] #root {
   padding-bottom: 0;
 }
@@ -62,11 +71,11 @@
 :root[data-view] a:hover {
   color: var(--ac);
 }
-:root[data-view] :is(button, a):focus-visible {
+:root[data-view] :is(button, a, summary):focus-visible {
   outline: 2px solid var(--ac);
   border-radius: 0;
 }
-:root[data-view='pro'] :is(button, a):focus-visible {
+:root[data-view='pro'] :is(button, a, summary):focus-visible {
   outline-offset: -2px;
 }
 

@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
+import { gain, niceMax, tone } from './format';
 import type { View } from './Shell';
 
 export const DISPLAY = "'Bricolage Grotesque', sans-serif";
@@ -102,7 +103,11 @@ export function StandardPage({
         >
           {headline}
         </h1>
-        {sub && <p style={{ margin: 0, fontSize: mobile ? 17 : 20, color: 'var(--mut)' }}>{sub}</p>}
+        {sub && (
+          <p style={{ margin: 0, fontSize: mobile ? 17 : 20, lineHeight: 1.45, color: 'var(--mut)', maxWidth: '80ch', textWrap: 'pretty' }}>
+            {sub}
+          </p>
+        )}
       </section>
       {children}
     </div>
@@ -192,6 +197,191 @@ export function AxisY({ labels, width, size }: { labels: readonly string[]; widt
       {labels.map((t, i) => (
         <span key={i}>{t}</span>
       ))}
+    </div>
+  );
+}
+
+/** One bar per moment after a trade, up for a gain and down for a loss, all on one scale. */
+export function Steps({
+  steps,
+  height,
+  size,
+  gap,
+  on,
+}: {
+  steps: readonly { label: string; value: number | null }[];
+  height: number;
+  size: number;
+  gap: number;
+  on?: number;
+}) {
+  const values = steps.map((s) => s.value ?? 0);
+  const max = niceMax(Math.max(0.01, ...values.map(Math.abs)) * 1.02);
+  const down = values.some((x) => x < 0),
+    up = values.some((x) => x > 0) || !down;
+  const bar = (x: number): CSSProperties => ({
+    display: 'block',
+    width: '100%',
+    height: x > 0 ? `${Math.max(2, (x / max) * 100)}%` : 0,
+  });
+  return (
+    <div style={{ height, display: 'flex', gap }}>
+      {steps.map(({ label, value }, i) => (
+        <div key={label} style={{ flex: '1 1 0', minWidth: 0, display: 'flex', flexDirection: 'column', textAlign: 'center' }}>
+          <div
+            style={{
+              color: tone(value),
+              whiteSpace: 'nowrap',
+              ...(size > 13 ? { font: `600 17px ${DISPLAY}` } : { fontSize: size, fontWeight: i === on ? 700 : 400 }),
+            }}
+          >
+            {value === null ? 'none' : gain(value)}
+          </div>
+          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', margin: size > 13 ? '8px 0' : '5px 0' }}>
+            <div style={{ flex: `${up ? 1 : 0} 1 0`, display: 'flex', alignItems: 'flex-end', borderBottom: '1px solid var(--mut)' }}>
+              <i style={{ ...bar(values[i]), background: tone(value) }} />
+            </div>
+            <div style={{ flex: `${down ? 1 : 0} 1 0` }}>
+              <i style={{ ...bar(-values[i]), background: tone(value) }} />
+            </div>
+          </div>
+          <div style={{ fontSize: size, color: 'var(--mut)' }}>{label}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export interface Line {
+  key: string;
+  name: string;
+  color: string;
+  /** Each point's place across the plot, 0 to 1, and its value. */
+  points: readonly (readonly [x: number, y: number])[];
+  strong?: boolean;
+  dashed?: boolean;
+}
+
+/** Moves labels at least `gap` apart, in percent of the plot, in the order their lines end. */
+export function spread<T extends { y: number }>(labels: readonly T[], gap: number): T[] {
+  const out = labels.map((l) => ({ ...l })).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < out.length; i++) out[i].y = Math.max(out[i].y, out[i - 1].y + gap);
+  if (out.length && out[out.length - 1].y > 100) {
+    out[out.length - 1].y = 100;
+    for (let i = out.length - 2; i >= 0; i--) out[i].y = Math.min(out[i].y, out[i + 1].y - gap);
+  }
+  return out;
+}
+
+/** Lines over round values, each named where it ends. A strong line stands out from the rest. */
+export function Lines({
+  label,
+  lines,
+  ticks,
+  tickText,
+  height,
+  left,
+  right,
+  size,
+  gap,
+  mark,
+  children,
+}: {
+  label: string;
+  lines: readonly Line[];
+  /** Lowest first; the outer two are the plot's edges. */
+  ticks: readonly number[];
+  tickText: (v: number) => string;
+  height: number;
+  left: number;
+  right: number;
+  size: number;
+  gap: number;
+  /** A vertical rule, 0 to 1 across. */
+  mark?: number;
+  children?: ReactNode;
+}) {
+  const lo = ticks[0],
+    hi = ticks[ticks.length - 1];
+  const y = (v: number) => (1 - (v - lo) / (hi - lo || 1)) * 100;
+  const strong = lines.some((l) => l.strong);
+  const dot = size > 13;
+  return (
+    <div style={{ display: 'flex', height, fontSize: size }}>
+      <div style={{ flex: 'none', width: left, position: 'relative', color: 'var(--mut)' }}>
+        {ticks.map((v) => (
+          <span key={v} style={{ position: 'absolute', top: `${y(v)}%`, transform: 'translateY(-50%)', whiteSpace: 'nowrap' }}>
+            {tickText(v)}
+          </span>
+        ))}
+      </div>
+      <div style={{ flex: 1, minWidth: 0, position: 'relative' }}>
+        {ticks.map((v) => (
+          <i
+            key={v}
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              height: 1,
+              top: `${y(v)}%`,
+              background: v === 0 ? 'var(--mut)' : 'var(--ln)',
+            }}
+          />
+        ))}
+        {mark !== undefined && (
+          <i style={{ position: 'absolute', top: 0, bottom: 0, left: `${mark * 100}%`, width: 1, background: 'var(--mut)' }} />
+        )}
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          width="100%"
+          height="100%"
+          role="img"
+          aria-label={label}
+          style={{ position: 'absolute', inset: 0, display: 'block', overflow: 'visible' }}
+        >
+          {lines.map((l) => (
+            <path
+              key={l.key}
+              d={`M${l.points.map(([px, v]) => `${(px * 100).toFixed(2)} ${y(v).toFixed(2)}`).join('L')}`}
+              fill="none"
+              stroke={l.color}
+              strokeWidth={dot ? (l.strong ? 4 : 2) : l.strong ? 3.5 : 1.8}
+              strokeDasharray={l.dashed ? '5 4' : undefined}
+              opacity={!strong || l.strong ? 1 : 0.6}
+              vectorEffect="non-scaling-stroke"
+              strokeLinejoin="round"
+            />
+          ))}
+        </svg>
+        {children}
+      </div>
+      <div style={{ flex: 'none', width: right, position: 'relative' }}>
+        {spread(
+          lines.map((l) => ({ l, y: y(l.points[l.points.length - 1][1]) })),
+          gap,
+        ).map(({ l, y: top }) => (
+          <span
+            key={l.key}
+            title={l.name}
+            style={{
+              position: 'absolute',
+              left: 10,
+              right: 0,
+              top: `${top}%`,
+              transform: 'translateY(-50%)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 7,
+              fontWeight: l.strong ? 700 : 400,
+            }}
+          >
+            <i style={{ flex: 'none', width: 10, height: dot ? 10 : 3, borderRadius: dot ? '50%' : 0, background: l.color }} />
+            <span style={CLIP}>{l.name}</span>
+          </span>
+        ))}
+      </div>
     </div>
   );
 }
