@@ -262,7 +262,7 @@ describe('state and quote history demand', () => {
     },
   );
 
-  it('moves only the quotes topic on a pair, size or baseline change; tabs and reconnects reload the snapshot', async () => {
+  it('moves only the quotes topic on a pair or size change; tabs and reconnects reload the snapshot', async () => {
     window.history.replaceState(null, '', '/');
     const bootstrap = await vi.mocked(api.fetchMarkets)();
     bootstrap.state.venues = [
@@ -272,18 +272,16 @@ describe('state and quote history demand', () => {
     vi.mocked(api.fetchMarkets).mockClear();
     await mount();
     const quoteTopics = () => listeners.flatMap((l) => l.topics).filter((t) => t.channel === 'quotes');
-    expect(quoteTopics()).toEqual([{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: false }]);
+    expect(quoteTopics()).toEqual([{ channel: 'quotes', market: 'MON/USDC', sizeUsd: 1000, baseline: true }]);
     vi.mocked(api.fetchQuoteHistory).mockClear();
     vi.mocked(api.fetchQuoteStats).mockClear();
     await act(async () => dashboard.set('pair', 'BTC/USDC'));
     await act(async () => dashboard.set('size', 100));
-    await act(async () => dashboard.toggleVenue('uni'));
     expect(quoteTopics()).toEqual([{ channel: 'quotes', market: 'BTC/USDC', sizeUsd: 100, baseline: true }]);
     expect(api.fetchMarkets).toHaveBeenCalledTimes(1);
     // one history request per change, never a second from a snapshot reseed
     expect(vi.mocked(api.fetchQuoteHistory).mock.calls).toEqual([
       ['BTC/USDC', 1000],
-      ['BTC/USDC', 100],
       ['BTC/USDC', 100],
     ]);
     expect(vi.mocked(api.fetchQuoteStats).mock.calls).toEqual([
@@ -976,62 +974,6 @@ describe('shared rolling statistics', () => {
     expect(dashboard.series.venue.points.map((point) => point.block)).toEqual([2, 3, 4, 5]);
   });
 
-  it('draws a baseline turned on from the history, over blocks streamed without its rows', async () => {
-    window.history.replaceState(null, '', '/');
-    const bootstrap = await vi.mocked(api.fetchMarkets)();
-    bootstrap.state.venues = [
-      { id: 'venue', name: 'Venue', kind: 'amm', role: 'venue', color: { dark: '#fff', light: '#000' } },
-      { id: 'uni', name: 'Uniswap', kind: 'amm', role: 'baseline', color: { dark: '#fff', light: '#000' } },
-    ];
-    const quote = (block: number, bids: Record<string, number>): QuoteSnapshot => ({
-      ...bootstrap.quotes,
-      block,
-      rows: Object.entries(bids).map(([venueId, bidPx]) => ({
-        venueId,
-        market: 'MON/USDC',
-        sizeUsd: 1000,
-        bidPx,
-        askPx: bidPx + 1,
-        bidBps: 0,
-        askBps: 1,
-        spreadBps: 1,
-        filledFull: true,
-        feeBps: 0,
-        ts: Date.now(),
-      })),
-    });
-    const bids = (id: string) => dashboard.series[id].points.map((point) => point.bid);
-    await mount();
-    await act(async () => message({ ch: 'quotes', data: quote(10, { venue: 1 }) }));
-    await act(async () => message({ ch: 'quotes', data: quote(11, { venue: 2 }) }));
-    vi.mocked(api.fetchQuoteHistory).mockResolvedValue([
-      quote(9, { venue: 3, uni: 4 }),
-      quote(10, { venue: 5, uni: 6 }),
-      quote(11, { uni: 7 }),
-    ]);
-    await act(async () => dashboard.toggleVenue('uni'));
-    expect(bids('uni')).toEqual([4, 6, 7]);
-    // A row the stream did deliver stands.
-    expect(bids('venue')).toEqual([3, 1, 2]);
-  });
-
-  it('starts with a default-on baseline on, over the topic every viewer has', async () => {
-    window.history.replaceState(null, '', '/');
-    const bootstrap = await vi.mocked(api.fetchMarkets)();
-    bootstrap.state.venues = [
-      { id: 'uni', name: 'Uniswap', kind: 'amm', role: 'baseline', color: { dark: '#fff', light: '#000' } },
-      { id: 'kuru', name: 'Kuru', kind: 'clob', role: 'baseline', defaultOn: true, color: { dark: '#fff', light: '#000' } },
-    ];
-    await mount();
-    const baseline = () => listeners.flatMap((l) => l.topics).flatMap((t) => (t.channel === 'quotes' ? [t.baseline] : []));
-    expect(dashboard.venueToggles).toEqual({ uni: false, kuru: true });
-    expect(baseline()).toEqual([false]);
-    await act(async () => dashboard.toggleVenue('kuru'));
-    expect(baseline()).toEqual([false]);
-    await act(async () => dashboard.toggleVenue('uni'));
-    expect(baseline()).toEqual([true]);
-  });
-
   // The stream's first frame waits for its socket, so blocks quoted after the
   // history was answered reach the page by neither.
   // The service has no frame for block 11, and one answer still ends short:
@@ -1069,7 +1011,6 @@ describe('shared rolling statistics', () => {
   it.each([
     ['a pair switch', () => dashboard.set('pair', 'BTC/USDC')],
     ['a size switch', () => dashboard.set('size', 100)],
-    ['a baseline toggle', () => dashboard.toggleVenue('uni')],
     [
       'a drop',
       () => {

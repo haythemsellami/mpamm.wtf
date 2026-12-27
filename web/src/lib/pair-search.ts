@@ -126,3 +126,23 @@ export function searchMarkets(markets: readonly string[], query: string): string
   hits.sort((x, y) => y.score - x.score || x.i - y.i);
   return hits.map((h) => h.market);
 }
+
+export interface PairGroup {
+  base: string;
+  markets: string[];
+}
+
+/** The matching markets grouped by their displayed base token. With a query,
+ *  markets are ranked and groups ordered by their best hit; without one, the
+ *  registry's order. cbBTC and WBTC are separate groups from BTC: they are
+ *  different markets with different references. */
+export function groupPairs(markets: readonly string[], query = ''): PairGroup[] {
+  const groups = new Map<string, string[]>();
+  for (const market of searchMarkets(markets, query)) {
+    const base = market.split('/')[0];
+    const list = groups.get(base);
+    if (list) list.push(market);
+    else groups.set(base, [market]);
+  }
+  return [...groups].map(([base, list]) => ({ base, markets: list }));
+}

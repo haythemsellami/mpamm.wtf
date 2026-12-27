@@ -12,20 +12,19 @@ import {
 const health = async (page: Page) => (await (await page.request.get('/api/health')).json()).stream;
 /** The second fake (playwright.config.ts): every frame at revision 1, as the service serves once a proposal was replaced. */
 const REVISION_1_ORIGIN = 'http://127.0.0.1:8895';
-const QUOTE = /^\d+\.\d\d$/;
-/** What the legend reads for a venue under a crosshair `seconds` back, which stays
- *  on the time under it: a quote, or a dash where the chart draws none. Only once
- *  the stream has drawn a few frames: before the chart first draws, its plot has no
- *  size, and the legend shows the live row. The plot spans the canvas less 10 px on
- *  the left and the price axis on the right (58 px for MON/USDC's prices). */
-const quoteBack = async (page: Page, seconds: number) => {
+/** Whether the chart of the last minute draws a venue `seconds` back. Read once the
+ *  stream has drawn a few frames: before the first, the chart shows the history alone. */
+const drawnBack = async (page: Page, seconds: number) => {
   const block = async () => Number(await page.locator('[data-quote-block]').getAttribute('data-quote-block'));
   await expect(page.locator('[data-quote-block]')).toHaveAttribute('data-quote-block', /^\d+$/);
   const from = await block();
   await expect.poll(block).toBeGreaterThan(from + 3);
-  const chart = (await page.locator('canvas[data-quote]').boundingBox())!;
-  await page.mouse.move(chart.x + 10 + (chart.width - 68) * (1 - seconds / 60), chart.y + chart.height / 2);
-  return page.locator('[data-legend-venue="poe"] > div').nth(1);
+  return page.locator('svg[data-quote]').evaluate((svg: SVGSVGElement, back) => {
+    const { x, width } = svg.viewBox.baseVal,
+      at = x + width - back * 1000;
+    const runs = svg.querySelector('[data-venue="poe"]')!.getAttribute('d')!.split('M').slice(1);
+    return runs.some((run) => Number.parseFloat(run) <= at && at <= Number(run.slice(run.lastIndexOf('H') + 1)));
+  }, seconds);
 };
 /** Opens a tab from the header, or from a phone's bottom bar. */
 const open = (page: Page, tab: string) =>
@@ -50,7 +49,7 @@ for (const [tab, topics] of [
     const quoteHistory = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/quotes/history' && response.ok());
     await open(page, 'Execution');
     await quoteHistory;
-    await expect(page.getByText('ROLLING_STATS', { exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /^Spread range/ })).toBeVisible();
     await expect.poll(async () => (await health(page)).topics).toBe(3);
     const executionRequests = history.length;
     expect(executionRequests).toBeGreaterThan(0);
@@ -77,20 +76,16 @@ test('two browser tabs share one socket, union selections, and keep every dashbo
   context.on('page', (p) => p.on('pageerror', (e) => errors.push(e.message)));
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('/');
-  await expect(page.getByText('ROLLING_STATS', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /^Spread range/ })).toBeVisible();
   await expect.poll(async () => (await health(page)).topics).toBe(3);
   const other = await context.newPage();
   await other.goto('/');
-  await expect(other.getByText('BID_ASK_DEPTH', { exact: true })).toBeVisible();
+  await expect(other.getByRole('heading', { name: 'What each size costs' })).toBeVisible();
   await expect.poll(async () => (await health(page)).connections).toBe(1);
-  await other.getByRole('button', { name: /^Asset pair/ }).click();
-  await other.getByRole('option', { name: 'BTC/USDC', exact: true }).click();
+  await other.getByLabel('Asset').selectOption('BTC');
   await expect.poll(async () => (await health(page)).topics).toBe(5);
-  await other.getByRole('button', { name: /venues$/ }).click();
-  await other.getByRole('option', { name: /Uniswap/i }).click();
-  await expect(other.getByRole('option', { name: /Uniswap/i })).toHaveAttribute('aria-selected', 'true');
-  await other.keyboard.press('Escape');
-  await expect(other.getByText(/Uniswap.*0\.05%/i).first()).toBeVisible();
+  await other.getByRole('button', { name: 'Switch to Pro view' }).click();
+  await expect(other.getByRole('heading', { level: 1, name: 'BTC/USDC' })).toBeVisible();
   await other.getByRole('button', { name: '$100k', exact: true }).click();
   await expect(other.getByRole('button', { name: '$100k', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await other.close();
@@ -134,10 +129,9 @@ test('mobile and browsers without SharedWorker retain live quotes and reconnect 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   await expect.poll(async () => (await health(page)).connections).toBe(1);
-  await page.getByLabel('Asset pair').selectOption('ETH/USDC');
-  await page.getByLabel('Trade size', { exact: true }).selectOption('1000');
-  await expect(page.getByLabel('Asset pair')).toHaveValue('ETH/USDC');
-  await expect(page.getByText('ROLLING_STATS', { exact: true })).toBeVisible();
+  await page.getByLabel('Market').selectOption('ETH/USDC');
+  await expect(page.getByLabel('Market')).toHaveValue('ETH/USDC');
+  await expect(page.getByRole('heading', { name: 'You receive' })).toBeVisible();
   await page.clock.install();
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
@@ -283,16 +277,16 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   await expect
     .poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n')))
     .toBeGreaterThanOrEqual(reference.n);
-  await expect(page.locator('canvas[data-quote]')).toBeVisible();
-  // LAG rides the same statistics: a venue's estimate, a dash without one,
-  // and nothing on the reference's own row.
+  await expect(page.locator('svg[data-quote]')).toBeVisible();
+  await page.getByRole('button', { name: 'Switch to Pro view' }).click();
+  // The lag rides the same statistics: a venue's estimate, and a dash without one.
   const lagMs = (venueId: string) => stats.rows.find((row: { venueId: string }) => row.venueId === venueId)?.lagMs;
   expect([lagMs('poe'), lagMs('clober-vault'), lagMs('metric'), lagMs('bybit')]).toEqual([400, 1300, undefined, undefined]);
-  const lag = (venueId: string) => page.locator(`[data-legend-venue="${venueId}"] [data-lag]`);
-  await expect(lag('poe')).toHaveText('400ms');
-  await expect(lag('clober-vault')).toHaveText('1.3s');
+  const lag = (venueId: string) => page.locator(`[data-stats-venue="${venueId}"] [data-lag]`);
+  await expect(lag('poe')).toHaveText('400');
+  await expect(lag('clober-vault')).toHaveText('1300');
   await expect(lag('metric')).toHaveText('—');
-  await expect(lag('bybit')).toHaveText('');
+  await expect(lag('bybit')).toHaveText('—');
 
   // A new browser context has no local samples or shared worker. It must see
   // the existing server window immediately, rather than start its own count.
@@ -309,42 +303,45 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   await page.screenshot({ path: test.info().outputPath('shared-execution-history.png'), fullPage: true });
 });
 
-test('the venue menu opens on screen wherever the controls row puts its trigger', async ({ page }) => {
+test('a stock token says how its exchange price is converted', async ({ page }) => {
   await page.goto('/');
-  // its own row on phones, beside ASSET and SIZE with and without room to its right, the end of the row on desktop
-  for (const width of [390, 560, 660, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
-    await page.getByRole('button', { name: /venues$/ }).click();
-    await expect(page.getByRole('combobox', { name: 'Filter venues' })).toBeFocused();
-    const menu = (await page.getByRole('listbox', { name: 'Venues' }).boundingBox())!;
-    const view = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scrollX }));
-    // a menu past the right edge scrolls the whole page sideways to show the focused filter
-    expect(view.scrollX, `page scrolled sideways at ${width}px`).toBe(0);
-    expect(menu.x, `menu off the left edge at ${width}px`).toBeGreaterThanOrEqual(0);
-    expect(menu.x + menu.width, `menu off the right edge at ${width}px`).toBeLessThanOrEqual(view.width);
-    await page.keyboard.press('Escape');
-  }
+  await page.getByLabel('Asset').selectOption('SPYx');
+  await expect(
+    page.getByText(/^Kraken includes its [\d.]+ bps taker fee and is converted from USD with the live USDC\/USD mid\./),
+  ).toBeVisible();
 });
 
-test('xStock references show token/USD conversion', async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+test('Execution: Standard answers for a side and a size, and Pro switches market and venue', async ({ page }) => {
   await page.goto('/');
-  await page.getByLabel('Asset pair').selectOption('SPYx/USDC');
-  await expect(page.getByText('Kraken Pro xStocks ($1B+)', { exact: true }).first()).toBeVisible();
-  await expect(page.getByText(/live USDC\/USD mid/)).toBeVisible();
-  await expect(page.getByText(/actual xStock token book on Kraken/)).toBeVisible();
-  await page.screenshot({ path: test.info().outputPath('xstocks-mobile.png'), fullPage: true });
+  const answer = page.getByRole('heading', { level: 1 });
+  await expect(answer).toHaveText(/ gives you [\d,]+ MON\.$/);
+  await expect(page.getByText('best price')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Sell', exact: true }).click();
+  await expect(answer).toHaveText(/ gives you (9\d\d|1,0\d\d)\.\d\d USDC\.$/);
+  await page.getByRole('slider', { name: 'Trade size' }).fill('12');
+  await expect(answer).toHaveText(/ gives you (9,\d\d\d|10,\d\d\d)\.\d\d USDC\.$/);
+  await expect(page.getByRole('heading', { name: 'Sell price, last 60 seconds at $10k' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Switch to Pro view' }).click();
+  await expect(page.getByRole('button', { name: '$10k', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  const bids = page.locator('[data-side="bid"]');
+  const venue = await bids.last().getAttribute('data-venue');
+  await bids.last().click();
+  await expect(page.locator(`[data-side="ask"][data-venue="${venue}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await page.getByLabel('Find a market').fill('eth usdc');
+  await page.getByRole('button', { name: /^ETH\/USDC/ }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'ETH/USDC' })).toBeVisible();
+  await expect(bids.first()).toBeVisible();
 });
 
-test('a venue that misses a block stays greyed with its age, and the timing overlay reports each hop', async ({ page }) => {
+test('a venue that misses a block stays greyed, and the timing overlay reports each hop', async ({ page }) => {
   test.setTimeout(30_000);
   await page.goto('/?timing=1');
   await expect(page.locator('[data-quote-block]')).toBeVisible();
   // The fake skips one venue every sixth block.
+  await page.getByRole('button', { name: 'Switch to Pro view' }).click();
   const late = page.locator('[data-late]').first();
   await expect(late).toBeVisible({ timeout: 15_000 });
-  await expect(late).toContainText('BLK');
-  expect(Number(await late.getAttribute('data-late'))).toBeLessThanOrEqual(3);
   const overlay = page.locator('[data-timing-overlay]');
   await expect(overlay).toBeVisible();
   await expect(overlay.locator('[data-hop="receive → paint"]')).not.toContainText('—', { timeout: 15_000 });
@@ -378,7 +375,7 @@ test('a cold Execution load past a replacement asks once for its history and sta
     .poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n')))
     .toBeGreaterThanOrEqual(n);
   // 20 s back is before the page opened: drawn from the history alone.
-  await expect(await quoteBack(page, 20)).toHaveText(QUOTE);
+  expect(await drawnBack(page, 20)).toBe(true);
   // The stream opened on the same revision and asked for neither again. The
   // statistics poll every 5 s; a second request before then is a duplicate.
   const first = Math.min(...requests.map((r) => r.at));
@@ -392,7 +389,7 @@ test('a cold Execution load past a replacement asks once for its history and sta
   const bare = await context.newPage();
   await bare.route('**/api/quotes/history?*', (route) => route.fulfill({ json: [] }));
   await bare.goto(`${REVISION_1_ORIGIN}/`);
-  await expect(await quoteBack(bare, 20)).toHaveText('—');
+  expect(await drawnBack(bare, 20)).toBe(false);
 });
 
 test('an Execution load draws the blocks quoted while its stream was opening', async ({ context, page }) => {
@@ -407,8 +404,8 @@ test('an Execution load draws the blocks quoted while its stream was opening', a
     ws.connectToServer();
   });
   await page.goto('/');
-  // Two seconds back is amid them: a dash there if they were missed.
-  await expect(await quoteBack(page, 2)).toHaveText(QUOTE);
+  // Two seconds back is amid them: a gap there if they were missed.
+  expect(await drawnBack(page, 2)).toBe(true);
   expect(requests).toHaveLength(2);
 });
 

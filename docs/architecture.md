@@ -504,7 +504,7 @@ The dashboard (`web/`, React) reads only the service's REST routes and stream, a
 
 ### Render rules
 
-- **Late venues:** a venue whose rows are older than the newest quoted block is greyed and labelled "−N blocks". After 3 blocks it is hidden until it quotes again.
+- **Late venues:** a venue whose rows are older than the newest quoted block is greyed. After 3 blocks it is hidden until it quotes again.
 - **Comparisons:** best price, the spread chart, rankings and the CEX columns use only rows from the newest block.
 - **Trades** appear when their block is final, and totals (volume, gas, trade counts) move only then. A number on screen never goes down.
 - **Header:** the block number ticks with each quote frame, with a dot for its commit state. If no new frame arrives for 1 s, a banner says the feed is stalled and how long ago the last block came.

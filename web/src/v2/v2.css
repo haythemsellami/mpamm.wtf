@@ -79,6 +79,65 @@
   outline-offset: -2px;
 }
 
+/* A choice from a long list: the browser's own list, under the design's label. */
+.v2-pick {
+  position: relative;
+  cursor: pointer;
+}
+.v2-pick:focus-within {
+  outline: 2px solid var(--ac);
+}
+.v2-pick select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+  font-size: 16px;
+  color: #1b1237;
+  background: #ffffff;
+}
+
+.v2-size {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  margin: 0;
+  height: 44px;
+  cursor: pointer;
+}
+.v2-size::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--mut);
+}
+.v2-size::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--mut);
+}
+.v2-size::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 28px;
+  height: 28px;
+  margin-top: -12px;
+  border-radius: 50%;
+  background: var(--ac);
+  border: 4px solid var(--pn);
+  box-shadow: 0 0 0 2px var(--ac);
+}
+.v2-size::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--ac);
+  border: 4px solid var(--pn);
+  box-shadow: 0 0 0 2px var(--ac);
+}
+.v2-size:focus-visible {
+  outline: 2px solid var(--ac);
+}
+
 .v2-hidden {
   position: absolute;
   width: 1px;

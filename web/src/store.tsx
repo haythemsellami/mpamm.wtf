@@ -52,9 +52,6 @@ interface UiState {
   theme: Theme;
   pair: string;
   size: number;
-  // per-venue on/off, keyed by VenueMeta.id. Defaults all registry venues on so
-  // the reference benchmark still renders when no propAMM venue has a quote.
-  venueToggles: Record<string, boolean>;
   // markouts
   mkPaused: boolean;
   /** the window of `mkLb`; its outliers are the last 24 h whatever it is. */
@@ -109,7 +106,6 @@ interface Dashboard extends UiState {
   quoteStats: QuoteStatsResponse | null;
   // setters
   set: <K extends keyof UiState>(k: K, v: UiState[K]) => void;
-  toggleVenue: (id: string) => void;
   toggleTheme: () => void;
 }
 
@@ -133,23 +129,13 @@ const mergeState = (prev: MarketState | null, next: StreamState): MarketState | 
   return venues ? { ...next, venues, quoteMarkets: next.quoteMarkets ?? prev?.quoteMarkets } : prev;
 };
 
-/** `chartOnly`: the pop-out window. Runs the exec topics for that one pair without the 5-minute stats poll; `venues` is the
- *  opener's enabled set (`null` = the registry defaults), so the popout opens on the same venues the chart had. */
-export function DashboardProvider({
-  children,
-  chartOnly,
-}: {
-  children: ReactNode;
-  chartOnly?: { pair: string; size: number; venues?: string[] | null };
-}) {
-  const chartVenues = chartOnly?.venues ?? null;
+export function DashboardProvider({ children }: { children: ReactNode }) {
   const [ui, setUi] = useState<UiState>(() => ({
     // size: the opening notional for QUOTE + ROLLING_STATS ($1k, one of SIZES_USD).
-    tab: chartOnly ? 'exec' : initialTab(),
+    tab: initialTab(),
     theme: initialTheme(),
-    pair: chartOnly?.pair ?? 'MON/USDC',
-    size: chartOnly?.size ?? 1000,
-    venueToggles: {},
+    pair: 'MON/USDC',
+    size: 1000,
     mkPaused: false,
     mkWin: '24H',
     lbWin: '30D',
@@ -375,10 +361,8 @@ export function DashboardProvider({
       // at the same block and retain every newer one when rebuilding buffers.
       // Server invalidation already removed replaced descendants. Older
       // revisions may still contain valid ancestors within the chart window.
-      // Frames streamed with the baseline off lack its venues' rows: the
-      // history's go first, as a venue's last row is the one drawn.
       const merged = new Map(hist.map((q) => [q.block, q]));
-      for (const q of recentQuotesRef.current) merged.set(q.block, { ...q, rows: [...(merged.get(q.block)?.rows ?? []), ...q.rows] });
+      for (const q of recentQuotesRef.current) merged.set(q.block, q);
       for (const q of [...merged.values()].sort((a, b) => a.block - b.block)) {
         appendQuoteSnapshot(S, idsRef.current, q, pair, Number(sizeS), QUOTE_WINDOW_MS, QUOTE_SAMPLE_MAX);
       }
@@ -407,36 +391,18 @@ export function DashboardProvider({
     if (to + 1 < from) void seedFromHistory(seedKeyRef.current);
   };
 
-  // adopt a fresh registry: re-key the per-venue buffers and default a toggle for
-  // every registry venue to on the first time we see it. Called on the initial
-  // snapshot and on every `state` stream message, so venues that
-  // appear/disappear at runtime are handled without hardcoding.
+  // adopt a fresh registry: the per-venue buffers are keyed by it. Called on
+  // the initial snapshot and on every `state` stream message that carries one.
   const adoptVenues = (venues: VenueMeta[]) => {
     idsRef.current = venues.map((v) => v.id);
     wake();
-    setUi((s) => {
-      const next = { ...s.venueToggles };
-      let changed = false;
-      for (const v of venues) {
-        // baselines (standard-DEX comparison band) default OFF unless the
-        // registry says on, per the product decision; everything else defaults on.
-        if (!(v.id in next)) {
-          next[v.id] = chartVenues ? chartVenues.includes(v.id) : v.role !== 'baseline' || !!v.defaultOn;
-          changed = true;
-        }
-      }
-      return changed ? { ...s, venueToggles: next } : s;
-    });
   };
-
-  // Only an opt-in baseline moves the quotes topic: a default-on one's rows are on every topic.
-  const baselineOn = (state?.venues ?? []).some((v) => v.role === 'baseline' && !v.defaultOn && ui.venueToggles[v.id]);
 
   // cold start + stream. The snapshot is (re)loaded on mount, on every tab
   // change and on every WS (re)connect, so an initial fetch that races a
   // backend restart is healed, and a reconnect re-syncs history/fills
   // (gap-fill replay). The Execution selection is not part of it: the
-  // snapshot does not depend on pair, size or baseline, so changing one moves
+  // snapshot does not depend on pair or size, so changing one moves
   // only the quotes subscription below.
   useEffect(() => {
     const mounted = { v: true };
@@ -615,7 +581,7 @@ export function DashboardProvider({
     if (ui.tab !== 'exec') return;
     liveFromRef.current = null;
     return connectDashboardStream(
-      [{ channel: 'quotes', market: ui.pair, sizeUsd: ui.size, baseline: baselineOn }],
+      [{ channel: 'quotes', market: ui.pair, sizeUsd: ui.size, baseline: true }],
       (msg) => {
         if (msg.ch !== 'quotes') return;
         // Bootstrap carries the head with empty rows, not an observed quote.
@@ -635,7 +601,7 @@ export function DashboardProvider({
       () => {},
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ui.tab, ui.pair, ui.size, baselineOn]);
+  }, [ui.tab, ui.pair, ui.size]);
 
   // Five-minute statistics belong to the collector, so page visits never
   // reset the window. Poll only the visible selection; a slow response cannot
@@ -646,7 +612,7 @@ export function DashboardProvider({
   // revision is asked for again at once, as the history is.
   useEffect(() => {
     setQuoteStats(null);
-    if (ui.tab !== 'exec' || chartOnly) return;
+    if (ui.tab !== 'exec') return;
     let active = true;
     let loading = false;
     const load = async () => {
@@ -753,14 +719,13 @@ export function DashboardProvider({
     };
   }, [ui.tab, mkDays]);
   // Chart buffers and their REST history are needed only on Execution. Entry
-  // also re-keys them after pair/registry changes made on another page, and
-  // a baseline toggle reloads the history its venues' lines are drawn from.
+  // also re-keys them after pair/registry changes made on another page.
   useEffect(() => {
     if (ui.tab !== 'exec') return;
     reseed();
     setFrame((f) => f + 1);
     /* eslint-disable-next-line */
-  }, [ui.tab, ui.pair, ui.size, baselineOn]);
+  }, [ui.tab, ui.pair, ui.size]);
   // A new registry or quote revision re-keys them too, unless bootstrap, the
   // stream or a merged history has keyed them to it already: a second re-key
   // would throw away a history merged in between and ask for it again.
@@ -823,7 +788,6 @@ export function DashboardProvider({
       series: seriesRef.current,
       quoteStats,
       set: (k, v) => setUi((s) => ({ ...s, [k]: v })),
-      toggleVenue: (id) => setUi((s) => ({ ...s, venueToggles: { ...s.venueToggles, [id]: !s.venueToggles[id] } })),
       toggleTheme: () => {
         const theme: Theme = ui.theme === 'dark' ? 'light' : 'dark';
         // Side effects in the handler — NOT the state updater, which React may
