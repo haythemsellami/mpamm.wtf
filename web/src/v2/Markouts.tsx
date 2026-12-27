@@ -81,8 +81,9 @@ function Standard({ d, lb, mobile }: { d: Dash; lb: LeaderboardResponse; mobile:
   const lists = lb.topSwaps[String(moment)];
   const trades = useMemo(() => {
     if (list !== 'new') return (list === 'best' ? lists?.winners : lists?.losers)?.slice(0, 7) ?? [];
+    // One without a result is listed too, or the newest trade shown might not be the newest.
     return mergeTape(d.fills, [])
-      .filter((f) => f.usd >= 100 && markout(f, moment) !== null)
+      .filter((f) => f.usd >= 100)
       .slice(0, 7);
   }, [d.fills, list, lists, moment]);
   const pick =
@@ -277,7 +278,7 @@ function Standard({ d, lb, mobile }: { d: Dash; lb: LeaderboardResponse; mobile:
           </p>
           {trades.map((f) => {
             const venue = d.venuesById[f.venueId];
-            const x = got(f, moment);
+            const x = markout(f, moment) === null ? null : got(f, moment);
             return (
               <button
                 key={f.id}
@@ -314,7 +315,12 @@ function Standard({ d, lb, mobile }: { d: Dash; lb: LeaderboardResponse; mobile:
                   </span>
                 </span>
                 <span style={{ textAlign: 'right' }}>
-                  <span style={{ display: 'block', font: `600 20px ${DISPLAY}`, color: tone(x) }}>{gain(x)}</span>
+                  <span
+                    title={x !== null ? undefined : settled(f, now) ? 'No market price to compare with' : 'No result yet'}
+                    style={{ display: 'block', font: `600 20px ${DISPLAY}`, color: tone(x) }}
+                  >
+                    {x === null ? '—' : gain(x)}
+                  </span>
                   <span style={{ display: 'block', color: 'var(--mut)', fontSize: 14 }}>
                     {f.usd >= 1e4 ? usd(f.usd) : `$${whole(f.usd)}`} trade
                   </span>
@@ -360,7 +366,7 @@ function Standard({ d, lb, mobile }: { d: Dash; lb: LeaderboardResponse; mobile:
       </section>
       <p style={{ margin: 0, color: 'var(--mut)', lineHeight: 1.5 }}>
         The market price is Bybit’s for MON, Binance’s for BTC and ETH, and Kraken’s for stock tokens. This measure is called a markout.
-        Network fees aren’t counted, and trades with no market price to compare are left out.
+        Network fees aren’t counted, and trades with no market price to compare are left out of the totals.
       </p>
     </StandardPage>
   );
