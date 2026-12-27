@@ -465,8 +465,8 @@ fn the_board_keeps_each_legs_newest_row_and_the_frames_over_the_backgrounds() {
     assert_eq!(b.newest_block, 12);
 }
 
-/// Neither of the board's readers, a topic's snapshot and the full matrix,
-/// serves a row more than `BOARD_MAX_AGE_BLOCKS` (32) behind its newest
+/// None of the board's readers, a topic's snapshot, one size over every
+/// market and the full matrix, serves a row more than `BOARD_MAX_AGE_BLOCKS` (32) behind its newest
 /// block. Row by row: a share whose job fails every time it comes round
 /// leaves its legs behind while the venue's other legs publish.
 #[test]
@@ -483,6 +483,17 @@ fn the_board_serves_no_row_more_than_32_blocks_behind_its_newest() {
     let matrix = || -> Vec<String> {
         e.latest_rows().iter().map(|r| format!("{} {} @{}", r.venue_id, r.market, r.fee_bps)).collect()
     };
+    let at_size = |size: f64| -> Vec<String> {
+        let mut rows: Vec<String> = e
+            .board
+            .read()
+            .at_size(size)
+            .iter()
+            .map(|r| format!("{} {} @{}", r.venue_id, r.market, r.fee_bps))
+            .collect();
+        rows.sort();
+        rows
+    };
     // "v" last published BTC/USDC 33 blocks before the exchange's newest
     // row, and MON/USDC 32.
     put("v", "BTC/USDC", 99);
@@ -491,10 +502,13 @@ fn the_board_serves_no_row_more_than_32_blocks_behind_its_newest() {
     assert!(snapshot("BTC/USDC").is_empty(), "past the bound");
     assert_eq!(snapshot("MON/USDC"), ["v @100"], "at the bound");
     assert_eq!(matrix(), ["bybit ETH/USDC @132", "v MON/USDC @100"]);
+    assert_eq!(at_size(100.0), matrix());
+    assert!(at_size(1000.0).is_empty(), "another size");
     // A block later, the row at the bound is past it.
     put("bybit", "ETH/USDC", 133);
     assert!(snapshot("MON/USDC").is_empty());
     assert_eq!(matrix(), ["bybit ETH/USDC @133"]);
+    assert_eq!(at_size(100.0), matrix());
 }
 
 /// `evm_threads = 6`: 2 fast threads and 3 bulk (and 1 for depth).

@@ -6,6 +6,7 @@ import {
   TOKENS,
   type DepthCurve,
   type DepthSnapshot,
+  type MarketSpreads,
   type QuoteRow,
   type VenueMeta,
 } from '@shared';
@@ -134,11 +135,9 @@ export function inside(quotes: readonly Quote[]): number | null {
 }
 
 /** Each market's tightest propAMM on the whole board, and null for one that is quoted but never on both sides in full. */
-export function boardSpreads(
-  rows: readonly QuoteRow[],
-  venues: ReadonlyMap<string, VenueMeta>,
-): Map<string, { venue: VenueMeta; spread: number } | null> {
-  const out = new Map<string, { venue: VenueMeta; spread: number } | null>();
+export type Spreads = Map<string, { venue: VenueMeta; spread: number } | null>;
+export function boardSpreads(rows: readonly QuoteRow[], venues: ReadonlyMap<string, VenueMeta>): Spreads {
+  const out: Spreads = new Map();
   for (const r of rows) {
     const venue = venues.get(r.venueId);
     if (venue?.role !== 'venue' || !(r.bidPx > 0 || r.askPx > 0)) continue;
@@ -148,6 +147,15 @@ export function boardSpreads(
   }
   return out;
 }
+
+/** The same as the stream sends it, already worked out by the service. */
+export const liveSpreads = (live: MarketSpreads, venues: ReadonlyMap<string, VenueMeta>): Spreads =>
+  new Map(
+    Object.entries(live).map(([market, best]) => {
+      const venue = best && venues.get(best[0]);
+      return [market, venue ? { venue, spread: best[1] } : null];
+    }),
+  );
 
 /** A run of samples as steps, in ms from `base` across and bps above `mid` up (SVG's y grows down, so it is negated). */
 type Step = { from: number; to: number; y: (side: 'bid' | 'ask' | 'mid') => number };

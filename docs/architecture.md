@@ -447,7 +447,7 @@ Trades from before the migrated 31-day window exist only as daily totals. Their 
 
 ## Stream and REST
 
-The service speaks the v2 stream protocol (`mpamm.v2.gzip` / `mpamm.v2.json`). Each topic's message is encoded and gzipped once and the same bytes go to every viewer. One Execution tab (state plus one quotes topic) costs 3.7 KB/s, recorded on 2026-11-29; `crates/api/tests/stream.rs` holds that recording to its byte budget. Its depth chart's topic comes on top: 1.5 to 1.8 KB/s on MON/USDC at 1.57 passes a second, as shipped (*Depth curves*).
+The service speaks the v2 stream protocol (`mpamm.v2.gzip` / `mpamm.v2.json`). Each topic's message is encoded and gzipped once and the same bytes go to every viewer. One Execution tab (state plus one quotes topic) costs 3.7 KB/s, recorded on 2026-11-29; `crates/api/tests/stream.rs` holds that recording to its byte budget. Its depth chart's topic comes on top: 1.5 to 1.8 KB/s on MON/USDC at 1.57 passes a second, as shipped (*Depth curves*). Pro on a desktop adds the spreads topic, about 0.6 KB/s for 111 quoted markets (769 bytes gzipped, sampled 2026-12-27), and in exchange reads the full board from REST (16.8 KB) every minute instead of every 15 seconds.
 
 ### Considered, not adopted: a compact protocol
 
@@ -479,6 +479,7 @@ Decided 2026-11-30: keep the v2 protocol. At 3.7 KB/s per Execution tab nothing 
 | depth | A market's depth curves | On the first block past each `depth_min_interval_ms`, at most a second after the last while blocks come (about every other block, as shipped) |
 | volume | A day's totals whenever blocks add to it (today's, or yesterday's for blocks stamped before midnight), or a resync when closed days changed | On change; once per repair |
 | gas | A day's quote-update gas whenever blocks add to it, as with volume, or a resync when a gas revision re-costed closed days | At most once a second; once per revision |
+| spreads | Each market's tightest propAMM at $1,000 and its spread to 0.1 bps, for Pro's market list: from the board's latest rows, so it asks for no quotes and an unwatched market's can be a few blocks old | On a quote frame, at most once a second, when a figure changed |
 | state | Head, connection state; the venue registry on the first one only | At most once a second |
 
 ### Delivery rules

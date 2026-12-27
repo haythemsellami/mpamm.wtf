@@ -10,6 +10,9 @@
 //! - Today's gas changes with nearly every block, and the burn chart needs
 //!   no more than a second's resolution: a day goes out at once, then at
 //!   most once a second, the latest held back meanwhile.
+//! - The spreads topic is made here, from the source's board as each quote
+//!   frame arrives: at most once a second, and only when a spread changed.
+//!   It asks for no quotes of its own.
 //! - Fills are never compressed, so they cannot reorder behind a compression
 //!   job: a viewer gets them in order, or a resync.
 //! - A subscriber's unsent bytes are bounded. One that falls 256 KB behind is
@@ -23,7 +26,7 @@
 //! one event loop; compression runs on the blocking pool and re-enters the
 //! core when done. Each peer drains its own outbox on its own task.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -34,7 +37,7 @@ use bytes::Bytes;
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use indexmap::{IndexMap, IndexSet};
 use mpamm_registry::Registry;
-use mpamm_types::{QuoteSnapshot, StreamMessage, StreamState, VenueMeta, VenueRole};
+use mpamm_types::{QuoteRow, QuoteSnapshot, StreamMessage, StreamState, VenueMeta, VenueRole};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -52,6 +55,10 @@ pub(crate) const COMPRESS_MIN: usize = 512;
 pub(crate) const STATE_INTERVAL_MS: f64 = 1_000.0;
 /// So do gas days, the last one of each second kept.
 pub(crate) const GAS_INTERVAL_MS: f64 = 1_000.0;
+/// And spreads.
+pub(crate) const SPREADS_INTERVAL_MS: f64 = 1_000.0;
+/// The size whose spreads the market list compares.
+const SPREADS_SIZE_USD: f64 = 1_000.0;
 /// Subscription changes a connection may make per second.
 pub(crate) const MAX_CHANGES_PER_SECOND: u32 = 20;
 const GZIP_LEVEL: u32 = 3;
@@ -293,12 +300,17 @@ impl Outbox {
     }
 }
 
-/// A message on a topic: a stream message, or a depth snapshot carried as
-/// the source serialized it.
+/// Market → its tightest venue and that venue's spread in bps, or null when
+/// it is quoted, but by none on both sides in full.
+type Spreads = BTreeMap<String, Option<(String, f64)>>;
+
+/// A message on a topic: a stream message, a depth snapshot carried as the
+/// source serialized it, or the spreads.
 #[derive(Debug, Clone)]
 pub(crate) enum TopicMessage {
     Stream(StreamMessage),
     Depth(Box<RawValue>),
+    Spreads(Spreads),
 }
 
 impl TopicMessage {
@@ -313,15 +325,17 @@ impl TopicMessage {
 
 impl Serialize for TopicMessage {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        fn on<S: serde::Serializer>(s: S, ch: &str, data: &impl Serialize) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeStruct;
+            let mut m = s.serialize_struct("TopicMessage", 2)?;
+            m.serialize_field("ch", ch)?;
+            m.serialize_field("data", data)?;
+            m.end()
+        }
         match self {
             TopicMessage::Stream(m) => m.serialize(s),
-            TopicMessage::Depth(raw) => {
-                use serde::ser::SerializeStruct;
-                let mut m = s.serialize_struct("TopicMessage", 2)?;
-                m.serialize_field("ch", "depth")?;
-                m.serialize_field("data", raw)?;
-                m.end()
-            }
+            TopicMessage::Depth(raw) => on(s, "depth", raw),
+            TopicMessage::Spreads(spreads) => on(s, "spreads", spreads),
         }
     }
 }
@@ -514,6 +528,30 @@ fn gzip(data: &[u8]) -> std::io::Result<Bytes> {
 fn opt_in_baseline_ids(source: &dyn ApiSource) -> HashSet<String> {
     let opt_in = |v: &VenueMeta| v.role == VenueRole::Baseline && v.default_on != Some(true);
     source.venues().into_iter().filter(opt_in).map(|v| v.id).collect()
+}
+
+/// Each market's tightest venue in `rows`: baselines and exchanges are there
+/// to compare with, and a venue that fills one side or part of the size has
+/// no spread. Rounded to what the list shows, so that a frame where no shown
+/// figure moved is not sent.
+fn spreads(rows: Vec<QuoteRow>, venues: &[VenueMeta]) -> Spreads {
+    let venues: HashSet<&str> = venues.iter().filter(|v| v.role == VenueRole::Venue).map(|v| v.id.as_str()).collect();
+    let mut out = Spreads::new();
+    for r in rows {
+        let (bid, ask) = (r.bid_px > 0.0, r.ask_px > 0.0);
+        if !venues.contains(r.venue_id.as_str()) || !(bid || ask) {
+            continue;
+        }
+        let best = out.entry(r.market).or_default();
+        if bid && ask && r.filled_full && r.one_sided != Some(true) {
+            let this = (r.venue_id, (r.spread_bps * 10.0).round() / 10.0);
+            // The id settles a tie, or it would change with the rows' order.
+            if best.as_ref().is_none_or(|b| this.1.total_cmp(&b.1).then_with(|| this.0.cmp(&b.0)).is_lt()) {
+                *best = Some(this);
+            }
+        }
+    }
+    out
 }
 
 /// What a topic takes of a source message, or nothing. Quote rows are
@@ -710,8 +748,13 @@ impl Core {
                 let json = self.source.depth(market)?;
                 RawValue::from_string(json.to_string()).ok().map(TopicMessage::Depth)
             }
+            StreamTopic::Spreads => Some(self.spreads()),
             StreamTopic::Fill => None,
         }
+    }
+
+    fn spreads(&self) -> TopicMessage {
+        TopicMessage::Spreads(spreads(self.source.board(SPREADS_SIZE_USD), &self.source.venues()))
     }
 
     fn envelope(&self, key: &str, seq: u64, snapshot: bool, message: &TopicMessage) -> String {
@@ -726,6 +769,18 @@ impl Core {
         for key in keys {
             let Some(group) = self.groups.get(&key) else { continue };
             if group.topic == StreamTopic::State && now - group.last_at < STATE_INTERVAL_MS {
+                continue;
+            }
+            if group.topic == StreamTopic::Spreads {
+                if matches!(message, StreamMessage::Quotes(_)) && now - group.last_at >= SPREADS_INTERVAL_MS {
+                    let spreads = self.spreads();
+                    let json = serde_json::to_string(&spreads).unwrap_or_default();
+                    let group = self.groups.get_mut(&key).expect("exists");
+                    if group.last_json.as_deref() != Some(json.as_str()) {
+                        group.last_json = Some(json);
+                        self.publish(&key, spreads);
+                    }
+                }
                 continue;
             }
             if message.channel() != group.topic.channel() {
@@ -1648,6 +1703,58 @@ mod tests {
         peer.subscribe(json!([]));
         other.subscribe(json!([]));
         wait_for(|| source.depth_watchers("MON/USDC") == 0).await;
+    }
+
+    /// The market list's topic: the tightest propAMM of each market at
+    /// $1,000, at most once a second, never the same list twice, and without
+    /// asking for a quote (it would have every block quote every market).
+    #[tokio::test]
+    async fn spreads_name_each_markets_tightest_venue_once_a_second_when_one_changed() {
+        let source = source();
+        let quote = |venue: &str, market: &str, spread: f64| QuoteRow {
+            venue_id: venue.into(),
+            spread_bps: spread,
+            ..row(market, 1000.0)
+        };
+        let set = |poe: f64| {
+            source.with(|d| {
+                d.quotes.rows = vec![
+                    quote("poe", "MON/USDC", poe),
+                    quote("clober", "MON/USDC", 7.0),
+                    // Tighter, but none of them counts: a baseline, an
+                    // exchange, part of the size, another size.
+                    quote("uniswap", "MON/USDC", 1.0),
+                    quote("bybit", "MON/USDC", 0.5),
+                    QuoteRow { filled_full: false, ..quote("clober", "MON/USDC", 2.0) },
+                    QuoteRow { size_usd: 100.0, ..quote("poe", "MON/USDC", 3.0) },
+                    // One side only: quoted, without a spread.
+                    QuoteRow { ask_px: 0.0, one_sided: Some(true), ..quote("poe", "BTC/USDC", 0.0) },
+                    // Not quoted by a propAMM at all.
+                    quote("uniswap", "ETH/USDC", 1.0),
+                ];
+            });
+            StreamMessage::Quotes(Box::new(source.quotes()))
+        };
+        let first = set(5.04);
+        let (gw, now) = clocked(&source);
+        let peer = LocalPeer::new(&gw, false);
+        peer.subscribe(json!([{ "channel": "spreads" }]));
+        gw.on_message(first.clone());
+        gw.on_message(set(9.0));
+        now.fetch_add(999, Ordering::SeqCst);
+        gw.on_message(set(6.0));
+        now.fetch_add(1, Ordering::SeqCst);
+        gw.on_message(set(8.0));
+        // Past the second again, but no shown figure moved.
+        now.fetch_add(1_000, Ordering::SeqCst);
+        gw.on_message(set(8.5));
+        wait_for(|| peer.frames().len() == 3).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let sent: Vec<Value> = peer.frames().iter().map(|f| f["message"].clone()).collect();
+        let list =
+            |venue: &str, bps: f64| json!({ "ch": "spreads", "data": { "MON/USDC": [venue, bps], "BTC/USDC": null } });
+        assert_eq!(sent, [list("poe", 5.0), list("poe", 5.0), list("clober", 7.0)], "the snapshot, then two frames");
+        assert_eq!(source.quote_watchers("MON/USDC", 1000.0), 0);
     }
 
     /// A quote topic's group holds the selection's demand, as depth's does:

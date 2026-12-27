@@ -7,6 +7,7 @@ import { groupPairs } from '../lib/pair-search';
 import { quoteFrameTime, rowMid, windowOf } from '../lib/quote-series';
 import { QuoteClock } from '../lib/quote-viewport';
 import { useDepth } from '../lib/use-depth';
+import { useSpreads } from '../lib/use-spreads';
 import { useViewport } from '../lib/viewport';
 import { useDashboard } from '../store';
 import { venueColor } from '../theme';
@@ -17,6 +18,7 @@ import {
   cost,
   decimals,
   inside,
+  liveSpreads,
   placeNames,
   pxDecimals,
   quoterKind,
@@ -35,6 +37,7 @@ import {
   tracePath,
   type Quote,
   type Side,
+  type Spreads,
 } from './execution-model';
 import { bps } from './format';
 import type { View } from './Shell';
@@ -43,7 +46,7 @@ import { AxisY, cardStyle, cardTitle, Choice, CLIP, DISPLAY, Facts, GROTESK, Lin
 type Dash = ReturnType<typeof useDashboard>;
 const BOARD_SIZE = 1000;
 const BOARD_POLL_MS = 15_000;
-/** Where the board only says which markets are quoted, not at what price. */
+/** Where the board only says which markets are quoted, not at what price, or the stream carries the spreads. */
 const MARKETS_POLL_MS = 60_000;
 
 const one = (x: number) => x.toFixed(Math.abs(x) >= 99.95 ? 0 : 1);
@@ -56,23 +59,22 @@ const quoted = new Set<string>();
 /** Every market's quotes at $1k; null until the first answer. */
 function useBoard(every: number): QuoteRow[] | null {
   const [board, setBoard] = useState<QuoteRow[] | null>(null);
+  const asked = useRef(-Infinity);
   useEffect(() => {
-    let active = true;
     const load = () => {
       if (document.hidden) return;
+      asked.current = Date.now();
       fetchBoard(BOARD_SIZE)
-        .then((rows) => {
-          if (active) setBoard(rows);
-        })
+        .then(setBoard)
         .catch(() => {
           /* retried on the next poll */
         });
     };
-    load();
+    // A change of pace alone asks for nothing the last answer already gave.
+    if (Date.now() - asked.current >= every) load();
     document.addEventListener('visibilitychange', load);
     const id = setInterval(load, every);
     return () => {
-      active = false;
       clearInterval(id);
       document.removeEventListener('visibilitychange', load);
     };
@@ -233,6 +235,7 @@ interface Shared {
   d: Dash;
   depth: DepthSnapshot | null;
   board: QuoteRow[] | null;
+  spreads: Spreads | null;
   mobile: boolean;
   /** Everyone who can quote this market, the exchange last. */
   venues: readonly VenueMeta[];
@@ -714,10 +717,9 @@ function statsOf(d: Dash, venues: readonly VenueMeta[]) {
 }
 
 /** Pro's market list: what is quoted, by asset, with the tightest propAMM's spread. */
-function Markets({ d, board, markets, mobile }: { d: Dash; board: QuoteRow[] | null; markets: readonly string[]; mobile: boolean }) {
+function Markets({ d, spreads, markets, mobile }: { d: Dash; spreads: Spreads | null; markets: readonly string[]; mobile: boolean }) {
   const [query, setQuery] = useState('');
-  const { pair, theme, venuesById } = d;
-  const spreads = useMemo(() => boardSpreads(board ?? [], new Map(Object.entries(venuesById))), [board, venuesById]);
+  const { pair, theme } = d;
   const groups = useMemo(() => groupPairs(markets, query), [markets, query]);
   return (
     <>
@@ -751,7 +753,7 @@ function Markets({ d, board, markets, mobile }: { d: Dash; board: QuoteRow[] | n
             <div key={g.base}>
               <div style={{ padding: '8px 14px 4px', font: `600 13px ${GROTESK}` }}>{g.base}</div>
               {g.markets.map((m) => {
-                const s = spreads.get(m);
+                const s = spreads?.get(m);
                 return (
                   <button
                     key={m}
@@ -784,7 +786,7 @@ function Markets({ d, board, markets, mobile }: { d: Dash; board: QuoteRow[] | n
   );
 }
 
-function Pro({ d, depth, board, mobile, venues, reference, quotes, mid, markets, size, setSize }: Shared) {
+function Pro({ d, depth, spreads, mobile, venues, reference, quotes, mid, markets, size, setSize }: Shared) {
   const [picked, setPicked] = useState<string | null>(null);
   const color = (v: VenueMeta) => venueColor(v, d.theme);
   const sel = quotes.find((q) => q.venue.id === picked) ?? tightest(quotes) ?? (quotes[0] as Quote | undefined);
@@ -1038,7 +1040,7 @@ function Pro({ d, depth, board, mobile, venues, reference, quotes, mid, markets,
         aria-label="Markets"
         style={{ flex: '1 0 224px', minWidth: 0, borderRight: '1px solid var(--ln)', display: 'flex', flexDirection: 'column' }}
       >
-        <Markets d={d} board={board} markets={markets} mobile={mobile} />
+        <Markets d={d} spreads={spreads} markets={markets} mobile={mobile} />
       </aside>
       <div style={{ flex: '999 1 640px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <section style={{ borderBottom: '1px solid var(--ln)' }}>
@@ -1187,15 +1189,21 @@ export function Execution({ view }: { view: View }) {
     const onchain = [...d.displayVenues, ...d.baselines].filter((v) => quoteMarkets?.[v.id]?.includes(d.pair) ?? true);
     return reference ? [...onchain, reference] : onchain;
   }, [d.displayVenues, d.baselines, quoteMarkets, d.pair, reference]);
-  const board = useBoard((pro && !mobile) || pairOf(d.pair)?.quoteKind === 'asset' ? BOARD_POLL_MS : MARKETS_POLL_MS);
-  // The markets to choose from. Until the board first answers, those a propAMM has a pool or book for.
+  const listed = pro && !mobile;
+  const live = useSpreads(listed);
+  const board = useBoard((listed && !live) || pairOf(d.pair)?.quoteKind === 'asset' ? BOARD_POLL_MS : MARKETS_POLL_MS);
+  const spreads = useMemo(() => {
+    const byId = new Map(d.displayVenues.map((v) => [v.id, v]));
+    return live ? liveSpreads(live, byId) : board && boardSpreads(board, byId);
+  }, [live, board, d.displayVenues]);
+  // The markets to choose from. Until the first answer, those a propAMM has a pool or book for.
   const registered = d.state?.markets;
   const markets = useMemo(() => {
-    for (const m of boardSpreads(board ?? [], new Map(d.displayVenues.map((v) => [v.id, v]))).keys()) quoted.add(m);
-    const found = board || quoted.size ? quoted : new Set(d.displayVenues.flatMap((v) => quoteMarkets?.[v.id] ?? []));
+    for (const m of spreads?.keys() ?? []) quoted.add(m);
+    const found = spreads || quoted.size ? quoted : new Set(d.displayVenues.flatMap((v) => quoteMarkets?.[v.id] ?? []));
     const some = (registered ?? []).filter((m) => found.has(m) || m === d.pair);
     return some.length ? some : [d.pair];
-  }, [board, registered, quoteMarkets, d.displayVenues, d.pair]);
+  }, [spreads, registered, quoteMarkets, d.displayVenues, d.pair]);
 
   const quotes = quotesOf(venues, d.quotes?.rows ?? [], d.late, d.pair, d.size);
   const mid = (quotes[0] && rowMid(quotes[0].row)) ?? null;
@@ -1203,6 +1211,7 @@ export function Execution({ view }: { view: View }) {
     d,
     depth,
     board,
+    spreads,
     mobile,
     venues,
     reference,

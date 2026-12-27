@@ -3,7 +3,7 @@ import type { StreamTopic } from '@shared';
 import { COMPACT_QUOTE_SCALE, fillCursor, type FillCursor } from '@shared';
 import type {
   MarketsResponse,
-  StreamMessage,
+  TopicMessage,
   DepthSnapshot,
   Fill,
   QuoteRow,
@@ -165,18 +165,12 @@ export async function fetchMarkoutCurves(days: number): Promise<MarkoutCurvesRes
 /** Page-scoped stream, shared across components and visible browser tabs. */
 export function connectDashboardStream(
   topics: StreamTopic[],
-  onMsg: (message: StreamMessage) => void,
+  onMsg: (message: TopicMessage) => void,
   onState: (state: 'live' | 'reconnecting') => void,
 ): () => void {
   let dispose: (() => void) | undefined;
   const open = () => {
-    dispose ??= subscribeTopics(
-      topics,
-      (m) => {
-        if (m.ch !== 'depth') onMsg(m);
-      },
-      onState,
-    );
+    dispose ??= subscribeTopics(topics, onMsg, onState);
   };
   open();
   const gate = whileVisible(() => {

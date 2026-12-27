@@ -27,7 +27,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use mpamm_types::{
     CompactQuoteHistory, DailyVolume, Fill, FillCursor, FillFilter, GasResponse, LeaderboardResponse, MarketState,
-    MarkoutCurvesResponse, QuoteSnapshot, QuoteStatsResponse, StreamMessage, VenueMeta,
+    MarkoutCurvesResponse, QuoteRow, QuoteSnapshot, QuoteStatsResponse, StreamMessage, VenueMeta,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -103,6 +103,12 @@ pub trait ApiSource: Send + Sync + 'static {
     /// an empty point. The newest frame by default.
     fn quote_snapshot(&self, _market: &str, _size_usd: f64) -> QuoteSnapshot {
         self.quotes()
+    }
+
+    /// Every venue's latest rows at one size, over every market, in no
+    /// particular order: what the spreads topic is made from.
+    fn board(&self, size_usd: f64) -> Vec<QuoteRow> {
+        self.quotes().rows.into_iter().filter(|r| r.size_usd == size_usd).collect()
     }
 
     /// A complete matrix for `/api/quotes` and `/api/markets`. An error
