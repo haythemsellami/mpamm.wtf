@@ -1,12 +1,9 @@
-import { useSnapshotStale } from '../lib/freshness';
+import { useStalledFor } from '../lib/freshness';
 import { useEffect, useState } from 'react';
 import { C, SANS, LOGO_PURPLE } from '../theme';
 import { useDashboard, type Tab } from '../store';
 import { useViewport } from '../lib/viewport';
 import { clockSec, fmtInt, fmtLag } from '../lib/format';
-
-/** No new quote frame for this long: the feed is stalled. */
-export const STALL_MS = 1_000;
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'exec', label: 'EXECUTION' },
@@ -27,15 +24,8 @@ export function TopBar() {
   const displayed = d.tab === 'exec' ? d.quotes : d.state;
   const monPx = displayed ? displayed.monUsd.toFixed(5) : '—';
   const block = displayed && displayed.block > 0 ? fmtInt(displayed.block) : '—';
-  // When THIS browser last saw a new quote frame: the stall check never
-  // compares the server's clock with the viewer's. No new block for 1 s (a
-  // block is ~0.4 s) is a stalled feed (docs/architecture.md → Render rules).
-  const [seenAt, setSeenAt] = useState<number>();
-  useEffect(() => {
-    if (d.tab === 'exec' && d.quotes) setSeenAt(Date.now());
-  }, [d.tab, d.quotes?.block, d.quotes?.revision]); // eslint-disable-line react-hooks/exhaustive-deps
-  const stale = useSnapshotStale(d.tab === 'exec' ? seenAt : undefined, STALL_MS);
-  const stalledFor = stale && seenAt ? Math.max(1, Math.floor((Date.now() - seenAt) / 1000)) : 0;
+  const stalledFor = useStalledFor(d.tab, d.quotes);
+  const stale = stalledFor > 0;
   const liveColor = d.conn === 'live' ? C.green : d.conn === 'reconnecting' ? C.amber : C.faint;
 
   // RPC failover health (live source only — sim has no RPC, chip hidden).
