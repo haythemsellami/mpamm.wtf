@@ -56,36 +56,14 @@ interface UiState {
   // the reference benchmark still renders when no propAMM venue has a quote.
   venueToggles: Record<string, boolean>;
   // markouts
-  mkProto: string;
-  mkSide: string;
-  mkSize: string;
   mkPaused: boolean;
   /** the window of `mkLb`; its outliers are the last 24 h whatever it is. */
   mkWin: string;
-  // Volume tab windows — per chart, per the design. The two BAR charts are
-  // brush-windowed (start/end = day indexes into d.volume; null = the default
-  // trailing six-month window, derived per render so it tracks the newest
-  // day), each with its own independent brush. The three date-windowed
-  // charts own from→to ISO pairs (null = that bound open ⇒ full range).
-  // Granularities re-bucket the two bar charts ('D'|'W'|'M').
-  volStart: number | null;
-  volEnd: number | null;
-  burnStart: number | null;
-  burnEnd: number | null;
-  volGran: string;
-  burnGran: string;
-  cumFrom: string | null;
-  cumTo: string | null;
-  msFrom: string | null;
-  msTo: string | null;
-  brkFrom: string | null;
-  brkTo: string | null;
   // leaderboard
   lbWin: string;
   lbGroup: string;
   lbHz: string;
   lbWinners: boolean;
-  lbTop: number;
   // markout curve filters (Leaderboard tab; window follows lbWin)
   cvFlow: string;
   cvRoute: string;
@@ -133,7 +111,6 @@ interface Dashboard extends UiState {
   set: <K extends keyof UiState>(k: K, v: UiState[K]) => void;
   toggleVenue: (id: string) => void;
   toggleTheme: () => void;
-  resetLb: () => void;
 }
 
 const Ctx = createContext<Dashboard | null>(null);
@@ -173,28 +150,12 @@ export function DashboardProvider({
     pair: chartOnly?.pair ?? 'MON/USDC',
     size: chartOnly?.size ?? 1000,
     venueToggles: {},
-    mkProto: 'ALL',
-    mkSide: 'ALL',
-    mkSize: 'ANY',
     mkPaused: false,
     mkWin: '24H',
-    volStart: null,
-    volEnd: null,
-    burnStart: null,
-    burnEnd: null,
-    volGran: 'D',
-    burnGran: 'D',
-    cumFrom: null,
-    cumTo: null,
-    msFrom: null,
-    msTo: null,
-    brkFrom: null,
-    brkTo: null,
-    lbWin: '24H',
+    lbWin: '30D',
     lbGroup: 'PROTOCOL',
     lbHz: 'T+0S',
     lbWinners: true,
-    lbTop: 25,
     cvFlow: 'ALL',
     cvRoute: 'ALL',
     cvEntry: 'ALL',
@@ -878,18 +839,6 @@ export function DashboardProvider({
         // canvas colors come from JS getters (not var()), so force a repaint.
         setFrame((f) => f + 1);
       },
-      resetLb: () =>
-        setUi((s) => ({
-          ...s,
-          lbWin: '24H',
-          lbGroup: 'PROTOCOL',
-          lbHz: 'T+0S',
-          lbWinners: true,
-          lbTop: 25,
-          cvFlow: 'ALL',
-          cvRoute: 'ALL',
-          cvEntry: 'ALL',
-        })),
     }),
     [
       ui,

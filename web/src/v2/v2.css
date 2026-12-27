@@ -1,6 +1,6 @@
 /* The v2 dashboard's tokens and element rules (design/*.dc.html: .tk is Standard,
    .dk is Pro). They sit on :root, keyed by the view and the theme, so the page behind
-   the app takes the same ground. Loaded only with v2: v1 never sees them.
+   the app takes the same ground.
    JetBrains Mono and Space Grotesk, Pro's fonts, come with index.html. */
 @import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Instrument+Sans:wght@400;500;600&display=swap');
 

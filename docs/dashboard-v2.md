@@ -1,8 +1,8 @@
 # Dashboard v2
 
-The dashboard is being rebuilt to the design in [`design/`](../design/) (start at `Ticket.dc.html`): Standard, the default view, and Pro, the dense one, each on desktop and phone, light and dark. Add `?ui=v2` to any dashboard URL to see it. Without it, visitors get v1.
+The dashboard is being rebuilt to the design in [`design/`](../design/) (start at `Ticket.dc.html`): Standard, the default view, and Pro, the dense one, each on desktop and phone, light and dark.
 
-v2 lives in `web/src/v2/` and reads the same store, stream and REST routes as v1. Each step is its own PR into `main`. **No release is cut and nothing is deployed until every step is merged and tested.**
+It lives in `web/src/v2/` and is what `main` builds and serves. v1's header, tour and other tabs are deleted; [`358bf84`](https://github.com/haythemsellami/mpamm.wtf/tree/358bf842c4dfa3a47e6b72260f49b795281e0049/web/src) is the last commit on `main` with all of v1, for anything the list below brings back. Each step is its own PR into `main`. **No release is cut and nothing is deployed until every step is merged and tested.**
 
 | Step | State |
 | --- | --- |
@@ -12,9 +12,10 @@ v2 lives in `web/src/v2/` and reads the same store, stream and REST routes as v1
 | Leaderboard | Done |
 | Markouts | Done |
 | Execution | Next |
-| Switch over: v2 for everyone, v1 deleted, tour and browser suite updated | |
+| v2 in place of v1 for everyone | Done |
+| The rest of v1 deleted, and the features listed below decided | |
 
-Until a tab is built, v2 shows v1's tab inside the new header.
+Until Execution is built, v1's tab shows inside the new header.
 
 ## Decisions
 
@@ -24,7 +25,7 @@ Until a tab is built, v2 shows v1's tab inside the new header.
 
 ## In v1, not in the design
 
-To be decided one by one before the switch over: keep, move or drop.
+To be decided one by one before the release: keep, move or drop.
 
 **Everywhere**
 
