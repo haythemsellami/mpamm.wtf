@@ -14,7 +14,7 @@ It lives in `web/src/v2/` and is what `main` builds and serves. v1's pages are d
 | Execution | Done |
 | v2 in place of v1 for everyone | Done |
 | v1's unused helpers deleted | Done |
-| The features listed below decided | Next |
+| The features listed below | Left out of this release, to be decided later |
 
 ## Decisions
 
@@ -24,12 +24,13 @@ It lives in `web/src/v2/` and is what `main` builds and serves. v1's pages are d
 - **Charts fit their scale to the quotes.** The design's fixed ±42 bps suits MON/USDC, not a stablecoin pair or a stock token.
 - **Volume runs to the latest block.** Every period ends with today, whose bar is paler until the day is over. Comparisons with the period before count full days only.
 - **Trade times are on the viewer's clock; Volume's days are UTC.** The service keeps history from before 2026-10-27 only as a total per UTC day, so those bars can't be cut at a local midnight. The page says when a UTC day starts on the viewer's clock.
+- **Latest, on Markouts, lists every new trade of $100 or more.** The design leaves out one with no market price to compare; here it shows a dash, as does one too new for the moment picked. The totals still leave them out.
 - **No list of the venues that aren't quoting.** The design has one in both views; Execution shows only who quotes.
 - **Two things the design doesn't draw stay.** The source link is the AGPL's offer to visitors. A line under the header says when the feed is stalled or reconnecting, or when trades trail the chain: "Live" would be false then.
 
 ## In v1, not in the design
 
-To be decided one by one before the release: keep, move or drop.
+Left out of the redesign's first release (decided 2026-12-27). Some may come back later, decided one by one.
 
 **Everywhere**
 

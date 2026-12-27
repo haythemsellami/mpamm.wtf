@@ -521,6 +521,30 @@ test('Leaderboard: opens on 30 days, follows its period and rank, and Pro groups
   expect(new Set(asked.filter((q) => q !== '?days=1'))).toEqual(new Set(['?days=30', '?days=7']));
 });
 
+test('Markouts: Latest lists the newest trade even without a result', async ({ page }) => {
+  await page.route(/\/api\/fills\?/, async (route) => {
+    const fills = await (await route.fetch()).json();
+    // Dated ahead, so that no live trade pushes it off the list, under an id no live copy replaces.
+    fills.unshift({
+      ...fills[0],
+      id: 'poe-0xfixture-1',
+      usd: 4321,
+      ts: Date.now() + 3_600_000,
+      markoutsBps: [null, null, null, null, null],
+    });
+    await route.fulfill({ json: fills });
+  });
+  await page.goto('/markouts');
+  const row = page.getByRole('button', { name: /\$4,321 trade$/ });
+  await expect(row).toHaveText(/—not yet\$4,321 trade$/);
+  // A trade with a result opens first.
+  await expect(row).toHaveAttribute('aria-pressed', 'false');
+  await row.click();
+  await expect(page.getByText(/^Someone (bought|sold) .+ for \$4,321 on .+\.$/)).toBeVisible();
+  const explained = page.locator('div', { has: page.getByRole('heading', { name: 'What that means' }) }).last();
+  await expect(explained.getByText('not yet', { exact: true })).toHaveCount(5);
+});
+
 test('Markouts: Standard explains a trade, and Pro filters, pauses and loads older ones', async ({ page }) => {
   await page.goto('/markouts');
   await expect(page.getByRole('heading', { level: 1, name: /^Traders came out .* the market\.$/ })).toBeVisible();
