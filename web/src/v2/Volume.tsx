@@ -302,7 +302,7 @@ function Standard({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
           gap: mobile ? 16 : 24,
         }}
       >
-        <div style={{ ...card, paddingBottom: 18, display: 'flex', flexDirection: 'column' }}>
+        <div style={{ ...card, padding: mobile ? '18px 16px' : '24px 28px 18px', display: 'flex', flexDirection: 'column' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
             <h2 style={title}>Total to date</h2>
             <span style={{ font: `700 28px ${DISPLAY}` }}>{usd(run)}</span>
@@ -326,7 +326,7 @@ function Standard({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
             <span>{day(last, true)}</span>
           </div>
         </div>
-        <div style={{ ...card, paddingBottom: 18 }}>
+        <div style={{ ...card, padding: mobile ? '18px 16px' : '24px 28px 18px' }}>
           <h2 style={{ ...title, marginBottom: 10 }}>Gas spent updating quotes, {per}</h2>
           <div style={{ display: 'grid', gridTemplateColumns: 'fit-content(40%) 1fr max-content', alignItems: 'center', columnGap: 14 }}>
             {gas.map((x) => (
@@ -616,7 +616,7 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
       >
         <thead>
           <tr>
-            <th scope="col" style={{ ...head, width: '48%', paddingLeft: 16, textAlign: 'left' }}>
+            <th scope="col" style={{ ...head, width: '49%', paddingLeft: 16, textAlign: 'left' }}>
               Venue
             </th>
             <th scope="col" style={{ ...head, width: '16%' }}>
@@ -625,7 +625,7 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
             <th scope="col" style={{ ...head, width: '15.5%' }}>
               Share
             </th>
-            <th scope="col" style={{ ...head, width: '20.5%', paddingRight: 16 }}>
+            <th scope="col" style={{ ...head, width: '19.5%', paddingRight: 16 }}>
               Swaps
             </th>
           </tr>
