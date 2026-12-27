@@ -13,13 +13,14 @@ const day = (utcDay: string, a: number, b = 0, partial = false): DailyVolume => 
 
 // 1 to 17 Mar with the 5th and 6th missing, as the service leaves out days
 // nobody traded. The 12th kept a migration's partial flag; today is the 17th.
+const TODAY = '2026-03-17';
 const series = [1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map((d) =>
   day(`2026-03-${String(d).padStart(2, '0')}`, d * 10, d > 14 ? 1000 : 0, d === 12 || d === 17),
 );
 
 describe('volumeModel', () => {
   it('counts a period in closed calendar days, today and quiet days apart', () => {
-    const m = volumeModel(series, null, venues, 7);
+    const m = volumeModel(series, null, venues, 7, TODAY);
     expect(m.today?.utcDay).toBe('2026-03-17');
     expect(m.days.map((x) => x.utcDay.slice(8))).toEqual(['10', '11', '12', '13', '14', '15', '16']);
     // the 3rd to the 9th: seven days on the calendar, five with trades
@@ -30,8 +31,29 @@ describe('volumeModel', () => {
     ]);
   });
 
+  it('ends a period yesterday after days nobody traded, with their gas', () => {
+    const gas: GasResponse = {
+      days: [{ utcDay: '2026-03-18', partial: false, byVenue: { a: { mon: 9, txs: 1 } } }],
+      approx: [],
+    };
+    const m = volumeModel(series, gas, venues, 7, '2026-03-20');
+    expect([m.days[0].utcDay, m.days[6].utcDay, m.today?.utcDay]).toEqual(['2026-03-13', '2026-03-19', '2026-03-20']);
+    expect(m.sumUsd([m.today!])).toBe(0);
+    // the 13th to the 17th: the last day's partial flag is not what makes a day today
+    expect(m.ranked.map((x) => [x.venue.id, x.usd, x.gas])).toEqual([
+      ['b', 3000, 0],
+      ['a', 750, 9],
+    ]);
+  });
+
+  it('gives no swap count when a day with volume has none', () => {
+    const uncounted: DailyVolume = { utcDay: '2026-03-14', partial: false, byVenue: { a: { usd: 5, swaps: 0 }, b: { usd: 0, swaps: 0 } } };
+    const m = volumeModel([...series.slice(0, 11), uncounted, ...series.slice(12)], null, venues, 7, TODAY);
+    expect(Object.fromEntries(m.ranked.map((x) => [x.venue.id, x.swaps]))).toEqual({ a: null, b: 4 });
+  });
+
   it('compares with nothing when history starts inside the period before', () => {
-    const m = volumeModel(series.slice(4), null, venues, 7);
+    const m = volumeModel(series.slice(4), null, venues, 7, TODAY);
     expect(m.days).toHaveLength(7);
     expect(m.prior).toBeNull();
     expect(m.ranked.every((x) => x.before === null)).toBe(true);
@@ -47,7 +69,7 @@ describe('volumeModel', () => {
       approx: [],
     };
     const of = (period: 7 | 0) =>
-      Object.fromEntries(volumeModel(series, gas, venues, period).ranked.map((x) => [x.venue.id, [x.gas, x.gasApprox]]));
+      Object.fromEntries(volumeModel(series, gas, venues, period, TODAY).ranked.map((x) => [x.venue.id, [x.gas, x.gasApprox]]));
     expect(of(7)).toEqual({ a: [2, true], b: [1, false] });
     expect(of(0)).toEqual({ a: [7, true], b: [4, true] });
   });

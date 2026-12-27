@@ -34,8 +34,6 @@ const PERIODS_PRO = [
 ] as const;
 
 const mon = (x: number, approx: boolean) => `${approx ? '≈' : ''}${count(x)} MON`;
-/** Some imported history has volume without a trade count: that is not zero swaps. */
-const swaps = (t: { usd: number; swaps: number }) => (t.usd > 0 && !t.swaps ? null : count(t.swaps));
 const sum = (list: readonly number[]) => list.reduce((a, b) => a + b, 0);
 
 /** Stacked bars. With `onPick` each is a button, and the picked one stays lit. */
@@ -155,9 +153,11 @@ interface Shared {
   setPeriod: (p: Period) => void;
   color: (v: VenueMeta) => string;
   exactFrom: string | undefined;
+  /** False until gas arrives, apart from volume: until then no figure of it is zero. */
+  gasLoaded: boolean;
 }
 
-function Standard({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
+function Standard({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }: Shared) {
   const [pick, setPick] = useState<string | null>(null);
   const gran: Gran = period ? 'D' : 'M';
   const buckets = m.buckets(gran);
@@ -272,7 +272,6 @@ function Standard({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
           </p>
           <ol style={{ listStyle: 'none', margin: 0, padding: 0 }}>
             {rows.map((x) => {
-              const n = swaps(x);
               return (
                 <li
                   key={x.venue.id}
@@ -281,7 +280,9 @@ function Standard({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
                   <i style={{ flex: 'none', width: 14, height: 14, borderRadius: '50%', background: color(x.venue) }} />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontWeight: 600, fontSize: 17 }}>{x.venue.name}</div>
-                    <div style={{ color: 'var(--mut)', fontSize: 14 }}>{n ? `${n} swaps` : 'swaps not counted'}</div>
+                    <div style={{ color: 'var(--mut)', fontSize: 14 }}>
+                      {x.swaps === null ? 'swaps not counted' : `${count(x.swaps)} swaps`}
+                    </div>
                   </div>
                   <div style={{ textAlign: 'right' }}>
                     <div style={{ font: `600 20px ${DISPLAY}` }}>{usd(x.usd)}</div>
@@ -328,6 +329,7 @@ function Standard({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
         </div>
         <div style={{ ...card, padding: mobile ? '18px 16px' : '24px 28px 18px' }}>
           <h2 style={{ ...title, marginBottom: 10 }}>Gas spent updating quotes, {per}</h2>
+          {!gasLoaded && <p style={{ margin: 0, color: 'var(--mut)' }}>Loading…</p>}
           <div style={{ display: 'grid', gridTemplateColumns: 'fit-content(40%) 1fr max-content', alignItems: 'center', columnGap: 14 }}>
             {gas.map((x) => (
               <div key={x.venue.id} style={{ display: 'contents' }}>
@@ -359,7 +361,7 @@ function Standard({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
   );
 }
 
-function Pro({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
+function Pro({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }: Shared) {
   const [granPick, setGran] = useState<Gran | null>(null);
   const [cumulative, setCumulative] = useState(false);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
@@ -563,7 +565,9 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
               MON{exactFrom && from < exactFrom && `, ≈ before ${day(exactFrom)}`}
             </span>
           </h2>
-          <span style={{ whiteSpace: 'nowrap' }}>{mon(sum(gasVenues.map((v) => m.gasOf(gasDays, v.id))), gasApprox)}</span>
+          <span style={{ whiteSpace: 'nowrap' }}>
+            {gasLoaded ? mon(sum(gasVenues.map((v) => m.gasOf(gasDays, v.id))), gasApprox) : '—'}
+          </span>
         </div>
         <div style={plot}>
           <AxisY labels={[count(gasMax), count(gasMax / 2), '0']} width={46} size={12} />
@@ -655,7 +659,7 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
               </th>
               <td style={{ padding: 0 }}>{usd(x.usd)}</td>
               <td style={{ padding: 0 }}>{x.usd / shown < 0.0005 ? '<0.1%' : `${((x.usd / shown) * 100).toFixed(1)}%`}</td>
-              <td style={{ padding: '0 16px 0 0', color: 'var(--mut)' }}>{swaps(x) ?? '—'}</td>
+              <td style={{ padding: '0 16px 0 0', color: 'var(--mut)' }}>{x.swaps === null ? '—' : count(x.swaps)}</td>
             </tr>
           ))}
         </tbody>
@@ -666,7 +670,9 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
             </th>
             <td style={{ ...foot, fontWeight: 600 }}>{usd(shown)}</td>
             <td style={foot}>{shown ? '100%' : '—'}</td>
-            <td style={{ ...foot, paddingRight: 16, color: 'var(--mut)' }}>{count(sum(rows.map((x) => x.swaps)))}</td>
+            <td style={{ ...foot, paddingRight: 16, color: 'var(--mut)' }}>
+              {rows.some((x) => x.swaps === null) ? '—' : count(sum(rows.map((x) => x.swaps ?? 0)))}
+            </td>
           </tr>
         </tfoot>
       </table>
@@ -677,7 +683,7 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom }: Shared) {
           ['First active', focus.venue.sinceUtc ? day(focus.venue.sinceUtc, true) : '—'],
           ['All-time volume', usd(m.usdOf(m.all, focus.venue.id))],
           ['Peak day', focusPeak.utcDay ? `${usd(focusPeak.usd)}, ${day(focusPeak.utcDay)}` : '—'],
-          [`Quote gas, ${period ? `${period}D` : 'all'}`, focus.gas ? mon(focus.gas, focus.gasApprox) : 'none paid'],
+          [`Quote gas, ${period ? `${period}D` : 'all'}`, !gasLoaded ? '—' : focus.gas ? mon(focus.gas, focus.gasApprox) : 'none paid'],
           ['Volume per MON of gas', focus.gas && focus.usd ? `${focus.gasApprox ? '≈' : ''}$${count(focus.usd / focus.gas)}` : '—'],
         ]}
       />
@@ -827,7 +833,9 @@ export function Volume({ view }: { view: View }) {
   const d = useDashboard();
   const { mobile } = useViewport();
   const [period, setPeriod] = useState<Period>(30);
-  const m = useMemo(() => volumeModel(d.volume, d.gas, d.displayVenues, period), [d.volume, d.gas, d.displayVenues, period]);
+  // Read on every render, and blocks render: the day turns over within a second of midnight.
+  const now = new Date().toISOString().slice(0, 10);
+  const m = useMemo(() => volumeModel(d.volume, d.gas, d.displayVenues, period, now), [d.volume, d.gas, d.displayVenues, period, now]);
   if (!m.closed.length || !d.displayVenues.length)
     return <p style={{ margin: 0, padding: mobile ? 16 : view === 'pro' ? 16 : '28px 48px', color: 'var(--mut)' }}>Loading volume…</p>;
   const shared: Shared = {
@@ -837,6 +845,7 @@ export function Volume({ view }: { view: View }) {
     setPeriod,
     color: (v) => venueColor(v, d.theme),
     exactFrom: d.gas?.exactFromUtc,
+    gasLoaded: d.gas !== null,
   };
   return view === 'pro' ? <Pro {...shared} /> : <Standard {...shared} />;
 }

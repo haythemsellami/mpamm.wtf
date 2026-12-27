@@ -9,14 +9,13 @@ export type Gran = 'D' | 'W' | 'M';
 const DAY_MS = 86_400_000;
 const isoAt = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-/** Every UTC day from the first with trades to the last, the service's series
+/** Every UTC day from the first with trades through `last`: the service's series
  *  without its gaps (it leaves out days nobody traded), so a period counts
  *  calendar days and a bar's place is its date. */
-export function everyDay(series: readonly DailyVolume[]): DailyVolume[] {
-  if (!series.length) return [];
+function everyDay(series: readonly DailyVolume[], last: string): DailyVolume[] {
   const byDay = new Map(series.map((x) => [x.utcDay, x]));
   const out: DailyVolume[] = [];
-  const end = Date.parse(series[series.length - 1].utcDay);
+  const end = Date.parse(last);
   for (let t = Date.parse(series[0].utcDay); t <= end; t += DAY_MS) {
     const utcDay = isoAt(t);
     out.push(byDay.get(utcDay) ?? { utcDay, byVenue: {}, partial: false });
@@ -27,7 +26,8 @@ export function everyDay(series: readonly DailyVolume[]): DailyVolume[] {
 export interface VenueTotals {
   venue: VenueMeta;
   usd: number;
-  swaps: number;
+  /** Null when a day has volume and no count, as some imported history does: that is not zero swaps. */
+  swaps: number | null;
   gas: number;
   /** Some of `gas` is an estimate: it is written with ≈. */
   gasApprox: boolean;
@@ -35,11 +35,21 @@ export interface VenueTotals {
   before: number | null;
 }
 
-/** Whole days only: today is not in any period, and is read on its own. */
-export function volumeModel(series: readonly DailyVolume[], gas: GasResponse | null, venues: readonly VenueMeta[], period: Period) {
-  const all = everyDay(series);
-  const today = all.at(-1)?.partial ? all.at(-1)! : null;
-  const closed = today ? all.slice(0, -1) : all;
+/** Whole days only: today is not in any period, and is read on its own. `now` is
+ *  the UTC day it is. Neither the series' last day nor its `partial` flag tells:
+ *  a quiet day has no row, and an old day can keep the flag of a migration. */
+export function volumeModel(
+  series: readonly DailyVolume[],
+  gas: GasResponse | null,
+  venues: readonly VenueMeta[],
+  period: Period,
+  now: string,
+) {
+  // A clock that runs behind the service's still knows no later day than the last with trades.
+  const last = series.at(-1)?.utcDay ?? now;
+  const all = series.length ? everyDay(series, last > now ? last : now) : [];
+  const today = all.at(-1) ?? null;
+  const closed = all.slice(0, -1);
   const from = period ? Math.max(0, closed.length - period) : 0;
   const days = closed.slice(from);
   const prior = period && from >= period ? closed.slice(from - period, from) : null;
@@ -57,7 +67,7 @@ export function volumeModel(series: readonly DailyVolume[], gas: GasResponse | n
       .map((venue) => ({
         venue,
         usd: usdOf(list, venue.id),
-        swaps: swapsOf(list, venue.id),
+        swaps: list.some((x) => (x.byVenue[venue.id]?.usd ?? 0) > 0 && !x.byVenue[venue.id].swaps) ? null : swapsOf(list, venue.id),
         gas: gasOf(list, venue.id),
         gasApprox: approx(list, venue.id),
         before: before && usdOf(before, venue.id),
