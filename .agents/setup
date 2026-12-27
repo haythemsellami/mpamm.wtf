@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prepares an Amp orb (Debian 12 or 13) for this repository: Node from .nvmrc, Bun
-# from package.json, the workspaces' packages, and Playwright's Chromium for the
-# dashboard's browser suite. Amp reruns it on top of older snapshots, so every step
+# from package.json, stable Rust for the service and its fake API, the workspaces'
+# packages, and Playwright's Chromium for the dashboard's browser suite. Amp reruns it on top of older snapshots, so every step
 # keeps what is already installed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -76,6 +76,25 @@ install_bun() {
 	bun --version
 }
 
+# Stable, as CI and the build container use. The proxies are linked into
+# /usr/local/bin for the same reason as above. cargo fetches the Monad sources
+# (about 7 GB) on the first build, which takes some 5 minutes.
+install_rust() {
+	local dir target
+	if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+		target=$(uname -m)-unknown-linux-gnu
+		dir=$(mktemp -d)
+		curl -fsSL --compressed -o "$dir/rustup-init" "https://static.rust-lang.org/rustup/dist/$target/rustup-init"
+		curl -fsSL -o "$dir/rustup-init.sha256" "https://static.rust-lang.org/rustup/dist/$target/rustup-init.sha256"
+		(cd "$dir" && sha256sum -c --quiet rustup-init.sha256)
+		chmod +x "$dir/rustup-init"
+		"$dir/rustup-init" -y --no-modify-path --profile minimal --default-toolchain stable
+		rm -rf "$dir"
+	fi
+	sudo ln -sf "$HOME/.cargo/bin/"{rustup,cargo,rustc} /usr/local/bin/
+	cargo --version
+}
+
 install_packages() {
 	bun install --frozen-lockfile
 }
@@ -92,5 +111,6 @@ install_playwright_chromium() {
 
 step "Node $(tr -dc '0-9' <.nvmrc)" install_node
 step "Bun from package.json" install_bun
+step "Rust stable" install_rust
 step "Packages" install_packages
 step "Playwright Chromium" install_playwright_chromium
