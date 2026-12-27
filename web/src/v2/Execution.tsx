@@ -553,7 +553,12 @@ function Standard({
   const quoted = statSize(n);
   const price = () => {
     const live = venues.filter((v) => d.series[v.id]?.points.length);
-    if (!mid || !live.length) return <p style={{ color: 'var(--mut)' }}>Loading prices…</p>;
+    if (!mid || !live.length)
+      return (
+        <p style={{ color: 'var(--mut)' }}>
+          {d.quotesObserved ? `No venue is quoting ${d.pair} at ${sizeLabel(quoted)}.` : 'Loading prices…'}
+        </p>
+      );
     const key = buy ? 'ask' : 'bid';
     const { from, points, away } = minuteOf(d, live, mid);
     const values = live.flatMap((v) => away(v, key)).map((x) => (buy ? x : -x));

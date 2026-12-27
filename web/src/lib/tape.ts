@@ -1,5 +1,4 @@
-import { compareFillsDesc, type Fill, type VenueMeta } from '@shared';
-import type { FillFilter } from './api';
+import { compareFillsDesc, type Fill } from '@shared';
 
 /** SWAP_TAPE source: the live buffer plus the older keyset pages fetched by
  *  "load older", in chain order newest-first. Hot path (every fill): `older`
@@ -67,42 +66,6 @@ function mergeDesc(a: Fill[], b: Fill[]): Fill[] {
   return out;
 }
 
-/** The SWAP_TAPE size pills and the floor each sends as `minUsd`. */
-export const TAPE_MIN_USD: Record<string, number> = { '≥10K': 10_000, '≥100K': 100_000, '≥500K': 500_000 };
-
-/** The SWAP_TAPE pills as an /api/fills filter, `undefined` when they keep
- *  every fill. The protocol pill is a venue's upper-cased name; one the
- *  registry no longer has filters nothing, as no pill shows it selected. */
-export function tapeFilter(proto: string, side: string, size: string, venues: VenueMeta[]): FillFilter | undefined {
-  const filter: FillFilter = {};
-  const venue = proto === 'ALL' ? undefined : venues.find((v) => v.name.toUpperCase() === proto)?.id;
-  if (venue) filter.venue = venue;
-  if (side === 'BUYS') filter.side = 'buy';
-  if (side === 'SELLS') filter.side = 'sell';
-  if (TAPE_MIN_USD[size]) filter.minUsd = TAPE_MIN_USD[size];
-  return Object.keys(filter).length ? filter : undefined;
-}
-
-/** Whether `filter` keeps `f`: the test /api/fills applies. */
-export const fillMatches =
-  (filter: FillFilter) =>
-  (f: Fill): boolean =>
-    (filter.venue === undefined || f.venueId === filter.venue) &&
-    (filter.side === undefined || f.side === filter.side) &&
-    (filter.minUsd === undefined || f.usd >= filter.minUsd);
-
-/** A filtered SWAP_TAPE, newest first: the live rows `keep` admits merged
- *  with the filter's server pages, a row in both being live's (its markouts
- *  are newer). `frozen`: live is the paused snapshot, so a server row newer
- *  than all of it waits for the resume, as a live one does. */
-export function filteredTape(live: Fill[], pages: Fill[], keep: (f: Fill) => boolean, frozen = false): Fill[] {
-  const rows = mergeDesc(live.filter(keep).sort(compareFillsDesc), pages);
-  const top = frozen ? live.reduce<Fill | undefined>((m, f) => (!m || compareFillsDesc(f, m) < 0 ? f : m), undefined) : undefined;
-  if (!top) return rows;
-  const i = rows.findIndex((f) => compareFillsDesc(f, top) >= 0);
-  return i === -1 ? [] : i ? rows.slice(i) : rows;
-}
-
 /** INVARIANT: live ∪ older is a contiguous prefix of the server order (newest
  *  first); rows leave it only by reset or by the bounded oldest-tail trim.
  *
@@ -117,19 +80,13 @@ export function filteredTape(live: Fill[], pages: Fill[], keep: (f: Fill) => boo
  *
  *  "Reload shares no row with prev -> reset" is an invariant guard beyond the
  *  carry rule: with no common row a gap may separate the two buffers, so
- *  contiguity cannot be proven.
- *
- *  `keep`: `older` holds a filter's matches, so only the dropped rows it
- *  keeps are carried, while a reset is still judged on the whole buffer. A
- *  filtered `older` can also overlap the live range (its first page starts
- *  at the newest match), so the carry is a merge, not a prepend. */
+ *  contiguity cannot be proven. */
 export function carryOlder(
   prev: Fill[],
   next: Fill[],
   older: Fill[],
   active = older.length > 0,
   max = OLDER_MAX,
-  keep?: (f: Fill) => boolean,
 ): { older: Fill[]; bump: boolean } {
   if (!active || prev === next) return { older, bump: false };
   const ids = new Set(next.map((f) => f.id));
@@ -137,24 +94,20 @@ export function carryOlder(
   if (!dropped.length) return { older, bump: false };
   const oldest = next.reduce<Fill | null>((m, f) => (!m || compareFillsDesc(f, m) > 0 ? f : m), null);
   if (dropped.length === prev.length || !oldest || dropped.some((f) => compareFillsDesc(f, oldest) <= 0)) return { older: [], bump: true };
-  const carried = (keep ? dropped.filter(keep) : dropped).sort(compareFillsDesc);
-  if (!carried.length) return { older, bump: false };
+  const carried = dropped.sort(compareFillsDesc);
   const merged = mergeDesc(carried, older);
   const capped = capOlder(merged, max);
   return { older: capped, bump: capped !== merged };
 }
 
 export type OlderStatus = 'idle' | 'loading' | 'end' | 'error';
-/** `key`: the filter a filtered tape's pages belong to. */
 export interface OlderState {
   older: Fill[];
   gen: number;
   status: OlderStatus;
-  key?: string;
 }
 export type OlderAction =
-  | { type: 'carry'; prev: Fill[]; live: Fill[]; keep?: (f: Fill) => boolean }
-  | { type: 'reset'; key: string }
+  | { type: 'carry'; prev: Fill[]; live: Fill[] }
   | { type: 'start' }
   | { type: 'land'; page: Fill[]; gen: number; limit?: number }
   | { type: 'fail'; gen: number };
@@ -163,18 +116,16 @@ export const initialOlder: OlderState = { older: [], gen: 0, status: 'idle' };
 
 /** One reducer for carry + page landing, so a landed page is never overwritten
  *  by a carry computed from a stale `older`. A page or failure requested under
- *  an older generation (reset / tail trim / new filter since) is discarded.
+ *  an older generation (reset / tail trim since) is discarded.
  *  A page ends the history when it is empty, or shorter than the `limit` it
  *  asked for when it names one. */
 export function olderReducer(s: OlderState, a: OlderAction, max = OLDER_MAX): OlderState {
   switch (a.type) {
     case 'carry': {
-      const c = carryOlder(a.prev, a.live, s.older, s.older.length > 0 || s.status !== 'idle', max, a.keep);
+      const c = carryOlder(a.prev, a.live, s.older, s.older.length > 0 || s.status !== 'idle', max);
       if (c.older === s.older) return s;
       return c.bump ? { ...s, older: c.older, gen: s.gen + 1, status: 'idle' } : { ...s, older: c.older };
     }
-    case 'reset':
-      return { older: [], gen: s.gen + 1, status: 'idle', key: a.key };
     case 'start':
       return { ...s, status: 'loading' };
     case 'land':

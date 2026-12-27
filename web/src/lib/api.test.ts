@@ -96,44 +96,32 @@ describe('/api/fills', () => {
   const urls = () => vi.mocked(fetch).mock.calls.map(([url]) => String(url));
   const cursor = { ts: 1_700_000_000_000, blockNumber: 42, id: 'poe-0xab-7' };
 
-  it('asks for 250 fills, and sends only the parts of a filter that are set', async () => {
+  it('asks for the newest 250 fills of a day by default', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => ({ ok: true, json: async () => [] })),
     );
     await fetchFills();
-    await fetchFills(1, 250, {});
-    await fetchFills(1, 250, { venue: 'poe', side: 'sell', minUsd: 100_000 });
-    await fetchFills(1, 250, { minUsd: 10_000 });
-    expect(urls()).toEqual([
-      '/api/fills?days=1&limit=250',
-      '/api/fills?days=1&limit=250',
-      '/api/fills?days=1&limit=250&venue=poe&side=sell&minUsd=100000',
-      '/api/fills?days=1&limit=250&minUsd=10000',
-    ]);
+    await fetchFills(0.25, 5000);
+    expect(urls()).toEqual(['/api/fills?days=1&limit=250', '/api/fills?days=0.25&limit=5000']);
   });
 
-  it('pages below a cursor at any age, or within the last days a filtered tape asks for', async () => {
+  it('pages below a cursor at any age', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => ({ ok: true, json: async () => [] })),
     );
     await fetchFillsBefore(cursor);
-    await fetchFillsBefore(cursor, 250, 1, { venue: 'a&b', side: 'buy' });
-    expect(urls()).toEqual([
-      '/api/fills?before=1700000000000%3A42%3Apoe-0xab-7&limit=250',
-      // encoded, so a venue id cannot leak into another parameter
-      '/api/fills?before=1700000000000%3A42%3Apoe-0xab-7&limit=250&days=1&venue=a%26b&side=buy',
-    ]);
+    expect(urls()).toEqual(['/api/fills?before=1700000000000%3A42%3Apoe-0xab-7&limit=250']);
   });
 
-  it('throws on a refused filter so the tape shows RETRY', async () => {
+  it('throws on a refused request, so the page can offer a retry', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => ({ ok: false, status: 400 })),
     );
-    await expect(fetchFills(1, 250, { minUsd: 1 })).rejects.toThrow('/api/fills 400');
-    await expect(fetchFillsBefore(cursor, 250, 1, { side: 'buy' })).rejects.toThrow('/api/fills 400');
+    await expect(fetchFills()).rejects.toThrow('/api/fills 400');
+    await expect(fetchFillsBefore(cursor)).rejects.toThrow('/api/fills 400');
   });
 });
 
