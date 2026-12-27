@@ -97,6 +97,9 @@ interface Dashboard extends UiState {
   conn: 'connecting' | 'live' | 'reconnecting';
   state: MarketState | null;
   quotes: QuoteSnapshot | null;
+  /** Whether `quotes` is a frame the stream delivered on this connection, not
+   *  bootstrap's chain head or a frame from before a drop. */
+  quotesObserved: boolean;
   /** Venues that missed the newest frame, with their last rows (≤ 3 blocks
    *  old): shown greyed, never compared (lib/late-venues). */
   late: LateVenue[];
@@ -836,6 +839,7 @@ export function DashboardProvider({
       conn,
       state,
       quotes,
+      quotesObserved: quotesObservedRef.current, // moves only with `quotes` or `conn`
       late,
       volume,
       fills,
