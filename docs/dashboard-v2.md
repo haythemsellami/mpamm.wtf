@@ -19,7 +19,7 @@ It lives in `web/src/v2/` and is what `main` builds and serves. v1's pages are d
 ## Decisions
 
 - **The design wins.** Where v1 has something the design doesn't, v2 leaves it out and the list below records it.
-- **Pro Execution's market list** shows the markets that are quoted, grouped by asset, with the search box over all of them. The design's 14 hand-grouped markets are a sample of the registry's 182. It reads every market's $1k quotes from REST every 15 seconds while it is on screen.
+- **Execution offers only the markets a propAMM quotes**, in Standard's pickers and Pro's list: about 110 of the registry's 182 on 2026-12-27. It reads every market's $1k quotes from REST, every 15 seconds where it shows their prices and every minute where it only needs their names. A market seen quoted stays on offer until the page is reloaded, as some skip a few seconds at a time.
 - **Uniswap v4 is always shown**, as the design draws it. v1 kept it off until asked. Each Execution tab now streams its row with every block.
 - **Charts fit their scale to the quotes.** The design's fixed ±42 bps suits MON/USDC, not a stablecoin pair or a stock token.
 - **Volume runs to the latest block.** Every period ends with today, whose bar is paler until the day is over. Comparisons with the period before count full days only.
