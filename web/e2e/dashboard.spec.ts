@@ -451,3 +451,30 @@ test('the top bar names the chain source', async ({ page, request }) => {
   const chip = page.getByRole('status', { name: /RPC healthy|No RPC endpoint|Primary RPC unhealthy/ });
   await expect(chip).toContainText('RPC OK');
 });
+
+test('?ui=v2 opens the v2 shell: its view, theme and flag survive the tabs and a reload', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto('/volume?ui=v2');
+  const nav = page.getByRole('navigation', { name: 'Main' });
+  await expect(nav.getByRole('link', { name: 'Volume' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByText(/^Live at block [\d,]+$/)).toBeVisible();
+  await page.getByRole('button', { name: 'Switch to Pro view' }).click();
+  await page.getByRole('button', { name: 'Switch to Dark theme' }).click();
+  await nav.getByRole('link', { name: 'Execution' }).click();
+  await expect(page).toHaveURL(/\/\?ui=v2$/);
+  await expect(page.locator('[data-quote-block]')).toHaveAttribute('data-quote-block', /^\d+$/);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Switch to Standard view' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Switch to Light theme' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(nav).toBeInViewport();
+  await nav.getByRole('link', { name: 'Markouts' }).click();
+  await expect(page).toHaveURL(/\/markouts\?ui=v2$/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  expect(errors).toEqual([]);
+  // The flag is the only way in: the saved view and theme don't bring v2 to v1's address.
+  await page.goto('/volume');
+  await expect(page.getByRole('button', { name: 'Switch to Standard view' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /VOLUME$/ })).toBeVisible();
+});

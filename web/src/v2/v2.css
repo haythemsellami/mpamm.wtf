@@ -1,0 +1,71 @@
+/* The v2 dashboard's tokens and element rules (design/*.dc.html: .tk is Standard,
+   .dk is Pro). They sit on :root, keyed by the view and the theme, so the page behind
+   the app takes the same ground. Loaded only with v2: v1 never sees them.
+   JetBrains Mono and Space Grotesk, Pro's fonts, come with index.html. */
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Instrument+Sans:wght@400;500;600&display=swap');
+
+:root[data-view='standard'] {
+  --bg: #e8e5fb;
+  --pn: #ffffff;
+  --ink: #1b1237;
+  --mut: #5b5280;
+  --ln: #d5d0ee;
+  --ac: #4f35d2;
+  --on: #ffffff;
+  --ok: #07694a;
+}
+:root[data-view='standard'][data-theme='dark'] {
+  --bg: #150f2b;
+  --pn: #1f183b;
+  --ink: #f1eeff;
+  --mut: #aca3d0;
+  --ln: #372d60;
+  --ac: #a797ff;
+  --on: #150f2b;
+  --ok: #5ad3a5;
+}
+:root[data-view='pro'] {
+  --bg: #e8e5fb;
+  --pn: #ffffff;
+  --hi: #d8d2f6;
+  --ink: #1b1237;
+  --mut: #574e7b;
+  --ln: #c8c1e9;
+  --ac: #4f35d2;
+  --on: #ffffff;
+  --ok: #066043;
+  --no: #a31b3b;
+}
+:root[data-view='pro'][data-theme='dark'] {
+  --bg: #08090b;
+  --pn: #0d0f14;
+  --hi: #181b23;
+  --ink: #e9eaee;
+  --mut: #9497a3;
+  --ln: #23262f;
+  --ac: #836ef9;
+  --on: #0a0812;
+  --ok: #35d0a0;
+  --no: #ff7a8c;
+}
+
+:root[data-view] #root {
+  padding-bottom: 0;
+}
+:root[data-view] button {
+  cursor: pointer;
+}
+:root[data-view] a {
+  color: inherit;
+  text-decoration: none;
+}
+:root[data-view] a:hover {
+  color: var(--ac);
+}
+:root[data-view] :is(button, a):focus-visible {
+  outline: 2px solid var(--ac);
+  border-radius: 0;
+}
+:root[data-view='pro'] :is(button, a):focus-visible {
+  outline-offset: -2px;
+}
