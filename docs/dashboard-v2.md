@@ -24,6 +24,7 @@ It lives in `web/src/v2/` and is what `main` builds and serves. v1's pages are d
 - **Charts fit their scale to the quotes.** The design's fixed ±42 bps suits MON/USDC, not a stablecoin pair or a stock token.
 - **Volume runs to the latest block.** Every period ends with today, whose bar is paler until the day is over. Comparisons with the period before count full days only.
 - **Trade times are on the viewer's clock; Volume's days are UTC.** The service keeps history from before 2026-10-27 only as a total per UTC day, so those bars can't be cut at a local midnight. The page says when a UTC day starts on the viewer's clock.
+- **No list of the venues that aren't quoting.** The design has one in both views; Execution shows only who quotes.
 - **Two things the design doesn't draw stay.** The source link is the AGPL's offer to visitors. A line under the header says when the feed is stalled or reconnecting, or when trades trail the chain: "Live" would be false then.
 
 ## In v1, not in the design

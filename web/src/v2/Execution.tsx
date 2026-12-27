@@ -234,7 +234,6 @@ interface Shared {
   venues: readonly VenueMeta[];
   reference: VenueMeta | undefined;
   /** Venues that have this market but no live quote. */
-  silent: readonly VenueMeta[];
   quotes: readonly Quote[];
   mid: number | null;
   markets: readonly string[];
@@ -782,7 +781,7 @@ function Markets({ d, board, markets, mobile }: { d: Dash; board: QuoteRow[] | n
   );
 }
 
-function Pro({ d, depth, board, mobile, venues, reference, silent, quotes, mid, markets, size, setSize }: Shared) {
+function Pro({ d, depth, board, mobile, venues, reference, quotes, mid, markets, size, setSize }: Shared) {
   const [picked, setPicked] = useState<string | null>(null);
   const color = (v: VenueMeta) => venueColor(v, d.theme);
   const sel = quotes.find((q) => q.venue.id === picked) ?? tightest(quotes) ?? (quotes[0] as Quote | undefined);
@@ -1037,11 +1036,6 @@ function Pro({ d, depth, board, mobile, venues, reference, silent, quotes, mid, 
         style={{ flex: '1 0 224px', minWidth: 0, borderRight: '1px solid var(--ln)', display: 'flex', flexDirection: 'column' }}
       >
         <Markets d={d} board={board} markets={markets} mobile={mobile} />
-        {silent.length > 0 && (
-          <div style={{ padding: '12px 14px', borderTop: '1px solid var(--ln)', fontSize: 12, color: 'var(--mut)', lineHeight: 1.55 }}>
-            Not quoting {d.pair}: {list(silent)}
-          </div>
-        )}
       </aside>
       <div style={{ flex: '999 1 640px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
         <section style={{ borderBottom: '1px solid var(--ln)' }}>
@@ -1186,9 +1180,9 @@ export function Execution({ view }: { view: View }) {
   const depth = useDepth(d.pair);
   const reference = d.referenceFor(d.pair);
   const quoteMarkets = d.state?.quoteMarkets;
-  const [makers, venues] = useMemo(() => {
+  const venues = useMemo(() => {
     const onchain = [...d.displayVenues, ...d.baselines].filter((v) => quoteMarkets?.[v.id]?.includes(d.pair) ?? true);
-    return [onchain, reference ? [...onchain, reference] : onchain];
+    return reference ? [...onchain, reference] : onchain;
   }, [d.displayVenues, d.baselines, quoteMarkets, d.pair, reference]);
   // The markets a propAMM has a pool or book for. The board says which are quoted now.
   const registered = d.state?.markets;
@@ -1201,12 +1195,6 @@ export function Execution({ view }: { view: View }) {
 
   const quotes = quotesOf(venues, d.quotes?.rows ?? [], d.late, d.pair, d.size);
   const mid = (quotes[0] && rowMid(quotes[0].row)) ?? null;
-  const quoting = new Set([
-    ...quotes.map((q) => q.venue.id),
-    ...(depth?.venues.map((c) => c.venueId) ?? []),
-    ...(depth?.partialVenues ?? []),
-  ]);
-  const silent = d.quotesObserved && depth ? makers.filter((v) => !quoting.has(v.id)) : [];
   const shared: Shared = {
     d,
     depth,
@@ -1214,7 +1202,6 @@ export function Execution({ view }: { view: View }) {
     mobile,
     venues,
     reference,
-    silent,
     quotes,
     mid,
     markets,
