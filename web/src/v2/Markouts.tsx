@@ -321,7 +321,7 @@ function Standard({ d, lb, mobile }: { d: Dash; lb: LeaderboardResponse; mobile:
                     ) : (
                       <>
                         <span aria-hidden="true">—</span>
-                        <span className="v2-hidden">{settled(f, now) ? 'no price' : 'not yet'}</span>
+                        <span className="v2-hidden">{settled(f, now) ? 'none' : 'not yet'}</span>
                       </>
                     )}
                   </span>
@@ -356,7 +356,7 @@ function Standard({ d, lb, mobile }: { d: Dash; lb: LeaderboardResponse; mobile:
             <Steps
               steps={SECONDS_TEXT.map((label, i) => {
                 const value = markout(pick, i);
-                return { label, value, text: value !== null ? gain(got(pick, i)) : settled(pick, now) ? 'no price' : 'not yet' };
+                return { label, value, text: value !== null ? gain(got(pick, i)) : settled(pick, now) ? 'none' : 'not yet' };
               })}
               size={14}
               gap={mobile ? 6 : 10}
