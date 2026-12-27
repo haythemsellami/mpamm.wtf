@@ -2,8 +2,7 @@ import { useLayoutEffect, useState, type CSSProperties } from 'react';
 import { TimingOverlay } from '../components/TimingOverlay';
 import { useViewport } from '../lib/viewport';
 import { useDashboard } from '../store';
-import { ExecutionTab } from '../tabs/Execution';
-import { MONO } from '../theme';
+import { Execution } from './Execution';
 import { Leaderboard } from './Leaderboard';
 import { Markouts } from './Markouts';
 import { Header, PhoneNav, type View } from './Shell';
@@ -53,10 +52,7 @@ export function App() {
         ) : tab === 'markouts' ? (
           <Markouts view={view} />
         ) : (
-          // v1's tab, in v1's type, until its v2 page replaces it
-          <div style={{ fontFamily: MONO, fontSize: 16, lineHeight: 'normal', color: 'var(--text)' }}>
-            <ExecutionTab />
-          </div>
+          <Execution view={view} />
         )}
       </main>
       {/* AGPL §13: a hosted (possibly modified) instance must offer its users the

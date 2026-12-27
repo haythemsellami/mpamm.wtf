@@ -175,12 +175,23 @@ export function FactRows({ facts, height }: { facts: readonly (readonly [string,
 }
 
 /** Pro's selected item: its name, then one ruled line per fact. */
-export function Facts({ name, color, facts }: { name: string; color: string; facts: readonly (readonly [string, string])[] }) {
+export function Facts({
+  name,
+  note,
+  color,
+  facts,
+}: {
+  name: string;
+  note?: string;
+  color: string;
+  facts: readonly (readonly [string, ReactNode])[];
+}) {
   return (
     <div style={{ marginTop: 'auto', borderTop: '1px solid var(--ln)', padding: '14px 16px 16px', background: 'var(--pn)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 8 }}>
         <i style={{ width: 10, height: 10, background: color }} />
         <h2 style={{ margin: 0, font: `600 18px ${GROTESK}` }}>{name}</h2>
+        {note && <span style={{ marginLeft: 'auto', color: 'var(--mut)' }}>{note}</span>}
       </div>
       <FactRows facts={facts} height={30} />
     </div>
@@ -330,7 +341,7 @@ export function spread<T extends { y: number }>(labels: readonly T[], gap: numbe
   return out;
 }
 
-/** Lines over round values, each named where it ends. A strong line stands out from the rest. */
+/** Lines over round values, each named where it ends if `right` leaves room. A strong line stands out from the rest. */
 export function Lines({
   label,
   lines,
@@ -340,8 +351,9 @@ export function Lines({
   left,
   right,
   size,
-  gap,
+  gap = 0,
   mark,
+  clip,
   children,
 }: {
   label: string;
@@ -353,7 +365,9 @@ export function Lines({
   left: number;
   right: number;
   size: number;
-  gap: number;
+  gap?: number;
+  /** Cuts lines off at the plot's edges. */
+  clip?: boolean;
   /** A vertical rule, 0 to 1 across. */
   mark?: number;
   children?: ReactNode;
@@ -396,7 +410,7 @@ export function Lines({
           height="100%"
           role="img"
           aria-label={label}
-          style={{ position: 'absolute', inset: 0, display: 'block', overflow: 'visible' }}
+          style={{ position: 'absolute', inset: 0, display: 'block', overflow: clip ? 'hidden' : 'visible' }}
         >
           {lines.map((l) => (
             <path
@@ -414,31 +428,33 @@ export function Lines({
         </svg>
         {children}
       </div>
-      <div style={{ flex: 'none', width: right, position: 'relative' }}>
-        {spread(
-          lines.map((l) => ({ l, y: y(l.points[l.points.length - 1][1]) })),
-          gap,
-        ).map(({ l, y: top }) => (
-          <span
-            key={l.key}
-            title={l.name}
-            style={{
-              position: 'absolute',
-              left: 10,
-              right: 0,
-              top: `${top}%`,
-              transform: 'translateY(-50%)',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 7,
-              fontWeight: l.strong ? 700 : 400,
-            }}
-          >
-            <i style={{ flex: 'none', width: 10, height: dot ? 10 : 3, borderRadius: dot ? '50%' : 0, background: l.color }} />
-            <span style={CLIP}>{l.name}</span>
-          </span>
-        ))}
-      </div>
+      {right > 0 && (
+        <div style={{ flex: 'none', width: right, position: 'relative' }}>
+          {spread(
+            lines.map((l) => ({ l, y: y(l.points[l.points.length - 1][1]) })),
+            gap,
+          ).map(({ l, y: top }) => (
+            <span
+              key={l.key}
+              title={l.name}
+              style={{
+                position: 'absolute',
+                left: 10,
+                right: 0,
+                top: `${top}%`,
+                transform: 'translateY(-50%)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 7,
+                fontWeight: l.strong ? 700 : 400,
+              }}
+            >
+              <i style={{ flex: 'none', width: 10, height: dot ? 10 : 3, borderRadius: dot ? '50%' : 0, background: l.color }} />
+              <span style={CLIP}>{l.name}</span>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

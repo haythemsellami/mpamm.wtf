@@ -2,7 +2,7 @@
 
 The dashboard is being rebuilt to the design in [`design/`](../design/) (start at `Ticket.dc.html`): Standard, the default view, and Pro, the dense one, each on desktop and phone, light and dark.
 
-It lives in `web/src/v2/` and is what `main` builds and serves. v1's header, tour and other tabs are deleted; [`358bf84`](https://github.com/haythemsellami/mpamm.wtf/tree/358bf842c4dfa3a47e6b72260f49b795281e0049/web/src) is the last commit on `main` with all of v1, for anything the list below brings back. Each step is its own PR into `main`. **No release is cut and nothing is deployed until every step is merged and tested.**
+It lives in `web/src/v2/` and is what `main` builds and serves. v1's pages are deleted; [`358bf84`](https://github.com/haythemsellami/mpamm.wtf/tree/358bf842c4dfa3a47e6b72260f49b795281e0049/web/src) is the last commit on `main` with all of v1, for anything the list below brings back. Each step is its own PR into `main`. **No release is cut and nothing is deployed until every step is merged and tested.**
 
 | Step | State |
 | --- | --- |
@@ -11,16 +11,17 @@ It lives in `web/src/v2/` and is what `main` builds and serves. v1's header, tou
 | Volume | Done |
 | Leaderboard | Done |
 | Markouts | Done |
-| Execution | Next |
+| Execution | Done |
 | v2 in place of v1 for everyone | Done |
-| The rest of v1 deleted, and the features listed below decided | |
-
-Until Execution is built, v1's tab shows inside the new header.
+| v1's unused helpers deleted | Next |
+| The features listed below decided | |
 
 ## Decisions
 
 - **The design wins.** Where v1 has something the design doesn't, v2 leaves it out and the list below records it.
-- **Pro Execution's market list** shows the markets that are quoted, grouped by asset, with the search box over all of them. The design's 14 hand-grouped markets are a sample of the registry's 182.
+- **Pro Execution's market list** shows the markets that are quoted, grouped by asset, with the search box over all of them. The design's 14 hand-grouped markets are a sample of the registry's 182. It reads every market's $1k quotes from REST every 15 seconds while it is on screen.
+- **Uniswap v4 is always shown**, as the design draws it. v1 kept it off until asked. Each Execution tab now streams its row with every block.
+- **Charts fit their scale to the quotes.** The design's fixed ±42 bps suits MON/USDC, not a stablecoin pair or a stock token.
 - **Two things the design doesn't draw stay.** The source link is the AGPL's offer to visitors. A line under the header says when the feed is stalled or reconnecting, or when trades trail the chain: "Live" would be false then.
 
 ## In v1, not in the design
@@ -36,10 +37,11 @@ To be decided one by one before the release: keep, move or drop.
 
 **Execution**
 
-- The venue picker, which also turns on the baselines that are off by default (Uniswap v4). The design draws Uniswap v4 as if it were always on.
+- The venue picker, to hide venues from the charts and tables.
 - On the quote chart: pan, zoom, reading past quotes under the pointer, the best bid and ask line, full screen and the pop-out window.
-- Greying a venue that missed the newest block, with how many blocks late it is ([Render rules](architecture.md#render-rules)).
-- The notes on how a pair's reference is built (wrapped assets, stable crosses, thin books), and the hint about which sizes a venue can fill.
+- How many blocks late a greyed venue is. Pro greys it, and Standard, which reads the depth curves, doesn't mark it.
+- The longer notes on how a pair's reference is built: wrapped assets that assume parity, and the thin AUSD book behind the stablecoin pairs. Standard keeps one sentence on the fee and the conversion; Pro and phones have none.
+- Which other sizes a venue can fill, when it has no quote at the chosen one.
 - P25, P75, average, deviation and sample count in the spread statistics.
 - Depth from $100k to $1M. Standard's slider ends at $31,623.
 

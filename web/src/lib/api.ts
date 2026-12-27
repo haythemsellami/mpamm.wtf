@@ -6,6 +6,7 @@ import type {
   StreamMessage,
   DepthSnapshot,
   Fill,
+  QuoteRow,
   QuoteSnapshot,
   QuoteStatsResponse,
   LeaderboardResponse,
@@ -19,6 +20,13 @@ export async function fetchMarkets(volume = false): Promise<MarketsResponse> {
   const r = await fetch(`/api/bootstrap${volume ? '?volume=1' : ''}`);
   if (!r.ok) throw new Error(`/api/bootstrap ${r.status}`);
   return r.json();
+}
+
+/** Every market's quotes at one size, for Execution's market list: ~16 KB, so it is polled, never streamed. */
+export async function fetchBoard(size: number): Promise<QuoteRow[]> {
+  const r = await fetch(`/api/markets?size=${size}&fills=0&volume=0&notes=0`);
+  if (!r.ok) throw new Error(`/api/markets ${r.status}`);
+  return ((await r.json()) as MarketsResponse).quotes.rows;
 }
 
 /** The last ~60s of real quote ticks for one (market, size) — seeds the
