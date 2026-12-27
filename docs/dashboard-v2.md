@@ -13,8 +13,8 @@ It lives in `web/src/v2/` and is what `main` builds and serves. v1's pages are d
 | Markouts | Done |
 | Execution | Done |
 | v2 in place of v1 for everyone | Done |
-| v1's unused helpers deleted | Next |
-| The features listed below decided | |
+| v1's unused helpers deleted | Done |
+| The features listed below decided | Next |
 
 ## Decisions
 

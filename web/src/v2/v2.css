@@ -1,10 +1,10 @@
 /* The v2 dashboard's tokens and element rules (design/*.dc.html: .tk is Standard,
    .dk is Pro). They sit on :root, keyed by the view and the theme, so the page behind
-   the app takes the same ground.
+   the app takes the same ground. Until the app sets the view, Standard's hold.
    JetBrains Mono and Space Grotesk, Pro's fonts, come with index.html. */
 @import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;600;700&family=Instrument+Sans:wght@400;500;600&display=swap');
 
-:root[data-view='standard'] {
+:root:not([data-view='pro']) {
   --bg: #e8e5fb;
   --pn: #ffffff;
   --ink: #1b1237;
@@ -15,7 +15,7 @@
   --ok: #07694a;
   --no: #a31b3b;
 }
-:root[data-view='standard'][data-theme='dark'] {
+:root:not([data-view='pro'])[data-theme='dark'] {
   --bg: #150f2b;
   --pn: #1f183b;
   --ink: #f1eeff;
@@ -58,9 +58,6 @@
 :root[data-view] summary::-webkit-details-marker {
   display: none;
 }
-:root[data-view] #root {
-  padding-bottom: 0;
-}
 :root[data-view] button {
   cursor: pointer;
 }
@@ -74,6 +71,9 @@
 :root[data-view] :is(button, a, summary):focus-visible {
   outline: 2px solid var(--ac);
   border-radius: 0;
+}
+:root[data-view] :is(button, a):focus-visible {
+  outline-offset: 2px;
 }
 :root[data-view='pro'] :is(button, a, summary):focus-visible {
   outline-offset: -2px;

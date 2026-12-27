@@ -7,8 +7,6 @@ import type { CurveFlow, CurveRoute, MarkoutCurveCell, MarkoutCurvesResponse } f
  * MAKER = negation, the Leaderboard's convention.
  */
 
-export const FLOW_OPTS = ['ALL', 'QUIET', 'MOVING'] as const;
-export const ROUTE_OPTS = ['ALL', 'SINGLE', 'SPLIT', 'TWO-SIDED'] as const;
 const FLOW_OF: Record<string, CurveFlow | undefined> = { QUIET: 'quiet', MOVING: 'moving' };
 const ROUTE_OF: Record<string, CurveRoute | undefined> = { SINGLE: 'single', SPLIT: 'split', 'TWO-SIDED': 'twoSided' };
 

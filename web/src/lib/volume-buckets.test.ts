@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DailyVolume, GasDay, GasResponse } from '@shared';
-import { bucketDays, burnApprox, exactFromAt, exactTag } from './volume-buckets';
+import { bucketDays, burnApprox } from './volume-buckets';
 
 const days = (from: string, count: number): DailyVolume[] => {
   const t0 = Date.parse(from + 'T00:00:00Z');
@@ -81,40 +81,5 @@ describe('burnApprox', () => {
     expect(marked(legacy, 'D', 'metric').some((x) => x.endsWith('≈'))).toBe(false);
     expect(marked({ days: legacy.days, approx: [] }, 'W').some((x) => x.endsWith('≈'))).toBe(false);
     expect(marked(null, 'D').some((x) => x.endsWith('≈'))).toBe(false);
-  });
-});
-
-describe('exactFromAt', () => {
-  it('puts a cutover on a bucket edge at that bucket, and inside a week or month between its days', () => {
-    expect(exactFromAt(bucketDays(series, 'D'), '2026-11-28')).toBe(12);
-    // Mon 11-23 … Sun 11-29: five estimated days, then exact.
-    expect(exactFromAt(bucketDays(series, 'W'), '2026-11-28')).toBeCloseTo(1 + 5 / 7);
-    expect(exactFromAt(bucketDays(series, 'W'), '2026-11-30')).toBe(2);
-    expect(exactFromAt(bucketDays(series, 'M'), '2026-11-28')).toBeCloseTo(12 / 15);
-    expect(exactFromAt(bucketDays(series, 'M'), '2026-12-01')).toBe(1);
-  });
-
-  it('places a cutover on a dormant day at the next recorded day', () => {
-    const sparse = series.filter((x) => x.utcDay !== '2026-11-28' && x.utcDay !== '2026-11-29');
-    expect(exactFromAt(bucketDays(sparse, 'D'), '2026-11-28')).toBe(12);
-    expect(exactFromAt(bucketDays(sparse, 'W'), '2026-11-28')).toBe(2);
-  });
-
-  it('draws nothing unless the window holds days on both sides', () => {
-    const exactOnly = bucketDays(series.slice(12), 'D');
-    expect(exactOnly[0].iso0).toBe('2026-11-28');
-    expect(exactFromAt(exactOnly, '2026-11-28')).toBeNull();
-    expect(exactFromAt(bucketDays(series.slice(0, 12), 'W'), '2026-11-28')).toBeNull();
-    expect(exactFromAt(bucketDays(series, 'D'), undefined)).toBeNull();
-    expect(exactFromAt([], '2026-11-28')).toBeNull();
-    expect(exactFromAt(bucketDays(series.slice(11, 13), 'D'), '2026-11-28')).toBe(1);
-  });
-});
-
-describe('exactTag', () => {
-  it('names the first exact day by month and day', () => {
-    expect(exactTag('2026-11-28')).toBe('EXACT · NOV 28 →');
-    expect(exactTag('2027-01-05')).toBe('EXACT · JAN 5 →');
-    expect(exactTag('2026-12-31')).toBe('EXACT · DEC 31 →');
   });
 });

@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { C } from '../theme';
 import { timingEnabled, timingSamples, timingSummary } from '../lib/frame-timing';
 
 /** `?timing=1` only (a developer mode; nothing is collected from viewers):
@@ -26,23 +25,23 @@ export function TimingOverlay() {
         padding: '8px 10px',
         fontSize: 10,
         lineHeight: 1.6,
-        background: C.overlay,
-        border: `1px solid ${C.line}`,
-        color: C.text2,
+        background: 'var(--pn)',
+        border: '1px solid var(--ln)',
+        color: 'var(--ink)',
         minWidth: 210,
       }}
     >
-      <div style={{ color: C.faint2, letterSpacing: '.06em', marginBottom: 2 }}>TIMING · p50 / p90 ms</div>
+      <div style={{ color: 'var(--mut)', letterSpacing: '.06em', marginBottom: 2 }}>TIMING · p50 / p90 ms</div>
       {Object.entries(summary).map(([hop, v]) => (
         <div key={hop} data-hop={hop} style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
           <span>
             {hop}
             {hop.startsWith('proposal') ? ' *' : ''}
           </span>
-          <span style={{ color: C.text }}>{v ? `${Math.round(v.p50)} / ${Math.round(v.p90)} (${v.n})` : '—'}</span>
+          <span>{v ? `${Math.round(v.p50)} / ${Math.round(v.p90)} (${v.n})` : '—'}</span>
         </div>
       ))}
-      <div style={{ color: C.faint2, marginTop: 2 }}>* server proposal clock vs this browser (NTP accuracy)</div>
+      <div style={{ color: 'var(--mut)', marginTop: 2 }}>* server proposal clock vs this browser (NTP accuracy)</div>
     </div>
   );
 }

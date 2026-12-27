@@ -61,20 +61,3 @@ export const burnApprox = (gas: GasResponse | null): ((b: Bucket, vid: string) =
       return (g?.byVenue[vid]?.mon ?? 0) > 0 && (perDay ? !!g?.approx?.includes(vid) : everyDay.has(vid));
     });
 };
-
-/** Where exact gas begins across a chart's bars, in bar widths from the left:
- *  bucket k's left edge is k, and a cutover inside a W or M bucket lands
- *  between its member days (after two of a week's seven: k + 2/7). Null unless
- *  the bars hold days on both sides of it, so a window zoomed into the exact
- *  days, or into the estimates, draws no divider. */
-export const exactFromAt = (buckets: Bucket[], exactFromUtc: string | undefined): number | null => {
-  const n = buckets.length;
-  if (!exactFromUtc || n === 0 || buckets[0].iso0 >= exactFromUtc || buckets[n - 1].isoEnd < exactFromUtc) return null;
-  const k = buckets.findIndex((b) => b.isoEnd >= exactFromUtc);
-  const { days } = buckets[k];
-  return k + days.findIndex((x) => x.utcDay >= exactFromUtc) / days.length;
-};
-
-const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-/** The cutover divider's tag: `EXACT · NOV 28 →`, exact gas from that UTC day on. */
-export const exactTag = (utcDay: string): string => `EXACT · ${MONTHS[Number(utcDay.slice(5, 7)) - 1]} ${Number(utcDay.slice(8, 10))} →`;
