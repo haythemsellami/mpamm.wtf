@@ -3,8 +3,14 @@ import { MARKETS, SIZES_USD, type DepthSnapshot, type StreamMessage } from './in
 /** Versioned topics keep demand bounded by the registry, not arbitrary client input. */
 export type QuoteScope = { market: string; sizeUsd: number; baseline: boolean };
 export type StreamTopic =
-  ({ channel: 'quotes' } & QuoteScope) | { channel: 'depth'; market: string } | { channel: 'state' | 'fill' | 'volume' | 'gas' };
-export type TopicMessage = StreamMessage | { ch: 'depth'; data: DepthSnapshot };
+  | ({ channel: 'quotes' } & QuoteScope)
+  | { channel: 'depth'; market: string }
+  | { channel: 'state' | 'fill' | 'volume' | 'gas' | 'spreads' };
+/** Market → its tightest propAMM at $1,000 and that venue's spread in bps, to a tenth; null when it is
+ * quoted, but by none on both sides in full. A market nobody quotes is absent. */
+export type MarketSpreads = Record<string, [venueId: string, bps: number] | null>;
+/** The spreads go out at most once a second, and only when one changed. */
+export type TopicMessage = StreamMessage | { ch: 'depth'; data: DepthSnapshot } | { ch: 'spreads'; data: MarketSpreads };
 export interface StreamEnvelope {
   v: 2;
   epoch: string;
@@ -29,7 +35,13 @@ export function parseTopics(input: unknown): StreamTopic[] | null {
   for (const item of input) {
     if (!item || typeof item !== 'object') return null;
     let topic: StreamTopic;
-    if (item.channel === 'state' || item.channel === 'fill' || item.channel === 'volume' || item.channel === 'gas') {
+    if (
+      item.channel === 'state' ||
+      item.channel === 'fill' ||
+      item.channel === 'volume' ||
+      item.channel === 'gas' ||
+      item.channel === 'spreads'
+    ) {
       topic = { channel: item.channel };
     } else if (item.channel === 'depth' || item.channel === 'quotes') {
       if (!(MARKETS as readonly unknown[]).includes(item.market)) return null;

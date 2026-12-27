@@ -934,6 +934,10 @@ impl ApiSource for ServiceSource {
         self.under_head(rows).unwrap_or_else(|| self.quotes())
     }
 
+    fn board(&self, size_usd: f64) -> Vec<QuoteRow> {
+        self.health.quotes.board.read().at_size(size_usd)
+    }
+
     /// Every venue's latest row for every market and size (the engine's
     /// board: a rotated leg's can be a few blocks old), under the newest
     /// frame's head and telemetry.

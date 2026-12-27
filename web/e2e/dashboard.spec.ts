@@ -117,7 +117,8 @@ test('two browser tabs share one socket, union selections, and keep every dashbo
   await page.getByRole('button', { name: '7D', exact: true }).click();
   await otherWindow;
   await open(page, 'Execution');
-  await expect.poll(async () => (await health(page)).topics).toBe(3);
+  // Pro's market list adds its spreads.
+  await expect.poll(async () => (await health(page)).topics).toBe(4);
   await page.getByRole('button', { name: /Switch to .* theme/ }).click();
   expect(errors).toEqual([]);
   expect(failedApi).toEqual([]);
@@ -331,9 +332,20 @@ test('the pickers offer only what a propAMM quotes, and keep it over the tabs', 
   await page.getByRole('link', { name: 'Volume' }).click();
   await page.getByRole('link', { name: 'Execution' }).click();
   await expect(assets).toHaveText(['MON', 'BTC', 'ETH', 'XAUt']);
+});
+
+test("Pro's market list follows the stream, and the pickers with it", async ({ page }) => {
+  // Without a board from REST, only the stream can fill the list.
+  await page.route(/\/api\/markets\?size=1000/, (route) => route.abort());
+  await page.goto('/');
   await page.getByRole('button', { name: 'Switch to Pro view' }).click();
-  await expect(page.getByRole('button', { name: /^XAUt\/USDC/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /^SPYx\/USDC/ })).toHaveCount(0);
+  const list = page.getByRole('complementary', { name: 'Markets' });
+  const eth = list.getByRole('button', { name: /^ETH\/USDC/ });
+  await expect(eth).toHaveText(/\d$/);
+  const first = await eth.textContent();
+  await expect(eth).not.toHaveText(first!);
+  // Registered, but quoted by nobody.
+  await expect(list.getByRole('button', { name: /^EWYx\/USDC/ })).toHaveCount(0);
 });
 
 test('Execution: Standard answers for a side and a size, and Pro switches market and venue', async ({ page }) => {

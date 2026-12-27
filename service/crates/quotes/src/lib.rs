@@ -215,7 +215,7 @@ impl Board {
     }
 
     /// The oldest block whose rows the board serves: a leg a venue stopped
-    /// publishing leaves both readers (`snapshot`, `Engine::latest_rows`)
+    /// publishing leaves every reader (`snapshot`, `at_size`, `Engine::latest_rows`)
     /// once it is `BOARD_MAX_AGE_BLOCKS` behind, instead of standing at its
     /// last quote.
     fn oldest_served(&self) -> u64 {
@@ -233,6 +233,17 @@ impl Board {
             .unwrap_or_default();
         v.sort_by(|a, b| a.0.venue_id.cmp(&b.0.venue_id));
         v
+    }
+
+    /// Every venue's latest rows at `size` the board still serves, over
+    /// every market, in no particular order.
+    pub fn at_size(&self, size: f64) -> Vec<QuoteRow> {
+        let oldest = self.oldest_served();
+        self.rows
+            .iter()
+            .filter(|((_, s), _)| *s == size.to_bits())
+            .flat_map(|(_, by)| by.values().filter(|e| e.1 >= oldest).map(|e| e.0.clone()))
+            .collect()
     }
 }
 
