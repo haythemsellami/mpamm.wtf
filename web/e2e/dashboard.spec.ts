@@ -311,6 +311,23 @@ test('a stock token says how its exchange price is converted', async ({ page }) 
   ).toBeVisible();
 });
 
+test('the pickers offer only what a propAMM quotes', async ({ page }) => {
+  // SPYx/USDC keeps its pool in the state, and only a baseline still quotes it.
+  await page.route(/\/api\/markets\?size=1000/, async (route) => {
+    const body = await (await route.fetch()).json();
+    body.quotes.rows = body.quotes.rows.filter(
+      (r: { market: string; venueId: string }) => r.market !== 'SPYx/USDC' || r.venueId === 'kuru-v2',
+    );
+    await route.fulfill({ json: body });
+  });
+  await page.goto('/');
+  const assets = page.getByLabel('Asset').locator('option');
+  await expect(assets).toHaveText(['MON', 'BTC', 'ETH', 'XAUt']);
+  await page.getByRole('button', { name: 'Switch to Pro view' }).click();
+  await expect(page.getByRole('button', { name: /^XAUt\/USDC/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^SPYx\/USDC/ })).toHaveCount(0);
+});
+
 test('Execution: Standard answers for a side and a size, and Pro switches market and venue', async ({ page }) => {
   await page.goto('/');
   const answer = page.getByRole('heading', { level: 1 });

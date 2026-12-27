@@ -43,16 +43,17 @@ import { AxisY, cardStyle, cardTitle, Choice, CLIP, DISPLAY, Facts, GROTESK, Lin
 type Dash = ReturnType<typeof useDashboard>;
 const BOARD_SIZE = 1000;
 const BOARD_POLL_MS = 15_000;
+/** Where the board only says which markets are quoted, not at what price. */
+const MARKETS_POLL_MS = 60_000;
 
 const one = (x: number) => x.toFixed(Math.abs(x) >= 99.95 ? 0 : 1);
 const plain = (x: number, digits: number) => x.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const list = (venues: readonly VenueMeta[]) => venues.map(quoterName).join(', ');
 
-/** Every market's quotes at $1k, while a page needs them; null until the first answer. */
-function useBoard(on: boolean): QuoteRow[] | null {
+/** Every market's quotes at $1k; null until the first answer. */
+function useBoard(every: number): QuoteRow[] | null {
   const [board, setBoard] = useState<QuoteRow[] | null>(null);
   useEffect(() => {
-    if (!on) return;
     let active = true;
     const load = () => {
       if (document.hidden) return;
@@ -66,13 +67,13 @@ function useBoard(on: boolean): QuoteRow[] | null {
     };
     load();
     document.addEventListener('visibilitychange', load);
-    const id = setInterval(load, BOARD_POLL_MS);
+    const id = setInterval(load, every);
     return () => {
       active = false;
       clearInterval(id);
       document.removeEventListener('visibilitychange', load);
     };
-  }, [on]);
+  }, [every]);
   return board;
 }
 
@@ -714,8 +715,7 @@ function Markets({ d, board, markets, mobile }: { d: Dash; board: QuoteRow[] | n
   const [query, setQuery] = useState('');
   const { pair, theme, venuesById } = d;
   const spreads = useMemo(() => boardSpreads(board ?? [], new Map(Object.entries(venuesById))), [board, venuesById]);
-  const shown = useMemo(() => (spreads.size ? markets.filter((m) => m === pair || spreads.has(m)) : markets), [markets, spreads, pair]);
-  const groups = useMemo(() => groupPairs(shown, query), [shown, query]);
+  const groups = useMemo(() => groupPairs(markets, query), [markets, query]);
   return (
     <>
       <div style={{ padding: '10px 12px', borderBottom: '1px solid var(--ln)' }}>
@@ -1184,14 +1184,17 @@ export function Execution({ view }: { view: View }) {
     const onchain = [...d.displayVenues, ...d.baselines].filter((v) => quoteMarkets?.[v.id]?.includes(d.pair) ?? true);
     return reference ? [...onchain, reference] : onchain;
   }, [d.displayVenues, d.baselines, quoteMarkets, d.pair, reference]);
-  // The markets a propAMM has a pool or book for. The board says which are quoted now.
+  const board = useBoard((pro && !mobile) || pairOf(d.pair)?.quoteKind === 'asset' ? BOARD_POLL_MS : MARKETS_POLL_MS);
+  // The markets to choose from: those a propAMM has quoted since the page opened, so one that
+  // skips a poll doesn't leave the list under the pointer. Until the board answers, those a propAMM has a pool or book for.
+  const quoted = useRef(new Set<string>());
   const registered = d.state?.markets;
   const markets = useMemo(() => {
-    const found = new Set(d.displayVenues.flatMap((v) => quoteMarkets?.[v.id] ?? []));
+    for (const m of boardSpreads(board ?? [], new Map(d.displayVenues.map((v) => [v.id, v]))).keys()) quoted.current.add(m);
+    const found = quoted.current.size ? quoted.current : new Set(d.displayVenues.flatMap((v) => quoteMarkets?.[v.id] ?? []));
     const some = (registered ?? []).filter((m) => found.has(m) || m === d.pair);
     return some.length ? some : [d.pair];
-  }, [registered, quoteMarkets, d.displayVenues, d.pair]);
-  const board = useBoard(pro ? !mobile : pairOf(d.pair)?.quoteKind === 'asset');
+  }, [board, registered, quoteMarkets, d.displayVenues, d.pair]);
 
   const quotes = quotesOf(venues, d.quotes?.rows ?? [], d.late, d.pair, d.size);
   const mid = (quotes[0] && rowMid(quotes[0].row)) ?? null;
