@@ -14,6 +14,7 @@ import {
   quoteUsd,
   reach,
   received,
+  priceLabels,
   referenceNote,
   ticksTo,
   tightest,
@@ -178,4 +179,12 @@ it('says how the exchange price is converted', () => {
   expect(referenceNote('MON/USDT0', bybit)).toBe('Bybit includes its 4.5 bps taker fee.');
   expect(referenceNote('MON/ETH', bybit)).toMatch(/converted to ETH at its live price\.$/);
   expect(referenceNote('USDC/USDT0', undefined)).toMatch(/^No exchange is compared/);
+});
+
+it('labels a price axis finely enough to tell its prices apart, at any scale', () => {
+  // 20, 5 and -10 bps from the mid, by hand
+  expect(priceLabels(0.00903, [20, 5, -10])).toEqual(['0.009048', '0.009035', '0.009021']);
+  expect(priceLabels(3626.49, [20, 5, -10])).toEqual(['3,633.7', '3,628.3', '3,622.9']);
+  expect(priceLabels(5_430_000, [20, 5, -10])).toEqual(['5,440,860', '5,432,715', '5,424,570']);
+  expect(new Set(priceLabels(0.0000057536, [1, 0, -1])).size).toBe(3);
 });

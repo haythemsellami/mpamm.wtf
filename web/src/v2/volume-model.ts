@@ -11,14 +11,15 @@ const isoAt = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 /** Every UTC day from the first with trades through `last`: the service's series
  *  without its gaps (it leaves out days nobody traded), so a period counts
- *  calendar days and a bar's place is its date. */
+ *  calendar days and a bar's place is its date. Only `last` is partial here: an
+ *  old day can keep the service's flag from a migration. */
 function everyDay(series: readonly DailyVolume[], last: string): DailyVolume[] {
   const byDay = new Map(series.map((x) => [x.utcDay, x]));
   const out: DailyVolume[] = [];
   const end = Date.parse(last);
   for (let t = Date.parse(series[0].utcDay); t <= end; t += DAY_MS) {
     const utcDay = isoAt(t);
-    out.push(byDay.get(utcDay) ?? { utcDay, byVenue: {}, partial: false });
+    out.push({ utcDay, byVenue: byDay.get(utcDay)?.byVenue ?? {}, partial: t === end });
   }
   return out;
 }
@@ -31,13 +32,14 @@ export interface VenueTotals {
   gas: number;
   /** Some of `gas` is an estimate: it is written with ≈. */
   gasApprox: boolean;
-  /** Volume over the equally long period before, null when history starts inside it. */
+  /** Volume in the period's full days, and in as many days before them: today, unfinished, would read as a fall. `before` is null when history starts inside it. */
+  full: number;
   before: number | null;
 }
 
-/** Whole days only: today is not in any period, and is read on its own. `now` is
- *  the UTC day it is. Neither the series' last day nor its `partial` flag tells:
- *  a quiet day has no row, and an old day can keep the flag of a migration. */
+/** A period ends with today, up to the latest block. `now` is the UTC day it is:
+ *  the series' last day doesn't tell, as a quiet day has no row. Days are UTC
+ *  because the service keeps older history only as a total per UTC day. */
 export function volumeModel(
   series: readonly DailyVolume[],
   gas: GasResponse | null,
@@ -50,9 +52,10 @@ export function volumeModel(
   const all = series.length ? everyDay(series, last > now ? last : now) : [];
   const today = all.at(-1) ?? null;
   const closed = all.slice(0, -1);
-  const from = period ? Math.max(0, closed.length - period) : 0;
-  const days = closed.slice(from);
-  const prior = period && from >= period ? closed.slice(from - period, from) : null;
+  const from = period ? Math.max(0, all.length - period) : 0;
+  const days = all.slice(from);
+  const full = closed.slice(from);
+  const prior = period && from >= period - 1 ? closed.slice(from - (period - 1), from) : null;
 
   const gasByDay = new Map(gas?.days.map((g) => [g.utcDay, g]));
   const usdOf = (list: readonly DailyVolume[], id: string) => list.reduce((t, x) => t + (x.byVenue[id]?.usd ?? 0), 0);
@@ -70,12 +73,13 @@ export function volumeModel(
         swaps: list.some((x) => (x.byVenue[venue.id]?.usd ?? 0) > 0 && !x.byVenue[venue.id].swaps) ? null : swapsOf(list, venue.id),
         gas: gasOf(list, venue.id),
         gasApprox: approx(list, venue.id),
+        full: usdOf(full, venue.id),
         before: before && usdOf(before, venue.id),
       }))
       .sort((a, b) => b.usd - a.usd);
   const peak = (ids: readonly VenueMeta[]) => {
     let best = { usd: 0, utcDay: '' };
-    for (const x of closed) {
+    for (const x of all) {
       const usd = ids.reduce((t, v) => t + (x.byVenue[v.id]?.usd ?? 0), 0);
       if (usd > best.usd) best = { usd, utcDay: x.utcDay };
     }
@@ -87,6 +91,7 @@ export function volumeModel(
     today,
     closed,
     days,
+    full,
     prior,
     ranked: totals(days, prior),
     totals,
@@ -102,7 +107,8 @@ export function volumeModel(
 export type VolumeModel = ReturnType<typeof volumeModel>;
 
 export const bucketLabel = (b: Bucket, gran: Gran): string =>
-  gran === 'M' ? month(b.iso0) : b.iso0 === b.isoEnd ? day(b.iso0, true) : `${day(b.iso0)} to ${day(b.isoEnd, true)}`;
+  (gran === 'M' ? month(b.iso0) : b.iso0 === b.isoEnd ? day(b.iso0, true) : `${day(b.iso0)} to ${day(b.isoEnd, true)}`) +
+  (b.partial ? ' so far' : '');
 
 export interface Tick {
   text: string;
@@ -116,7 +122,7 @@ export function bucketTicks(buckets: readonly Bucket[], gran: Gran, n: number): 
   return Array.from({ length: k }, (_, j) => {
     const i = k < 2 ? 0 : Math.round((j * (buckets.length - 1)) / (k - 1));
     return {
-      text: gran === 'M' ? month(buckets[i].iso0).replace(' 20', ' ’') : day(buckets[i].iso0),
+      text: buckets[i].partial ? 'now' : gran === 'M' ? month(buckets[i].iso0).replace(' 20', ' ’') : day(buckets[i].iso0),
       at: `${((i + 0.5) / buckets.length) * 100}%`,
       shift: inside && j === 0 ? 'none' : inside && j === k - 1 ? 'translateX(-100%)' : 'translateX(-50%)',
     };

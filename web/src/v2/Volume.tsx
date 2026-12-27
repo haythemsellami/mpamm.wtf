@@ -4,7 +4,7 @@ import { useViewport } from '../lib/viewport';
 import type { Bucket } from '../lib/volume-buckets';
 import { useDashboard } from '../store';
 import { venueColor } from '../theme';
-import { change, count, day, niceMax, share, usd, usdAxis } from './format';
+import { change, count, day, local, niceMax, share, usd, usdAxis } from './format';
 import type { View } from './Shell';
 import { AxisY, cardStyle, cardTitle, Choice, CLIP, DISPLAY, Facts, Figures, GROTESK, PRO_TITLE, StandardPage } from './ui';
 import {
@@ -36,7 +36,10 @@ const PERIODS_PRO = [
 const mon = (x: number, approx: boolean) => `${approx ? '≈' : ''}${count(x)} MON`;
 const sum = (list: readonly number[]) => list.reduce((a, b) => a + b, 0);
 
-/** Stacked bars. With `onPick` each is a button, and the picked one stays lit. */
+/** When a new UTC day starts, on the viewer's clock. */
+const dayStart = (m: VolumeModel) => local(Date.parse(m.all[m.all.length - 1].utcDay)).slice(11, 16);
+
+/** Stacked bars, the unfinished one paler. With `onPick` each is a button, and the picked one stays lit. */
 function Bars({
   buckets,
   gran,
@@ -70,7 +73,7 @@ function Bars({
           minWidth: 0,
           display: 'flex',
           flexDirection: 'column-reverse',
-          opacity: picked === null || picked === b.iso0 ? 1 : 0.35,
+          opacity: picked !== null && picked !== b.iso0 ? 0.35 : b.partial ? 0.6 : 1,
         };
         const segments = parts.map(([v, x]) => (
           <i key={v.id} style={{ display: 'block', flex: 'none', width: '100%', height: `${(x / max) * 100}%`, background: color(v) }} />
@@ -164,25 +167,25 @@ function Standard({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }:
   const picked = buckets.find((b) => b.iso0 === pick) ?? null;
   const per = period ? `${period} days` : 'all time';
   const total = sum(m.ranked.map((x) => x.usd));
-  const before = m.prior && m.sumUsd(m.prior);
   const venues = m.ranked.filter((x) => x.usd > 0).map((x) => x.venue);
   const rows = (picked ? m.totals(picked.days) : m.ranked).filter((x) => x.usd > 0);
   const shown = sum(rows.map((x) => x.usd));
   const max = niceMax(Math.max(...buckets.map((b) => m.sumUsd(b.days))));
-  const first = m.closed[0].utcDay,
-    last = m.closed[m.closed.length - 1].utcDay,
+  const first = m.all[0].utcDay,
     from = m.days[0].utcDay;
   const gas = m.ranked.filter((x) => x.gas > 0).sort((a, b) => b.gas - a.gas);
 
-  const change0 = before ? change(total, before) : '';
+  const change0 = m.prior ? change(m.sumUsd(m.full), m.sumUsd(m.prior)) : '';
   const lead = m.ranked[0];
   const sub = [
-    period ? change0 && `${change0[0].toUpperCase()}${change0.slice(1)} on the ${per} before.` : `Since ${day(first, true)}.`,
+    period
+      ? change0 && `${change0[0].toUpperCase()}${change0.slice(1)} on the ${period - 1} days before, counting full days.`
+      : `Since ${day(first, true)}.`,
     total > 0 && `${lead.venue.name} handled ${share(lead.usd / total)} of it.`,
   ];
 
   let run = 0;
-  const running = m.closed.map((x) => (run += m.sumUsd([x])));
+  const running = m.all.map((x) => (run += m.sumUsd([x])));
   const points = running
     .map((y, i) => `${((i / Math.max(1, running.length - 1)) * 600).toFixed(1)} ${(196 - (y / (run || 1)) * 190).toFixed(1)}`)
     .join('L');
@@ -216,9 +219,7 @@ function Standard({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }:
         <div style={{ ...card, flex: mobile ? '1 1 100%' : '999 1 600px', display: 'flex', flexDirection: 'column' }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '4px 20px' }}>
             <h2 style={title}>{period ? 'Traded each day' : 'Traded each month'}</h2>
-            <span style={{ color: 'var(--mut)' }}>
-              Full UTC days, {day(from, from.slice(0, 4) !== last.slice(0, 4))} to {day(last, true)}
-            </span>
+            <span style={{ color: 'var(--mut)' }}>{day(from, true)} to now, in UTC days</span>
           </div>
           <div style={{ flex: 1, display: 'flex', minHeight: mobile ? 230 : 340, marginTop: mobile ? 14 : 20 }}>
             <AxisY labels={[usdAxis(max), usdAxis(max / 2), '$0']} width={gutter} size={14} />
@@ -287,7 +288,7 @@ function Standard({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }:
                   <div style={{ textAlign: 'right' }}>
                     <div style={{ font: `600 20px ${DISPLAY}` }}>{usd(x.usd)}</div>
                     <div style={{ fontSize: 14, color: 'var(--mut)' }}>
-                      {[share(x.usd / shown), !picked && x.before !== null && change(x.usd, x.before)].filter(Boolean).join(', ')}
+                      {[share(x.usd / shown), !picked && x.before !== null && change(x.full, x.before)].filter(Boolean).join(', ')}
                     </div>
                   </div>
                 </li>
@@ -324,7 +325,7 @@ function Standard({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }:
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8, fontSize: 14, color: 'var(--mut)' }}>
             <span>{day(first, true)}</span>
-            <span>{day(last, true)}</span>
+            <span>now</span>
           </div>
         </div>
         <div style={{ ...card, padding: mobile ? '18px 16px' : '24px 28px 18px' }}>
@@ -353,7 +354,8 @@ function Standard({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }:
       </section>
       <p style={{ margin: 0, color: 'var(--mut)' }}>
         Volume is the dollar value of each completed swap.
-        {m.today && ` Today isn’t included until the day ends: ${usd(m.sumUsd([m.today]))} so far.`}
+        {` Days run on UTC: a new one starts at ${dayStart(m)} your time.`}
+        {m.today && ` The last bar is paler because its day isn’t over: ${usd(m.sumUsd([m.today]))} so far.`}
         {gas.some((x) => x.gasApprox) &&
           ` ≈ marks gas that was partly estimated${exactFrom && from < exactFrom ? `, before ${day(exactFrom, true)}` : ''}.`}
       </p>
@@ -393,12 +395,11 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }: Shar
   const shown = sum(rows.map((x) => x.usd));
   const focus: VenueTotals = m.ranked.find((x) => x.venue.id === (venueId ?? rows[0]?.venue.id)) ?? m.ranked[0];
 
-  const first = m.closed[0].utcDay,
-    last = m.closed[m.closed.length - 1].utcDay,
+  const first = m.all[0].utcDay,
     from = m.days[0].utcDay;
   const everyone = m.ranked.map((x) => x.venue);
-  const week = m.sumUsd(m.closed.slice(-7)),
-    weekBefore = m.closed.length >= 14 ? change(week, m.sumUsd(m.closed.slice(-14, -7))) : '';
+  const week = m.sumUsd(m.all.slice(-7)),
+    weekBefore = m.closed.length >= 12 ? change(m.sumUsd(m.closed.slice(-6)), m.sumUsd(m.closed.slice(-12, -6))) : '';
   const peak = m.peak(everyone),
     focusPeak = m.peak([focus.venue]);
   const periodText = period ? `${period}D` : 'All time';
@@ -406,11 +407,11 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }: Shar
   const gasApprox = gasVenues.some((v) => m.approx(gasDays, v.id));
 
   // All history in at most 100 columns, each its days' average.
-  const columns = Math.min(100, m.closed.length);
+  const columns = Math.min(100, m.all.length);
   const overview = Array.from({ length: columns }, (_, i) => {
-    const a = Math.floor((i * m.closed.length) / columns),
-      z = Math.floor(((i + 1) * m.closed.length) / columns);
-    return { usd: m.sumUsd(m.closed.slice(a, z)) / (z - a), on: m.closed[z - 1].utcDay >= from };
+    const a = Math.floor((i * m.all.length) / columns),
+      z = Math.floor(((i + 1) * m.all.length) / columns);
+    return { usd: m.sumUsd(m.all.slice(a, z)) / (z - a), on: m.all[z - 1].utcDay >= from };
   });
   const overviewMax = Math.max(...overview.map((x) => x.usd)) || 1;
 
@@ -437,12 +438,12 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }: Shar
       mobile={mobile}
       items={[
         ['All time', usd(m.sumUsd(m.all)), `since ${day(first, true)}`],
-        ['Last 7 days', usd(week), weekBefore && `${weekBefore} on prior 7`],
+        ['Last 7 days', usd(week), weekBefore && `${weekBefore}, full days`],
         ...(mobile
           ? []
           : ([['Swaps, all time', count(sum(everyone.map((v) => m.swapsOf(m.all, v.id)))), 'indexed']] as [string, string, string][])),
         ['Peak day', usd(peak.usd), peak.utcDay && day(peak.utcDay, true)],
-        ['Today so far', usd(m.today ? m.sumUsd([m.today]) : 0), 'partial day'],
+        ['Today, UTC', usd(m.today ? m.sumUsd([m.today]) : 0), `since ${dayStart(m)} local`],
       ]}
     />
   );
@@ -522,7 +523,7 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }: Shar
             />
           ))}
         </div>
-        <span>{day(last, true)}</span>
+        <span>now</span>
       </div>
     </section>
   );
@@ -689,7 +690,7 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }: Shar
       />
     </>
   );
-  const span = `${day(from, true)} to ${day(last, true)}`;
+  const span = `${day(from, true)} to now`;
 
   if (mobile)
     return (
@@ -836,7 +837,7 @@ export function Volume({ view }: { view: View }) {
   // Read on every render, and blocks render: the day turns over within a second of midnight.
   const now = new Date().toISOString().slice(0, 10);
   const m = useMemo(() => volumeModel(d.volume, d.gas, d.displayVenues, period, now), [d.volume, d.gas, d.displayVenues, period, now]);
-  if (!m.closed.length || !d.displayVenues.length)
+  if (!m.all.length || !d.displayVenues.length)
     return <p style={{ margin: 0, padding: mobile ? 16 : view === 'pro' ? 16 : '28px 48px', color: 'var(--mut)' }}>Loading volume…</p>;
   const shared: Shared = {
     m,

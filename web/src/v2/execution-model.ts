@@ -76,6 +76,13 @@ export function reach(values: readonly number[]): number {
   const limit = 4 * v[v.length >> 1];
   return niceMax((v.filter((x) => x <= limit).pop() ?? v[0]) * 1.05);
 }
+/** Prices at even distances (bps) from the mid, with the digits that tell one from the next. */
+export function priceLabels(mid: number, away: readonly number[]): string[] {
+  const step = (mid * Math.abs(away[1] - away[0])) / 1e4;
+  const digits = Math.min(12, Math.max(0, 1 - Math.floor(Math.log10(step))));
+  return away.map((x) => (mid * (1 + x / 1e4)).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
+}
+
 /** Round values from 0 to at least `max`, in two or three steps. */
 export function ticksTo(max: number): number[] {
   const e = 10 ** Math.floor(Math.log10(max / 3));

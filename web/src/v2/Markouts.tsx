@@ -6,7 +6,7 @@ import { useTapePages } from '../lib/tape-pages';
 import { useViewport } from '../lib/viewport';
 import { LB_WIN_DAYS, useDashboard } from '../store';
 import { venueColor } from '../theme';
-import { ago, amount, bps, day, gain, money, niceMax, price, share, tone, usd } from './format';
+import { ago, amount, bps, day, gain, local, money, niceMax, price, share, tone, usd } from './format';
 import { viaName } from './leaderboard-model';
 import { atMarket, biggestGaps, got, markout, SECONDS, SECONDS_TEXT, settled, summary, traderSide, venueName, via } from './markouts-model';
 import type { View } from './Shell';
@@ -433,11 +433,11 @@ function Pro({ d, mobile }: { d: Dash; mobile: boolean }) {
     t0 = plotted.at(-1)?.ts ?? now;
   const long = t1 - t0 > 86_400_000;
   const clock = (ts: number) => {
-    const iso = new Date(ts).toISOString();
+    const iso = local(ts);
     return long ? `${day(iso.slice(0, 10))} ${iso.slice(11, 16)}` : iso.slice(11, 16);
   };
   const reach = useMemo(() => niceMax(Math.max(10, ...plotted.map((f) => Math.abs(markout(f, moment)!)))), [plotted, moment]);
-  const spanned = shown.length ? `${clock(shown[shown.length - 1].ts)} to ${clock(shown[0].ts)}${long ? '' : ' UTC'}` : 'no trades';
+  const spanned = shown.length ? `${clock(shown[shown.length - 1].ts)} to ${clock(shown[0].ts)}` : 'no trades';
 
   const dots = useMemo(
     () =>
@@ -674,7 +674,7 @@ function Pro({ d, mobile }: { d: Dash; mobile: boolean }) {
       style: { color: tone(x), fontWeight: i === moment ? 700 : 400 } satisfies CSSProperties,
     };
   };
-  const time = (f: Fill) => new Date(f.ts).toISOString().slice(11, 19);
+  const time = (f: Fill) => local(f.ts).slice(11, 19);
   const size = (x: number) => (x >= 1e4 ? usd(x) : x >= 100 ? `$${whole(x)}` : `$${x.toFixed(2)}`);
   const pager = (
     <div
@@ -765,7 +765,7 @@ function Pro({ d, mobile }: { d: Dash; mobile: boolean }) {
             key={f.id}
             type="button"
             aria-pressed={f.id === sel?.id}
-            title={`${name}, ${time(f)} UTC`}
+            title={`${name}, ${time(f)} your time`}
             onClick={() => setSel(f.id)}
             style={{
               width: '100%',
@@ -978,7 +978,7 @@ function Pro({ d, mobile }: { d: Dash; mobile: boolean }) {
           >
             <thead>
               <tr>
-                {head('Time, UTC', '11%', 'left', { paddingLeft: 16 })}
+                {head('Your time', '11%', 'left', { paddingLeft: 16 })}
                 {head('Venue', '16%', 'left')}
                 {head('Pair', '12%', 'left')}
                 {head('Side', '5%', 'left')}

@@ -5,7 +5,7 @@ import { poolLeaderboardLabel } from '../lib/leaderboard-pool';
 import { useViewport } from '../lib/viewport';
 import { LB_WIN_DAYS, useDashboard } from '../store';
 import { venueColor } from '../theme';
-import { amount, bps, count, day, gain, money, niceMax, share, tone, usd } from './format';
+import { amount, bps, count, day, gain, local, money, niceMax, share, tone, usd } from './format';
 import { aheadText, MOMENTS, overTime, venueSide, viaName, type Row } from './leaderboard-model';
 import type { View } from './Shell';
 import {
@@ -669,11 +669,11 @@ function Pro({ d, lb, mobile, color }: Shared) {
           const mk = -(f.markoutsBps[moment.index] ?? 0),
             got = (mk * f.usd) / 1e4,
             venue = d.venuesById[f.venueId] ?? null,
-            when = new Date(f.ts).toISOString();
+            when = local(f.ts);
           return (
             <li
               key={f.id}
-              title={`${venue?.name ?? f.venueId}, ${day(when.slice(0, 10))} ${when.slice(11, 19)} UTC, ${f.txHash}`}
+              title={`${venue?.name ?? f.venueId}, ${day(when.slice(0, 10))} ${when.slice(11, 19)} your time, ${f.txHash}`}
               style={{ minHeight: 34, padding: '0 16px', borderTop: '1px solid var(--ln)', display: 'flex', alignItems: 'center', gap: 9 }}
             >
               <i style={{ width: 8, height: 8, flex: 'none', background: color({ venue }) }} />

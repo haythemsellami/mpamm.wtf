@@ -11,6 +11,9 @@ export function day(iso: string, year = false): string {
 /** `2026-12-26` → `Dec 2026`. */
 export const month = (iso: string): string => `${MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`;
 
+/** A time on the viewer's clock, as `2026-12-28T00:33:54`. */
+export const local = (ts: number): string => new Date(ts - new Date(ts).getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+
 /** `$1.75B`, `$105M`, `$340k`, `$12`: three digits in millions and billions. */
 export function usd(x: number): string {
   const f = (v: number) => (v >= 99.95 ? v.toFixed(0) : v >= 9.995 ? v.toFixed(1) : v.toFixed(2));
@@ -51,7 +54,7 @@ export function ago(ts: number, now: number): string {
   const s = (now - ts) / 1000;
   if (s < 90) return `${Math.max(1, Math.round(s))} sec ago`;
   if (s < 5400) return `${Math.round(s / 60)} min ago`;
-  return s < 86_400 ? `${Math.round(s / 3600)} h ago` : day(new Date(ts).toISOString().slice(0, 10));
+  return s < 86_400 ? `${Math.round(s / 3600)} h ago` : day(local(ts).slice(0, 10));
 }
 
 /** A share in words: `71%`, `under 1%`. */
