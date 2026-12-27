@@ -3,8 +3,6 @@ import {
   QUOTE_STATS_REFRESH_MS,
   topicKey,
   type CompactQuoteHistory,
-  type DailyVolume,
-  type GasResponse,
   type MarketsResponse,
   type QuoteStatsResponse,
   type StreamEnvelope,
@@ -29,18 +27,14 @@ const quoteBack = async (page: Page, seconds: number) => {
   await page.mouse.move(chart.x + 10 + (chart.width - 68) * (1 - seconds / 60), chart.y + chart.height / 2);
   return page.locator('[data-legend-venue="poe"] > div').nth(1);
 };
-test.beforeEach(async ({ context }) => {
-  await context.addInitScript(() => {
-    try {
-      localStorage.setItem('pamm-tour-dismissed', '1');
-    } catch {}
-  });
-});
+/** Opens a tab from the header, or from a phone's bottom bar. */
+const open = (page: Page, tab: string) =>
+  page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: tab, exact: true }).click();
 
 for (const [tab, topics] of [
-  ['markouts', 2],
-  ['volume', 3],
-  ['leaderboard', 1],
+  ['Markouts', 2],
+  ['Volume', 3],
+  ['Leaderboard', 1],
 ] as const) {
   test(`${tab} defers quote history until Execution is opened`, async ({ page }) => {
     const history: string[] = [];
@@ -48,20 +42,20 @@ for (const [tab, topics] of [
       if (new URL(request.url()).pathname === '/api/quotes/history') history.push(request.url());
     });
     const bootstrap = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/bootstrap' && response.ok());
-    await page.goto(`/${tab}`);
+    await page.goto(`/${tab.toLowerCase()}`);
     await bootstrap;
     await expect.poll(async () => (await health(page)).topics).toBe(topics);
     const initialRequests = history.length;
     expect(initialRequests).toBe(0);
     const quoteHistory = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/quotes/history' && response.ok());
-    await page.getByRole('button', { name: /EXECUTION$/ }).click();
+    await open(page, 'Execution');
     await quoteHistory;
     await expect(page.getByText('ROLLING_STATS', { exact: true })).toBeVisible();
     await expect.poll(async () => (await health(page)).topics).toBe(3);
     const executionRequests = history.length;
     expect(executionRequests).toBeGreaterThan(0);
     const back = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/bootstrap' && response.ok());
-    await page.getByRole('button', { name: new RegExp(`${tab.toUpperCase()}$`) }).click();
+    await open(page, tab);
     await back;
     await expect.poll(async () => (await health(page)).topics).toBe(topics);
     const returnRequests = history.length - executionRequests;
@@ -103,29 +97,31 @@ test('two browser tabs share one socket, union selections, and keep every dashbo
   await expect.poll(async () => (await health(page)).topics).toBe(3);
   const paths = new Set<string>();
   page.on('request', (request) => paths.add(new URL(request.url()).pathname));
-  await page.getByRole('button', { name: /VOLUME$/ }).click();
+  await open(page, 'Volume');
   await expect.poll(async () => (await health(page)).topics).toBe(3);
   await expect.poll(() => paths.has('/api/gas')).toBe(true);
-  await page.getByRole('button', { name: /MARKOUTS$/ }).click();
-  await expect(page.getByRole('button', { name: 'Pause the live tape' })).toBeVisible();
+  await open(page, 'Markouts');
+  await page.getByRole('button', { name: 'Switch to Pro view' }).click();
+  const pause = page.getByRole('button', { name: 'Pause', exact: true });
+  await expect(pause).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
   await expect.poll(async () => (await health(page)).connections).toBe(0);
   const restoredFills = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/fills' && response.ok());
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
   await restoredFills;
   await expect.poll(async () => (await health(page)).connections).toBe(1);
-  await page.getByRole('button', { name: 'Pause the live tape' }).click();
-  await expect(page.getByRole('button', { name: 'Resume the live tape' })).toBeVisible();
-  await page.getByRole('button', { name: /LEADERBOARD$/ }).click();
+  await pause.click();
+  await expect(page.getByRole('button', { name: 'Resume', exact: true })).toBeVisible();
+  await open(page, 'Leaderboard');
   await expect.poll(async () => (await health(page)).topics).toBe(1);
   await expect.poll(() => [...paths].some((path) => path.startsWith('/api/analytics/'))).toBe(true);
-  const wideWindow = page.waitForResponse(
+  const otherWindow = page.waitForResponse(
     async (response) =>
-      new URL(response.url()).pathname.startsWith('/api/analytics/') && response.ok() && (await response.json()).days === 30,
+      new URL(response.url()).pathname.startsWith('/api/analytics/') && response.ok() && (await response.json()).days === 7,
   );
-  await page.getByRole('button', { name: '30D', exact: true }).click();
-  await wideWindow;
-  await page.getByRole('button', { name: /EXECUTION$/ }).click();
+  await page.getByRole('button', { name: '7D', exact: true }).click();
+  await otherWindow;
+  await open(page, 'Execution');
   await expect.poll(async () => (await health(page)).topics).toBe(3);
   await page.getByRole('button', { name: /Switch to .* theme/ }).click();
   expect(errors).toEqual([]);
@@ -276,7 +272,7 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   expect(quoteRequests).toEqual([]);
   const replayResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/quotes/history' && response.ok());
   const statsResponse = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/quotes/stats' && response.ok());
-  await page.getByRole('button', { name: /EXECUTION$/ }).click();
+  await open(page, 'Execution');
   const replay = await (await replayResponse).json();
   const stats = await (await statsResponse).json();
   const duringAbsence = replay.frames.filter((q: { block: number }) => q.block > firstBlock && q.block <= firstBlock + 8);
@@ -355,32 +351,6 @@ test('a venue that misses a block stays greyed with its age, and the timing over
   await expect(overlay.locator('[data-hop="proposal → paint"]')).not.toContainText('—');
 });
 
-test('the burn chart marks estimated days with ≈ and where exact gas begins', async ({ page, request }) => {
-  const gas = (await (await request.get('/api/gas')).json()) as GasResponse;
-  // The fake estimates its history up to a cutover 12 days back.
-  expect(gas.exactFromUtc).toBeTruthy();
-  const exactFrom = gas.exactFromUtc!;
-  const days = ((await (await request.get('/api/volume')).json()) as DailyVolume[]).map((d) => d.utcDay);
-  const first = days.findIndex((d) => d >= exactFrom);
-  const at = new Date(`${exactFrom}T00:00:00Z`);
-  const month = at.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }).toUpperCase();
-  await page.goto('/volume');
-  await expect(page.locator('[data-exact-from]')).toHaveText(`EXACT · ${month} ${at.getUTCDate()} →`);
-  await expect(page.locator('[data-exact-from-brush]')).toHaveCount(1);
-  await expect(page.getByText(`exact from ${exactFrom} · ≈ estimated earlier`)).toBeVisible();
-  // The fake's history is shorter than the default window: one bar per day.
-  const bars = page.locator('[data-burn-bars] > div');
-  await expect(bars).toHaveCount(days.length);
-  const tip = page.locator('[data-burn-tip]');
-  await bars.nth(first - 1).hover();
-  await expect(tip).toContainText(days[first - 1]);
-  await expect(tip).toContainText('≈');
-  await bars.nth(first).hover();
-  await expect(tip).toContainText(days[first]);
-  await expect(tip).toContainText('MON');
-  await expect(tip).not.toContainText('≈');
-});
-
 test('a cold Execution load past a replacement asks once for its history and statistics and shows both', async ({ context, page }) => {
   const requests: { path: string; at: number }[] = [];
   page.on('request', (request) => {
@@ -442,27 +412,17 @@ test('an Execution load draws the blocks quoted while its stream was opening', a
   expect(requests).toHaveLength(2);
 });
 
-test('the top bar names the chain source', async ({ page, request }) => {
-  // The service reports its own node (or fallback mode's hosted node).
-  const rpc = (await (await request.get('/api/markets')).json()).state?.rpc;
-  expect(rpc).toBeTruthy();
-  await page.goto('/');
-  await expect(page.locator('[data-quote-block], [data-tab]').first()).toBeVisible();
-  const chip = page.getByRole('status', { name: /RPC healthy|No RPC endpoint|Primary RPC unhealthy/ });
-  await expect(chip).toContainText('RPC OK');
-});
-
-test('?ui=v2 opens the v2 shell: its view, theme and flag survive the tabs and a reload', async ({ page }) => {
+test('the view and theme survive the tabs and a reload, and each tab opens at its top', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  await page.goto('/volume?ui=v2');
+  await page.goto('/volume');
   const nav = page.getByRole('navigation', { name: 'Main' });
   await expect(nav.getByRole('link', { name: 'Volume' })).toHaveAttribute('aria-current', 'page');
   await expect(page.getByText(/^Live at block [\d,]+$/)).toBeVisible();
   await page.getByRole('button', { name: 'Switch to Pro view' }).click();
   await page.getByRole('button', { name: 'Switch to Dark theme' }).click();
   await nav.getByRole('link', { name: 'Execution' }).click();
-  await expect(page).toHaveURL(/\/\?ui=v2$/);
+  await expect(page).toHaveURL(/\/$/);
   await expect(page.locator('[data-quote-block]')).toHaveAttribute('data-quote-block', /^\d+$/);
   await page.reload();
   await expect(page.getByRole('button', { name: 'Switch to Standard view' })).toBeVisible();
@@ -471,20 +431,16 @@ test('?ui=v2 opens the v2 shell: its view, theme and flag survive the tabs and a
   await expect(nav).toBeInViewport();
   await page.evaluate(() => window.scrollTo(0, 600));
   await nav.getByRole('link', { name: 'Markouts' }).click();
-  await expect(page).toHaveURL(/\/markouts\?ui=v2$/);
+  await expect(page).toHaveURL(/\/markouts$/);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await page.keyboard.press('Tab');
   await expect(page.locator('main :focus')).toHaveCount(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   expect(errors).toEqual([]);
-  // The flag is the only way in: the saved view and theme don't bring v2 to v1's address.
-  await page.goto('/volume');
-  await expect(page.getByRole('button', { name: 'Switch to Standard view' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /VOLUME$/ })).toBeVisible();
 });
 
-test('v2 Volume: a bar narrows the breakdown to its day, and Pro hides a venue from the charts alone', async ({ page }) => {
-  await page.goto('/volume?ui=v2');
+test('Volume: a bar narrows the breakdown to its day, and Pro hides a venue from the charts alone', async ({ page }) => {
+  await page.goto('/volume');
   await expect(page.getByRole('heading', { level: 1, name: /^propAMMs traded \$[\d.]+[kM] in 30 days\.$/ })).toBeVisible();
   const bars = page.locator('main button[aria-label*=", $"]');
   await bars.last().click();
@@ -504,12 +460,12 @@ test('v2 Volume: a bar narrows the breakdown to its day, and Pro hides a venue f
   expect(await total.innerText()).toBe(before);
 });
 
-test('v2 Leaderboard: opens on 30 days, follows its period and rank, and Pro groups and filters', async ({ page }) => {
+test('Leaderboard: opens on 30 days, follows its period and rank, and Pro groups and filters', async ({ page }) => {
   const asked: string[] = [];
   page.on('request', (r) => {
     if (/\/api\/(leaderboard|markout-curves)/.test(r.url())) asked.push(new URL(r.url()).search);
   });
-  await page.goto('/leaderboard?ui=v2');
+  await page.goto('/leaderboard');
   const title = page.getByRole('heading', { level: 1 });
   await expect(title).toHaveText(/ in 30 days\.$/);
   await page.getByRole('button', { name: '7 days', exact: true }).click();
@@ -531,8 +487,8 @@ test('v2 Leaderboard: opens on 30 days, follows its period and rank, and Pro gro
   expect(new Set(asked.filter((q) => q !== '?days=1'))).toEqual(new Set(['?days=30', '?days=7']));
 });
 
-test('v2 Markouts: Standard explains a trade, and Pro filters, pauses and loads older ones', async ({ page }) => {
-  await page.goto('/markouts?ui=v2');
+test('Markouts: Standard explains a trade, and Pro filters, pauses and loads older ones', async ({ page }) => {
+  await page.goto('/markouts');
   await expect(page.getByRole('heading', { level: 1, name: /^Traders came out .* the market\.$/ })).toBeVisible();
   await page.getByRole('button', { name: '1 min', exact: true }).click();
   await expect(page.getByRole('heading', { level: 1, name: /^A minute later, traders were .* the market\.$/ })).toBeVisible();

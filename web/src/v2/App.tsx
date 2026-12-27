@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, type CSSProperties } from 'react';
+import { useLayoutEffect, useState, type CSSProperties } from 'react';
 import { TimingOverlay } from '../components/TimingOverlay';
 import { useViewport } from '../lib/viewport';
 import { useDashboard } from '../store';
@@ -24,21 +24,15 @@ const PAGE: Record<View, CSSProperties> = {
   pro: { fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, monospace", fontSize: 13 },
 };
 
-/** The v2 dashboard, opened with `?ui=v2` until it replaces v1 (docs/dashboard-v2.md). */
-export default function AppV2() {
-  const { tab, set } = useDashboard();
+/** The dashboard (docs/dashboard-v2.md). */
+export function App() {
+  const { tab } = useDashboard();
   const { mobile } = useViewport();
   const [view, setView] = useState(initialView);
   // The tokens in v2.css are keyed by it; the theme attribute is the store's.
   useLayoutEffect(() => {
     document.documentElement.dataset.view = view;
   }, [view]);
-  // The design opens the leaderboard on 30 days; v1, whose default the store holds, on 24 hours.
-  useEffect(() => {
-    set('lbWin', '30D');
-    // Once: `set` is a new function on every store update.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
   const choose = (next: View) => {
     setView(next);
     try {
@@ -59,9 +53,9 @@ export default function AppV2() {
         ) : tab === 'markouts' ? (
           <Markouts view={view} />
         ) : (
-          // v1's tabs, in v1's type, until each one's v2 page replaces it
+          // v1's tab, in v1's type, until its v2 page replaces it
           <div style={{ fontFamily: MONO, fontSize: 16, lineHeight: 'normal', color: 'var(--text)' }}>
-            {tab === 'exec' && <ExecutionTab />}
+            <ExecutionTab />
           </div>
         )}
       </main>

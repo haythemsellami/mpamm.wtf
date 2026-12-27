@@ -49,8 +49,8 @@ setting. What the proxy must do:
   content-hashed files (`/assets/*`) carry `Cache-Control: public, max-age=31536000,
   immutable`, so browsers and any cache in front keep them for a year, and any other path
   under `/assets` is a `404`. Everything else of the dashboard (`index.html`, which also
-  answers the app's own routes, and the root files such as `favicon.svg`, `og.png` and
-  the tour's videos) carries `Cache-Control: no-cache` with its `Last-Modified`, so it is
+  answers the app's own routes, and the root files such as `favicon.svg` and
+  `og.png`) carries `Cache-Control: no-cache` with its `Last-Modified`, so it is
   revalidated (a `304` while unchanged). The stream compresses its own frames, once per
   topic (`mpamm.v2.gzip`).
 - **Add HSTS.** The service sends no `Strict-Transport-Security`, so the proxy sends
