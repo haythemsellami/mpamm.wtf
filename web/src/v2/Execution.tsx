@@ -25,6 +25,7 @@ import {
   quoteUsd,
   reach,
   received,
+  priceLabels,
   referenceNote,
   SIZES,
   statSize,
@@ -37,7 +38,7 @@ import {
 } from './execution-model';
 import { bps } from './format';
 import type { View } from './Shell';
-import { cardStyle, cardTitle, Choice, CLIP, DISPLAY, Facts, GROTESK, Lines, PRO_TITLE, spread, StandardPage } from './ui';
+import { AxisY, cardStyle, cardTitle, Choice, CLIP, DISPLAY, Facts, GROTESK, Lines, PRO_TITLE, spread, StandardPage } from './ui';
 
 type Dash = ReturnType<typeof useDashboard>;
 const BOARD_SIZE = 1000;
@@ -248,7 +249,6 @@ function Standard({
   mobile,
   venues,
   reference,
-  silent,
   quotes,
   mid,
   markets,
@@ -568,9 +568,16 @@ function Standard({
     const names = quotes.flatMap((q) =>
       q[key] === null || q[key] < lo || q[key] > hi ? [] : [{ q, y: ((hi - q[key]) / (hi - lo)) * 100 }],
     );
+    const across = [hi, (hi + lo) / 2, lo];
+    const labels = priceLabels(mid, across);
+    const gutter = Math.max(...labels.map((x) => x.length)) * 8 + 12;
     return (
       <>
-        <div style={{ display: 'flex', marginTop: 16 }}>
+        <div style={{ marginTop: 4, fontSize: 14, color: 'var(--mut)' }}>
+          {quoteToken} for 1 {baseToken}
+        </div>
+        <div style={{ display: 'flex', marginTop: 12 }}>
+          <AxisY labels={labels} width={gutter} size={14} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <Minute
               d={d}
@@ -579,6 +586,7 @@ function Standard({
               lo={lo}
               hi={hi}
               base={from}
+              rules={across}
               traces={live.map((v) => ({
                 key: v.id,
                 venue: v.id,
@@ -612,7 +620,9 @@ function Standard({
             ))}
           </div>
         </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', margin: '6px 140px 0 0', fontSize: 14, color: 'var(--mut)' }}>
+        <div
+          style={{ display: 'flex', justifyContent: 'space-between', margin: `6px 140px 0 ${gutter}px`, fontSize: 14, color: 'var(--mut)' }}
+        >
           <span>60s ago</span>
           <span>now</span>
         </div>
@@ -684,11 +694,7 @@ function Standard({
           </div>
         </section>
       )}
-      {!mobile && depth && (
-        <p style={{ margin: 0, color: 'var(--mut)' }}>
-          {referenceNote(d.pair, reference)} {silent.length > 0 && `Not quoting right now: ${list(silent)}.`}
-        </p>
-      )}
+      {!mobile && depth && <p style={{ margin: 0, color: 'var(--mut)' }}>{referenceNote(d.pair, reference)}</p>}
     </StandardPage>
   );
 }
