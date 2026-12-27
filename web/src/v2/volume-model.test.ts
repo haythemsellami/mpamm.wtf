@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { DailyVolume, GasResponse, VenueMeta } from '@shared';
-import { change, count, niceMax, usd } from './format';
+import { change, count, local, niceMax, usd } from './format';
 import { volumeModel } from './volume-model';
 
 const venue = (id: string): VenueMeta => ({ id, name: id, color: { light: '', dark: '' }, kind: 'amm', role: 'venue' });
@@ -19,41 +19,43 @@ const series = [1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map((d) =>
 );
 
 describe('volumeModel', () => {
-  it('counts a period in closed calendar days, today and quiet days apart', () => {
+  it('ends a period with today, quiet days counted, and compares full days alone', () => {
     const m = volumeModel(series, null, venues, 7, TODAY);
     expect(m.today?.utcDay).toBe('2026-03-17');
-    expect(m.days.map((x) => x.utcDay.slice(8))).toEqual(['10', '11', '12', '13', '14', '15', '16']);
-    // the 3rd to the 9th: seven days on the calendar, five with trades
-    expect(m.prior?.map((x) => x.utcDay.slice(8))).toEqual(['03', '04', '05', '06', '07', '08', '09']);
-    expect(m.ranked.map((x) => [x.venue.id, x.usd, x.swaps, x.before])).toEqual([
-      ['b', 2000, 4, 0],
-      ['a', 910, 7, 310],
+    expect(m.days.map((x) => x.utcDay.slice(8))).toEqual(['11', '12', '13', '14', '15', '16', '17']);
+    // only today is unfinished, whatever flag the 12th kept
+    expect(m.buckets('D').map((b) => b.partial)).toEqual([false, false, false, false, false, false, true]);
+    // six full days, the 11th to the 16th, against the six on the calendar before
+    expect(m.prior?.map((x) => x.utcDay.slice(8))).toEqual(['05', '06', '07', '08', '09', '10']);
+    expect(m.ranked.map((x) => [x.venue.id, x.usd, x.swaps, x.full, x.before])).toEqual([
+      ['b', 3000, 6, 2000, 0],
+      ['a', 980, 7, 810, 340],
     ]);
   });
 
-  it('ends a period yesterday after days nobody traded, with their gas', () => {
+  it('ends a period today after days nobody traded, with their gas', () => {
     const gas: GasResponse = {
       days: [{ utcDay: '2026-03-18', partial: false, byVenue: { a: { mon: 9, txs: 1 } } }],
       approx: [],
     };
     const m = volumeModel(series, gas, venues, 7, '2026-03-20');
-    expect([m.days[0].utcDay, m.days[6].utcDay, m.today?.utcDay]).toEqual(['2026-03-13', '2026-03-19', '2026-03-20']);
+    expect([m.days[0].utcDay, m.days[6].utcDay, m.today?.utcDay]).toEqual(['2026-03-14', '2026-03-20', '2026-03-20']);
     expect(m.sumUsd([m.today!])).toBe(0);
-    // the 13th to the 17th: the last day's partial flag is not what makes a day today
+    // the 14th to the 17th traded; the 17th's flag doesn't make it today
     expect(m.ranked.map((x) => [x.venue.id, x.usd, x.gas])).toEqual([
       ['b', 3000, 0],
-      ['a', 750, 9],
+      ['a', 620, 9],
     ]);
   });
 
   it('gives no swap count when a day with volume has none', () => {
     const uncounted: DailyVolume = { utcDay: '2026-03-14', partial: false, byVenue: { a: { usd: 5, swaps: 0 }, b: { usd: 0, swaps: 0 } } };
     const m = volumeModel([...series.slice(0, 11), uncounted, ...series.slice(12)], null, venues, 7, TODAY);
-    expect(Object.fromEntries(m.ranked.map((x) => [x.venue.id, x.swaps]))).toEqual({ a: null, b: 4 });
+    expect(Object.fromEntries(m.ranked.map((x) => [x.venue.id, x.swaps]))).toEqual({ a: null, b: 6 });
   });
 
   it('compares with nothing when history starts inside the period before', () => {
-    const m = volumeModel(series.slice(4), null, venues, 7, TODAY);
+    const m = volumeModel(series.slice(5), null, venues, 7, TODAY);
     expect(m.days).toHaveLength(7);
     expect(m.prior).toBeNull();
     expect(m.ranked.every((x) => x.before === null)).toBe(true);
@@ -63,15 +65,33 @@ describe('volumeModel', () => {
     const gas: GasResponse = {
       days: [
         { utcDay: '2026-03-08', partial: false, byVenue: { a: { mon: 5, txs: 1 }, b: { mon: 3, txs: 1 } }, approx: ['a', 'b'] },
-        { utcDay: '2026-03-10', partial: false, byVenue: { a: { mon: 2, txs: 1 }, b: { mon: 1, txs: 1 } }, approx: ['a'] },
+        { utcDay: '2026-03-11', partial: false, byVenue: { a: { mon: 2, txs: 1 }, b: { mon: 1, txs: 1 } }, approx: ['a'] },
         { utcDay: '2026-03-17', partial: true, byVenue: { a: { mon: 100, txs: 1 } } },
       ],
       approx: [],
     };
     const of = (period: 7 | 0) =>
       Object.fromEntries(volumeModel(series, gas, venues, period, TODAY).ranked.map((x) => [x.venue.id, [x.gas, x.gasApprox]]));
-    expect(of(7)).toEqual({ a: [2, true], b: [1, false] });
-    expect(of(0)).toEqual({ a: [7, true], b: [4, true] });
+    expect(of(7)).toEqual({ a: [102, true], b: [1, false] });
+    expect(of(0)).toEqual({ a: [107, true], b: [4, true] });
+  });
+});
+
+describe('local', () => {
+  const zone = process.env.TZ;
+  afterEach(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  });
+  it("reads the viewer's clock, over midnight, on a half hour and in summer time", () => {
+    const at = (tz: string, iso: string) => {
+      process.env.TZ = tz;
+      return local(Date.parse(iso));
+    };
+    expect(at('Asia/Dubai', '2026-12-27T20:33:54Z')).toBe('2026-12-28T00:33:54');
+    expect(at('Asia/Kolkata', '2026-12-27T20:33:54Z')).toBe('2026-12-28T02:03:54');
+    expect(at('America/New_York', '2026-07-01T02:00:00Z')).toBe('2026-06-30T22:00:00');
+    expect(at('America/New_York', '2026-12-01T02:00:00Z')).toBe('2026-11-30T21:00:00');
   });
 });
 

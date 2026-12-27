@@ -22,6 +22,8 @@ It lives in `web/src/v2/` and is what `main` builds and serves. v1's pages are d
 - **Pro Execution's market list** shows the markets that are quoted, grouped by asset, with the search box over all of them. The design's 14 hand-grouped markets are a sample of the registry's 182. It reads every market's $1k quotes from REST every 15 seconds while it is on screen.
 - **Uniswap v4 is always shown**, as the design draws it. v1 kept it off until asked. Each Execution tab now streams its row with every block.
 - **Charts fit their scale to the quotes.** The design's fixed ±42 bps suits MON/USDC, not a stablecoin pair or a stock token.
+- **Volume runs to the latest block.** Every period ends with today, whose bar is paler until the day is over. Comparisons with the period before count full days only.
+- **Trade times are on the viewer's clock; Volume's days are UTC.** The service keeps history from before 2026-10-27 only as a total per UTC day, so those bars can't be cut at a local midnight. The page says when a UTC day starts on the viewer's clock.
 - **Two things the design doesn't draw stay.** The source link is the AGPL's offer to visitors. A line under the header says when the feed is stalled or reconnecting, or when trades trail the chain: "Live" would be false then.
 
 ## In v1, not in the design
