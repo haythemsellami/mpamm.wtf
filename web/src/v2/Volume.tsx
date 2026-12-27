@@ -719,7 +719,7 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }: Shar
     <div style={{ flex: 1, display: 'flex', flexWrap: 'wrap', alignItems: 'stretch' }}>
       <aside
         aria-label="Venues"
-        style={{ flex: '1 0 224px', borderRight: '1px solid var(--ln)', display: 'flex', flexDirection: 'column' }}
+        style={{ flex: '1 0 224px', minWidth: 0, borderRight: '1px solid var(--ln)', display: 'flex', flexDirection: 'column' }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0 14px', minHeight: 58 }}>
           <h2 style={PRO_TITLE}>Venues</h2>
@@ -821,7 +821,7 @@ function Pro({ m, mobile, period, setPeriod, color, exactFrom, gasLoaded }: Shar
       </div>
       <aside
         aria-label="Venue breakdown"
-        style={{ flex: '1 0 336px', borderLeft: '1px solid var(--ln)', display: 'flex', flexDirection: 'column' }}
+        style={{ flex: '1 0 336px', minWidth: 0, borderLeft: '1px solid var(--ln)', display: 'flex', flexDirection: 'column' }}
       >
         {breakdown}
       </aside>

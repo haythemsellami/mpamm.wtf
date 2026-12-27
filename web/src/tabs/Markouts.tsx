@@ -1,18 +1,9 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { compareFillsDesc, isIndicativeRef, pairOf, type Fill } from '@shared';
 import { useDashboard } from '../store';
 import { fetchFills, fetchFillsBefore } from '../lib/api';
-import {
-  fillMatches,
-  filteredTape,
-  initialOlder,
-  mergeTape,
-  OLDER_MAX,
-  olderReducer,
-  pageSlice,
-  TAPE_FETCH,
-  tapeFilter,
-} from '../lib/tape';
+import { fillMatches, filteredTape, initialOlder, mergeTape, OLDER_MAX, pageSlice, TAPE_FETCH, tapeFilter } from '../lib/tape';
+import { useTapePages } from '../lib/tape-pages';
 import { useViewport } from '../lib/viewport';
 import { C, venueColor } from '../theme';
 import { Pills, SideTag, FieldLegend } from '../components/ui';
@@ -39,28 +30,6 @@ const TAPE_GRID = '78px 78px 84px 84px 64px 92px 80px 88px 46px 80px 80px 52px 5
 const OUT_GRID = '78px 82px 92px 84px 84px 46px 88px 88px 84px 96px 1fr 1fr';
 const TAPE_PAGES = [50, 100, 250];
 const OUT_PAGE = 18; // the server keeps 5 pages (analytics.ts OUTLIERS)
-
-/** One tape's "load older" pages (olderReducer), and its page requests: one
- *  per generation at a time (a double click lands before the LOADING render),
- *  and a page or failure from an earlier generation is discarded. */
-function useTapePages() {
-  const [pages, dispatch] = useReducer(olderReducer, initialOlder);
-  const busy = useRef(-1);
-  const load = async (fetchPage: () => Promise<Fill[]>): Promise<void> => {
-    const gen = pages.gen;
-    if (busy.current === gen) return;
-    busy.current = gen;
-    dispatch({ type: 'start' });
-    try {
-      dispatch({ type: 'land', page: await fetchPage(), gen, limit: TAPE_FETCH });
-    } catch {
-      dispatch({ type: 'fail', gen });
-    } finally {
-      if (busy.current === gen) busy.current = -1;
-    }
-  };
-  return { pages, dispatch, load };
-}
 
 // CATEGORY colour — a fill's routing class, coloured from stable semantic/theme
 // tokens (never a venue color): UNKNOWN/unbranded ROUTER→amber (attribution
@@ -219,14 +188,14 @@ export function MarkoutsTab() {
   const outliersAll = useMemo(() => {
     const since = Date.now() - 86_400_000;
     const byId = new Map<string, Fill>();
-    for (const f of d.lbDay?.outliers ?? []) byId.set(f.id, f);
+    for (const f of d.mkLb?.outliers ?? []) byId.set(f.id, f);
     for (const f of d.fills) if (byId.has(f.id) || f.ts >= since) byId.set(f.id, f);
     return [...byId.values()]
       .filter((f) => f.ts >= since && !f.pxApprox && f.markoutsBps[0] != null)
       .map((f) => ({ f, pnl: ((f.markoutsBps[0] as number) / 1e4) * f.usd }))
       .sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl) || compareFillsDesc(a.f, b.f))
       .slice(0, OUT_PAGE * 5);
-  }, [d.fills, d.lbDay]);
+  }, [d.fills, d.mkLb]);
   const [outPage, setOutPage] = useState(0);
   const outliers = pageSlice(outliersAll, outPage, OUT_PAGE);
 

@@ -40,8 +40,19 @@ export const gain = (x: number): string => (Math.abs(x) < 0.005 ? 'even' : `${x 
 export const bps = (x: number, digits = Math.abs(x) >= 99.95 ? 0 : 1): string => `${x < 0 ? '−' : '+'}${Math.abs(x).toFixed(digits)}`;
 /** A token amount: `1.13M`, `42k`, `1,250`, `0.0312`. */
 export const amount = (x: number): string => (x >= 1e6 ? `${(x / 1e6).toFixed(2)}M` : x >= 100 ? count(x) : String(+x.toPrecision(3)));
-/** The colour of a gain or a loss. */
-export const tone = (x: number | null): string => (!x ? 'var(--mut)' : x < 0 ? 'var(--no)' : 'var(--ok)');
+/** The colour of a gain or a loss, neither when `gain` says even. */
+export const tone = (x: number | null): string => (x === null || Math.abs(x) < 0.005 ? 'var(--mut)' : x < 0 ? 'var(--no)' : 'var(--ok)');
+
+/** A price: `5,501,848`, `49,929.6`, `0.0088838`. */
+export const price = (x: number): string =>
+  x >= 1000 ? x.toLocaleString('en-US', { maximumFractionDigits: x >= 1e5 ? 0 : 1 }) : String(+x.toPrecision(5));
+/** How long ago: `12 sec ago`, `9 min ago`, `2 h ago`, then the day. */
+export function ago(ts: number, now: number): string {
+  const s = (now - ts) / 1000;
+  if (s < 90) return `${Math.max(1, Math.round(s))} sec ago`;
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  return s < 86_400 ? `${Math.round(s / 3600)} h ago` : day(new Date(ts).toISOString().slice(0, 10));
+}
 
 /** A share in words: `71%`, `under 1%`. */
 export const share = (x: number): string => (x > 0 && x < 0.01 ? 'under 1%' : `${Math.round(x * 100)}%`);

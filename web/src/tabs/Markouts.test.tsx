@@ -75,7 +75,7 @@ beforeEach(() => {
     venuesById: Object.fromEntries(venues.map((v) => [v.id, v])),
     displayVenues: venues,
     references: [],
-    lbDay: null,
+    mkLb: null,
     // the live buffer holds fills 10001…10060, oldest first as the store keeps it
     fills: down(10_060, 10_001)
       .reverse()
