@@ -142,7 +142,7 @@ fn venues() -> Vec<VenueMeta> {
         v
     };
     let bybit = reference("bybit", "Bybit (Supreme VIP)", "#8A8375", "#B9BCC6", 4.5);
-    let binance = reference("binance", "Binance (VIP9)", "#B58A1B", "#F0B90B", 2.25);
+    let binance = reference("binance", "Binance (VIP9)", "#B58A1B", "#F0B90B", 2.3);
     let kraken = reference("kraken", "Kraken Pro xStocks ($1B+)", "#503714", "#FFD0AC", 2.5);
     let mut uniswap =
         colored(venue("uniswap-v4", "Uniswap v4", VenueKind::Amm, VenueRole::Baseline), "#3F6212", "#4D7C0F");
