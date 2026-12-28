@@ -79,7 +79,7 @@ Settings come from flags, then the `[service]` table of `/var/lib/mpamm/mpamm.to
 `archive_concurrency`, `archive_chunk`, `history_reset`, `reader_cpu`, `http`, `web_dist`,
 `finalize_wait_ms`, `stall_secs`, `quote_deadline_ms`, `depth_min_interval_ms`,
 `archive_cache`, `litestream`, `litestream_config`, `litestream_addr`, `replica_url_env`,
-`evm_shadow_sample`, `evm_threads`), then defaults. Hosted URLs are read
+`evm_shadow_sample`, `evm_threads`, `taker_fees_bps`), then defaults. Hosted URLs are read
 only from the environment, by the variable names those settings give (defaults
 `MPAMM_ARCHIVE_RPC_URL`, `MPAMM_ARCHIVE_RPC_BACKUP_URL`, `MPAMM_HOT_RPC_URL`,
 `MPAMM_REPLICA_URL`), and never printed. The unit loads them from

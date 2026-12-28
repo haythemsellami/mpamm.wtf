@@ -14,7 +14,7 @@ use mpamm_chain::{Rpc, RpcExecutor};
 use mpamm_core::{CallExecutor, Venue};
 use mpamm_evm::{Evm, EvmConfig, RpcFetch, StateMirror};
 use mpamm_pipeline::{watch_of, Fetcher, Input, Pipeline, Stats};
-use mpamm_pricing::{Endpoints, Fees, Prices};
+use mpamm_pricing::{Endpoints, Prices};
 use mpamm_registry::Registry;
 use mpamm_ring::{
     follow::{follow, FollowConfig, FollowStats},
@@ -147,7 +147,7 @@ pub fn run(s: Settings, notes: Arc<crate::notes::NoteBuffer>) -> ExitCode {
         let history_rx = committed.subscribe();
         let writer = Writer::spawn(store);
         let (stop_feeds, feeds_stop) = tokio::sync::watch::channel(false);
-        let prices = Prices::new(registry, Fees::default());
+        let prices = Prices::new(registry, s.taker_fees_bps);
         prices.spawn(Rpc::new("local", s.rpc_url.clone(), Duration::from_secs(10)), Endpoints::default(), feeds_stop);
         let skip_local = Arc::new(AtomicBool::new(false));
         let fallback_stats = s.hot_url.as_ref().map(|_| Arc::new(crate::fallback::FallbackStats::default()));

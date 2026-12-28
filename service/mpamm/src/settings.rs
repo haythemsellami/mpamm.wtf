@@ -9,6 +9,7 @@ use std::{
 };
 
 use clap::Parser;
+use mpamm_pricing::Fees;
 use serde::Deserialize;
 
 #[derive(Debug, Parser)]
@@ -128,6 +129,8 @@ pub struct ServiceFile {
     pub replica_url_env: Option<String>,
     pub evm_shadow_sample: Option<f64>,
     pub evm_threads: Option<usize>,
+    /// The file alone sets these: they have no flag.
+    pub taker_fees_bps: Option<Fees>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -172,6 +175,8 @@ pub struct Settings {
     /// process; this only adds `eth_call`s to check it.
     pub evm_shadow_sample: f64,
     pub evm_threads: usize,
+    /// What each exchange charges the taker its rows are walked as, in bps.
+    pub taker_fees_bps: Fees,
 }
 
 pub const DEFAULT_RING: &str = "/var/lib/hugetlbfs/user/monad/pagesize-2MB/event-rings/monad-exec-events";
@@ -198,6 +203,11 @@ impl Settings {
         let evm_shadow_sample = cli.evm_shadow_sample.or(f.evm_shadow_sample).unwrap_or(0.0);
         if !(0.0..=1.0).contains(&evm_shadow_sample) {
             return Err(format!("evm_shadow_sample is {evm_shadow_sample}: a fraction, 0 to 1"));
+        }
+        let taker_fees_bps = f.taker_fees_bps.unwrap_or_default();
+        let Fees { bybit, binance, kraken } = taker_fees_bps;
+        if ![bybit, binance, kraken].iter().all(|bps| (0.0..=100.0).contains(bps)) {
+            return Err(format!("taker_fees_bps is {taker_fees_bps:?}: each in bps, 0 to 100"));
         }
         Ok(Self {
             db: cli.db.or(f.db).unwrap_or_else(|| "/var/lib/mpamm/data/mpamm.db".into()),
@@ -233,6 +243,7 @@ impl Settings {
             replica_url_env,
             evm_shadow_sample,
             evm_threads: cli.evm_threads.or(f.evm_threads).unwrap_or(4).max(1),
+            taker_fees_bps,
         })
     }
 }
@@ -298,6 +309,15 @@ mod tests {
             let flag = format!("--evm-shadow-sample={bad}");
             assert!(evm(&[&flag]).unwrap_err().contains("evm_shadow_sample"), "{bad}");
         }
+        assert_eq!(s.taker_fees_bps, Fees::default());
+        let fees = |table: &str| {
+            std::fs::write(&p, format!("[service]\ntaker_fees_bps = {table}\n")).unwrap();
+            Settings::load(cli(&["--config", p.to_str().unwrap()]), |_| None).map(|s| s.taker_fees_bps)
+        };
+        assert_eq!(fees("{ binance = 1.5, bybit = 0 }").unwrap(), Fees { bybit: 0.0, binance: 1.5, kraken: 2.5 });
+        for (bad, named) in [("{ bybit = -1 }", "bybit: -1"), ("{ kraken = nan }", "NaN"), ("{ okx = 5 }", "okx")] {
+            assert!(fees(bad).unwrap_err().contains(named), "{bad}");
+        }
         // Every venue quotes in process: there is no list of them to set.
         std::fs::write(&p, "[service]\nevm_venues = []\n").unwrap();
         assert!(evm(&[]).unwrap_err().contains("evm_venues"));
@@ -318,5 +338,6 @@ mod tests {
         assert_eq!(f.service.reader_cpu, Some(0));
         assert_eq!((f.service.evm_threads, f.service.evm_shadow_sample), (Some(6), Some(0.0)));
         assert_eq!(f.service.depth_min_interval_ms, Some(500), "about every other block (docs/architecture.md)");
+        assert_eq!(f.service.taker_fees_bps, Some(Fees::default()), "the fees the tools price with");
     }
 }
