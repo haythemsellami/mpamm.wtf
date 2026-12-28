@@ -11,8 +11,8 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
-monad-event-ring = { git = "https://github.com/category-labs/monad", tag = "v0.16.5" }
-monad-exec-events = { git = "https://github.com/category-labs/monad", tag = "v0.16.5" }
+monad-event-ring = { git = "https://github.com/category-labs/monad", tag = "v0.17.1" }
+monad-exec-events = { git = "https://github.com/category-labs/monad", tag = "v0.17.1" }
 # In-process quote reads (crates/evm): Category Labs' Monad rules on evm2,
 # pinned by commit as the node's SDK is by tag; evm2 is the commit
 # monad-evm2 pins, with its default features off as monad-evm2 builds it.

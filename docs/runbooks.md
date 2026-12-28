@@ -89,7 +89,10 @@ writer's last writes and Litestream's final sync.
 
 ## Node upgrade *(not yet run)*
 
-The ring's schema hash ties a build to a node version.
+The ring's schema hash ties a build to the node versions that share it. v0.16.5 and
+v0.17.1 do: on 2026-12-28 the node already ran v0.17.1 and a build for v0.16.5 read its
+ring without a gap. Bump the tag even so: it names the release's bundle, and the new
+node's quotes need the check in *In-process quoting* (`evm-parity`) either way.
 
 1. DevOps announces the node release tag.
 2. Bump `monad-event-ring` / `monad-exec-events` in `service/Cargo.toml` to that tag;
