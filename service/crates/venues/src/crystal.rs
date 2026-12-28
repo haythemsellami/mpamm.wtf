@@ -3,6 +3,14 @@
 //! passive side is the protocol's CrystalVault, repriced by its owner-keeper:
 //! a propAMM quoting through a book.
 //!
+//! Crystal REDEPLOYED its whole protocol in December 2026 (new core, market,
+//! vault factory, vault and keeper; the same events, getMarket and getQuote),
+//! so the venue is two contract generations behind ONE venue id
+//! (`generations`), the same code over different addresses:
+//!   v0  2026-09-22 → 2026-12-27 · retired: decode-only, bounded at the last v0 fill.
+//!   v1  2026-12-24 →            · live: discovery, quotes, fills, gas.
+//! Both vaults traded from 2026-12-24 to 2026-12-27, each on its own book.
+//!
 //!   scope:  ONLY the vault's MAKER legs count. The book is open (outside
 //!           makers rest orders on it) and the vault also TAKES for its own
 //!           arbitrage; counting every Trade would book both as venue volume.
@@ -16,9 +24,11 @@
 //!   units:  the raw token amounts (USDC 6 dp, WMON 18), never the price word.
 //!   fees:   the taker fee is around the legs, so USD is the GROSS USDC leg;
 //!           the maker rebate is inside them, so execPx is the realized price.
-//!   gas:    the keeper's `execute` pushes, sent straight to the vault until
-//!           2026-11-07, since then relayed by FastLane's shared handler to the
-//!           keeper's own (EIP-7702) account, named in calldata word 5.
+//!   gas:    the keeper's pushes, sent straight to the vault or relayed by
+//!           FastLane's shared handler to the keeper's own (EIP-7702) account,
+//!           named in calldata word 5. v0's keeper sent them itself, straight
+//!           until 2026-11-07 and relayed since; v1's come both ways from a
+//!           pool of sender accounts, so no rule may key on the sender.
 //!
 //!   quotes: Crystal.getQuote, the market's own taker walk (maker rebate and
 //!           taker fee applied), so no client-side book model; the vault has
@@ -35,13 +45,13 @@
 //! is local. A leg's walk is cheap: the whole book unbanded measured ~253k
 //! gas (2026-11-27), far under the 8M each read carries.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use alloy_primitives::{address, Address, U256};
 use async_trait::async_trait;
 use mpamm_core::{
-    ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasRelay, GasSources, HistoryRevision, QuoteCx,
-    RevisionSource, Venue, VenueError,
+    ChainCx, DecodeCx, EntryPoint, FinalBlock, FinalLog, GasRelay, GasRevision, GasSources, HistoryRevision, QuoteCx,
+    RevisionSource, VenueError,
 };
 use mpamm_registry::Registry;
 use mpamm_ring::{Addr, TopicFilter, WatchSet, B32};
@@ -50,17 +60,46 @@ use parking_lot::RwLock;
 
 use crate::{
     chain::{call, quote_many, At},
+    generations::{Generation, Generations, Span, VenueHistory},
     logs, quote_health,
     util::{addr_hex, b32_hex, fill_id, from_addr, short_hex, to_addr, to_f64, to_units},
 };
 
 pub const ID: &str = "crystal";
-pub const CRYSTAL: Address = address!("508254c838b2e936b0631440c5c6e3ab3a4a98bd");
-pub const VAULT: Address = address!("020f863a6212a9ed5caa73a087e62acd371b7334");
-/// The vault's immutable owner, the keeper. Since 2026-11-07 (its EIP-7702
-/// delegation) its pushes go through FastLane with the keeper itself as the
-/// searcher, so it is the relayed destination.
-pub const KEEPER: Address = address!("af9ed4d3153d821046885b4aea0f778addbb3de5");
+
+/// One deployment of the protocol: the contracts its generation reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deployment {
+    /// The core contract: every market's events and every read.
+    pub core: Address,
+    pub vault: Address,
+    /// The vault's immutable owner and, through its EIP-7702 delegation, the
+    /// searcher FastLane relays the vault's pushes to.
+    pub keeper: Address,
+    /// The vault's last fill, once retired.
+    pub last_fill: Option<u64>,
+}
+
+/// Retired, verified on-chain 2026-12-28: the vault's last fill at block
+/// 134,336,728, its last orders cancelled 13 blocks later and none resting
+/// since. Its keeper STAYS a gas destination: dropping it would read as a
+/// removal of Crystal's gas history.
+pub const V0: Deployment = Deployment {
+    core: address!("508254c838b2e936b0631440c5c6e3ab3a4a98bd"),
+    vault: address!("020f863a6212a9ed5caa73a087e62acd371b7334"),
+    keeper: address!("af9ed4d3153d821046885b4aea0f778addbb3de5"),
+    last_fill: Some(134_336_728),
+};
+
+/// Core and market created 2026-12-01, the vault 2026-12-03; it first quoted
+/// at block 133,507,321 (2026-12-24).
+pub const V1: Deployment = Deployment {
+    core: address!("0244cee361d04984af4453947123f0d634c6aa62"),
+    vault: address!("404cfa75ab6b10b0a2b7f3ff92d546c69910fd2f"),
+    keeper: address!("c19f768be70ab7997d00922c3b04de6a2794856c"),
+    last_fill: None,
+};
+
 pub const FASTLANE_AUCTION_HANDLER: Address = address!("d32edf6642d917dbbe7b8bf8e5d6f5df6a9fff58");
 /// `flashExecutionBid`; word 5 is `searcherToAddress`.
 pub const FASTLANE_SELECTOR: [u8; 4] = [0x0c, 0x7a, 0xbd, 0x22];
@@ -118,9 +157,38 @@ pub struct Book {
     pub fee_bps: f64,
 }
 
-#[derive(Default)]
+/// One generation: the same decode, quotes and rules over its contracts.
 pub struct Crystal {
+    at: Deployment,
     book: RwLock<Option<Book>>,
+}
+
+/// Crystal as the service runs it: v0 then v1 behind one venue.
+pub fn venue() -> Generations {
+    compose(Crystal::new(V0), Crystal::new(V1))
+}
+
+/// The venue over given generations (tests hand in a discovered v1).
+pub fn compose(v0: Crystal, v1: Crystal) -> Generations {
+    Generations::new(
+        meta(),
+        VenueHistory {
+            // The v0 market's first trade (an outside maker's): the replay
+            // covers the whole book even though only the vault's legs count.
+            from_utc: Some("2026-09-20"),
+            revisions: vec![
+                // The replay finished on the adapter's deploy day before the
+                // core re-read a new venue's deploy day: that day's earlier
+                // hours were never decoded.
+                HistoryRevision { id: "deploy-day", from: Some("2026-10-27"), source: RevisionSource::Replay },
+                // v1 traded from its first day of quoting; builds before this
+                // one never read its contracts.
+                HistoryRevision { id: "v1-vault", from: Some("2026-12-24"), source: RevisionSource::Replay },
+            ],
+            gas_revisions: vec![GasRevision { id: "v1-vault", from: Some("2026-12-24") }],
+        },
+        vec![("v0", Arc::new(v0) as Arc<dyn Generation>), ("v1", Arc::new(v1) as Arc<dyn Generation>)],
+    )
 }
 
 pub fn meta() -> VenueMeta {
@@ -190,9 +258,13 @@ pub fn verify_book(
 }
 
 impl Crystal {
-    /// A venue already discovered (tests and tools).
-    pub fn with_book(book: Book) -> Self {
-        Self { book: RwLock::new(Some(book)) }
+    pub fn new(at: Deployment) -> Self {
+        Self { at, book: RwLock::new(None) }
+    }
+
+    /// A generation already discovered (tests and tools).
+    pub fn with_book(at: Deployment, book: Book) -> Self {
+        Self { at, book: RwLock::new(Some(book)) }
     }
 
     pub fn book(&self) -> Option<Book> {
@@ -204,22 +276,23 @@ impl Crystal {
 type Leg = (U256, U256);
 
 #[async_trait]
-impl Venue for Crystal {
-    fn id(&self) -> &str {
-        ID
-    }
-
-    fn meta(&self) -> Vec<VenueMeta> {
-        vec![meta()]
+impl Generation for Crystal {
+    fn span(&self) -> Span {
+        Span { from: None, until: self.at.last_fill }
     }
 
     async fn discover(&self, cx: &ChainCx<'_>) -> Result<(), VenueError> {
+        if self.at.last_fill.is_some() {
+            // Retired: with no book it never quotes, and decode needs none.
+            return Ok(());
+        }
+        let Deployment { core, vault, .. } = self.at;
         let n = cx.rpc.block_number().await.map_err(|e| VenueError::Chain(format!("Crystal block number: {e}")))?;
         let at = At::Number(n);
-        let market = call(cx.rpc, VAULT, &marketCall {}, at).await?;
-        let quote_asset = call(cx.rpc, VAULT, &quoteAssetCall {}, at).await?;
-        let base_asset = call(cx.rpc, VAULT, &baseAssetCall {}, at).await?;
-        let info = call(cx.rpc, CRYSTAL, &getMarketCall { market }, at).await?;
+        let market = call(cx.rpc, vault, &marketCall {}, at).await?;
+        let quote_asset = call(cx.rpc, vault, &quoteAssetCall {}, at).await?;
+        let base_asset = call(cx.rpc, vault, &baseAssetCall {}, at).await?;
+        let info = call(cx.rpc, core, &getMarketCall { market }, at).await?;
         let book = verify_book(cx.registry, market, base_asset, quote_asset, &info)?;
         let maker_bps = (100_000.0 - to_f64(info.makerRebate)) / 10.0;
         let mut slot = self.book.write();
@@ -242,25 +315,25 @@ impl Venue for Crystal {
     }
 
     fn watch(&self) -> Result<WatchSet, VenueError> {
-        if self.book.read().is_none() {
+        if self.at.last_fill.is_none() && self.book.read().is_none() {
             // Hold the cursor until the vault's tokens are verified.
             return Err(VenueError::NotReady("Crystal Vault discovery unavailable".into()));
         }
         let mut w = WatchSet::default();
         // Every market's Fill/Trade; decode keeps the vault's.
         w.logs.insert(
-            to_addr(CRYSTAL),
+            to_addr(self.at.core),
             TopicFilter::Topics(HashSet::from([logs::topic0::<abi::Fill>(), logs::topic0::<Trade>()])),
         );
-        for a in [VAULT, KEEPER, FASTLANE_AUCTION_HANDLER] {
+        for a in [self.at.vault, self.at.keeper, FASTLANE_AUCTION_HANDLER] {
             w.txn_input.insert(to_addr(a));
         }
         Ok(w)
     }
 
     fn decode(&self, cx: &DecodeCx<'_>, block: &FinalBlock) -> Result<Vec<Fill>, VenueError> {
-        let crystal = to_addr(CRYSTAL);
-        let mut book_logs: Vec<&FinalLog> = block.logs.iter().filter(|l| l.address == crystal).collect();
+        let core = to_addr(self.at.core);
+        let mut book_logs: Vec<&FinalLog> = block.logs.iter().filter(|l| l.address == core).collect();
         if book_logs.is_empty() {
             return Ok(Vec::new());
         }
@@ -269,7 +342,7 @@ impl Venue for Crystal {
             cx.registry.tokens.get(k).map(|t| t.decimals).ok_or_else(|| VenueError::Decode(format!("no token {k}")))
         };
         let (base_dec, quote_dec) = (dec(BASE_TOK)?, dec(QUOTE_TOK)?);
-        let vault = to_addr(VAULT);
+        let vault = to_addr(self.at.vault);
         let mask = (U256::from(1u8) << 128) - U256::from(1u8);
         // Fills precede their Trade: walk the block in log order.
         book_logs.sort_by_key(|l| l.log_index);
@@ -394,7 +467,7 @@ impl Venue for Crystal {
             .flat_map(|&(_, buy_in, sell_in)| {
                 [
                     (
-                        CRYSTAL,
+                        self.at.core,
                         getQuoteCall {
                             market,
                             isBuy: true,
@@ -405,7 +478,7 @@ impl Venue for Crystal {
                         },
                     ),
                     (
-                        CRYSTAL,
+                        self.at.core,
                         getQuoteCall {
                             market,
                             isBuy: false,
@@ -476,36 +549,23 @@ impl Venue for Crystal {
     /// Takers enter through Crystal itself (marketOrder, swap and the
     /// router-style entry points all live on the core contract).
     fn entry_points(&self) -> Vec<EntryPoint> {
-        vec![EntryPoint { address: to_addr(CRYSTAL), router: None }]
+        vec![EntryPoint { address: to_addr(self.at.core), router: None }]
     }
 
-    /// One keeper, two routes: `execute` straight to the vault, and the same
+    /// One keeper, two routes: a push straight to the vault, and the same
     /// push relayed by FastLane to the keeper's own account (word 5 names the
     /// keeper; the vault sits off the word grid, inside searcherCallData).
     fn gas_sources(&self) -> Result<Option<GasSources>, VenueError> {
         Ok(Some(GasSources {
-            destinations: vec![to_addr(VAULT), to_addr(KEEPER)],
+            destinations: vec![to_addr(self.at.vault), to_addr(self.at.keeper)],
             relays: vec![GasRelay {
                 address: to_addr(FASTLANE_AUCTION_HANDLER),
                 selector: FASTLANE_SELECTOR,
                 target_word: FASTLANE_TARGET_WORD,
                 // Today the relay is declared on the keeper's source alone.
-                targets: vec![to_addr(KEEPER)],
+                targets: vec![to_addr(self.at.keeper)],
             }],
             ..GasSources::default()
         }))
-    }
-
-    fn history_revisions(&self) -> Vec<HistoryRevision> {
-        // The replay finished on the adapter's deploy day before the core
-        // re-read a new venue's deploy day: that day's earlier hours were
-        // never decoded.
-        vec![HistoryRevision { id: "deploy-day", from: Some("2026-10-27"), source: RevisionSource::Replay }]
-    }
-
-    fn history_from_utc(&self) -> Option<&'static str> {
-        // The market's first trade (an outside maker's): the replay covers the
-        // whole book even though only the vault's legs count.
-        Some("2026-09-20")
     }
 }
