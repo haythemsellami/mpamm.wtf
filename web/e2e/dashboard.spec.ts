@@ -440,12 +440,24 @@ test('an Execution load draws the blocks quoted while its stream was opening', a
     ws.connectToServer();
   });
   await page.goto('/');
-  // Meanwhile the board, asked for beside bootstrap, has the answer at $1k.
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/ gives you [\d,]+ MON\.$/, { timeout: 2_000 });
-  await expect(page.getByRole('slider', { name: 'Trade size' })).toHaveCount(0);
   // Two seconds back is amid them: a gap there if they were missed.
   expect(await drawnBack(page, 2)).toBe(true);
   expect(requests).toHaveLength(2);
+});
+
+test('Execution answers from the board until its first curves, for the market it opened on alone', async ({ context, page }) => {
+  await context.addInitScript(() => Object.defineProperty(window, 'SharedWorker', { value: undefined }));
+  // A socket that opens and says nothing.
+  await page.routeWebSocket('**/stream', () => {});
+  await page.goto('/');
+  const answer = page.getByRole('heading', { level: 1 });
+  await expect(answer).toHaveText(/ gives you [\d,]+ MON\.$/);
+  await expect(page.getByText('best price')).toHaveCount(1);
+  await expect(page.getByRole('slider', { name: 'Trade size' })).toHaveCount(0);
+  await page.getByLabel('Asset').selectOption('BTC');
+  await expect(answer).toHaveText('Getting live prices…');
+  await page.getByLabel('Asset').selectOption('MON');
+  await expect(answer).toHaveText('Getting live prices…');
 });
 
 test('the view and theme survive the tabs and a reload, and each tab opens at its top', async ({ page }) => {

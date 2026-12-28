@@ -1197,9 +1197,9 @@ export function Execution({ view }: { view: View }) {
   }, [wanted, d.size]);
 
   const depth = useDepth(d.pair);
-  // The board is polled, so it stands in for the curves only while the page opens, never after.
-  const [opened, setOpened] = useState(false);
-  if (depth && !opened) setOpened(true);
+  // The board is polled, so it stands in for the first curves of the market the page opened on, and never again.
+  const [opening, setOpening] = useState<string | null>(d.pair);
+  if (opening && (depth || d.pair !== opening || d.conn === 'reconnecting')) setOpening(null);
   const reference = d.referenceFor(d.pair);
   const quoteMarkets = d.state?.quoteMarkets;
   const venues = useMemo(() => {
@@ -1227,7 +1227,7 @@ export function Execution({ view }: { view: View }) {
   const shared: Shared = {
     d,
     depth,
-    first: !opened && d.conn !== 'reconnecting' && board ? boardDepth(board, d.pair) : null,
+    first: opening && board ? boardDepth(board, opening) : null,
     board,
     spreads,
     mobile,

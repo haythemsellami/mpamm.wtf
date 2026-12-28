@@ -44,21 +44,23 @@ export function quoteUsd(market: string, board: readonly QuoteRow[]): number | n
 
 /**
  * Depth at the one size the board has, for the page to answer from until the stream's first curves.
- * As the service builds those: only a row that fills the whole size has a price here. Null while no row does.
+ * As the service builds those: only a row that fills the whole size has a price here. The board's rows can be
+ * blocks apart, each in bps of its own mid, so here they are all measured from the newest one's. Null while no row fills.
  */
 export function boardDepth(board: readonly QuoteRow[], market: string): DepthSnapshot | null {
   const rows = board.filter((r) => r.market === market);
-  const full = rows.find((r) => r.filledFull && rowMid(r));
-  if (!full) return null;
-  const side = (px: number, bps: number) => (px > 0 ? bps : undefined);
+  const newest = rows.filter((r) => r.filledFull && rowMid(r)).sort((a, b) => b.ts - a.ts)[0];
+  if (!newest) return null;
+  const mid = rowMid(newest)!;
+  const side = (px: number) => (px > 0 ? (px / mid - 1) * 1e4 : undefined);
   return {
     market,
     asOfBlock: 0,
-    refMid: rowMid(full)!,
-    ts: full.ts,
+    refMid: mid,
+    ts: newest.ts,
     venues: rows.map((r) => ({
       venueId: r.venueId,
-      points: r.filledFull ? [{ notional: r.sizeUsd, bidBps: side(r.bidPx, r.bidBps), askBps: side(r.askPx, r.askBps) }] : [],
+      points: r.filledFull ? [{ notional: r.sizeUsd, bidBps: side(r.bidPx), askBps: side(r.askPx) }] : [],
       maxNotional: r.filledFull ? r.sizeUsd : 0,
     })),
   };
