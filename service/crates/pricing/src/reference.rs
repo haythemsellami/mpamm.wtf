@@ -14,6 +14,7 @@
 
 use mpamm_registry::{Cex, Pair, Registry};
 use mpamm_types::{QuoteRow, ThemeColor, VenueKind, VenueMeta, VenueRole};
+use serde::Deserialize;
 
 use crate::book::{Side, Walk};
 
@@ -67,8 +68,10 @@ pub fn reference_venues(fees: &Fees) -> Vec<VenueMeta> {
     ]
 }
 
-/// Taker fees the reference rows add, in bps.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Taker fees the reference rows add, in bps: `taker_fees_bps` in the
+/// service's settings, where an exchange left out keeps its default.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Fees {
     pub bybit: f64,
     pub binance: f64,
@@ -77,7 +80,8 @@ pub struct Fees {
 
 impl Default for Fees {
     /// Published advanced-tier taker fees (Bybit Supreme VIP, Binance VIP9,
-    /// Kraken xStocks at $1B+), today's defaults.
+    /// Kraken xStocks at $1B+). The tools price with these, so a change of
+    /// tier or price goes here as well as in service/deploy/mpamm.toml.
     fn default() -> Self {
         Self { bybit: 4.5, binance: 2.25, kraken: 2.5 }
     }
