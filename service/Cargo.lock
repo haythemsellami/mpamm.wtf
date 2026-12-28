@@ -2906,7 +2906,7 @@ dependencies = [
 [[package]]
 name = "monad-build"
 version = "0.1.0"
-source = "git+https://github.com/category-labs/monad?tag=v0.16.5#a3b16af1ac3637a262b8b1872798bccc746e81cb"
+source = "git+https://github.com/category-labs/monad?tag=v0.17.1#bc7f666372c1066af3e1fae32ffb7af5ee5e6f1c"
 dependencies = [
  "bindgen",
  "cargo_metadata",
@@ -2917,7 +2917,7 @@ dependencies = [
 [[package]]
 name = "monad-event-ring"
 version = "0.1.0"
-source = "git+https://github.com/category-labs/monad?tag=v0.16.5#a3b16af1ac3637a262b8b1872798bccc746e81cb"
+source = "git+https://github.com/category-labs/monad?tag=v0.17.1#bc7f666372c1066af3e1fae32ffb7af5ee5e6f1c"
 dependencies = [
  "build-rs",
  "libc",
@@ -2940,7 +2940,7 @@ dependencies = [
 [[package]]
 name = "monad-exec-events"
 version = "0.1.0"
-source = "git+https://github.com/category-labs/monad?tag=v0.16.5#a3b16af1ac3637a262b8b1872798bccc746e81cb"
+source = "git+https://github.com/category-labs/monad?tag=v0.17.1#bc7f666372c1066af3e1fae32ffb7af5ee5e6f1c"
 dependencies = [
  "itertools 0.10.5",
  "monad-build",

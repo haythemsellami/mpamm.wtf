@@ -26,7 +26,7 @@ workspace.
 | `reader` (`mpamm-reader`) | A diagnostic: follows the ring, records each height's timeline, repairs lost heights over RPC, and writes daily files, a cursor and a health file. Decodes no venue data. |
 
 The execution-event SDK (`monad-event-ring`, `monad-exec-events`) is pinned to the
-node's own release tag in `Cargo.toml` (`v0.16.5`). The ring's schema hash ties a
+node's own release tag in `Cargo.toml` (`v0.17.1`). The ring's schema hash ties a
 build to a node version: upgrade the tag together with the node.
 
 ## Build and test
