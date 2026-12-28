@@ -64,4 +64,4 @@ evm_shadow_sample = 0.0
 # it here and in `Fees::default` (crates/pricing/src/reference.rs), which the
 # tools price with. An edit of the host's copy takes effect on a restart, and
 # lasts until the next deploy.
-taker_fees_bps = { bybit = 4.5, binance = 2.25, kraken = 2.5 }
+taker_fees_bps = { bybit = 4.5, binance = 2.3, kraken = 2.5 }

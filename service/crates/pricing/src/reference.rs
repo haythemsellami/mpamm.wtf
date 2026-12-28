@@ -83,7 +83,7 @@ impl Default for Fees {
     /// Kraken xStocks at $1B+). The tools price with these, so a change of
     /// tier or price goes here as well as in service/deploy/mpamm.toml.
     fn default() -> Self {
-        Self { bybit: 4.5, binance: 2.25, kraken: 2.5 }
+        Self { bybit: 4.5, binance: 2.3, kraken: 2.5 }
     }
 }
 

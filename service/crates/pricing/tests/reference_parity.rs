@@ -82,7 +82,9 @@ fn matches_typescript_for_every_pair_and_row() {
     }
 
     let sizes: Vec<f64> = g["sizes"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    let rows = r.quote(&sizes, None, &Fees::default(), 0.0);
+    // The fees the golden rows were recorded with, whatever today's are.
+    let fees = Fees { bybit: 4.5, binance: 2.25, kraken: 2.5 };
+    let rows = r.quote(&sizes, None, &fees, 0.0);
     let want = g["rows"].as_array().unwrap();
     assert_eq!(rows.len(), want.len());
     for (got, w) in rows.iter().zip(want) {
