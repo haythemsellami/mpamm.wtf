@@ -1,20 +1,8 @@
 # Dashboard v2
 
-The dashboard is being rebuilt to the design in [`design/`](../design/) (start at `Ticket.dc.html`): Standard, the default view, and Pro, the dense one, each on desktop and phone, light and dark.
+The dashboard was rebuilt to the design in [`design/`](../design/) (start at `Ticket.dc.html`): Standard, the default view, and Pro, the dense one, each on desktop and phone, light and dark. v2.1.0, released on 2026-12-28, is the first release with it.
 
-It lives in `web/src/v2/` and is what `main` builds and serves. v1's pages are deleted; [`358bf84`](https://github.com/haythemsellami/mpamm.wtf/tree/358bf842c4dfa3a47e6b72260f49b795281e0049/web/src) is the last commit on `main` with all of v1, for anything the list below brings back. Each step is its own PR into `main`. **No release is cut and nothing is deployed until every step is merged and tested.**
-
-| Step | State |
-| --- | --- |
-| The design | Done (#241) |
-| Shared parts: tokens, fonts, header, phone navigation, view and theme switches | Done |
-| Volume | Done |
-| Leaderboard | Done |
-| Markouts | Done |
-| Execution | Done |
-| v2 in place of v1 for everyone | Done |
-| v1's unused helpers deleted | Done |
-| The features listed below | Left out of this release, to be decided later |
+It lives in `web/src/v2/`. v1's pages are deleted; [`358bf84`](https://github.com/haythemsellami/mpamm.wtf/tree/358bf842c4dfa3a47e6b72260f49b795281e0049/web/src) is the last commit on `main` with all of v1, for anything the list below brings back.
 
 ## Decisions
 

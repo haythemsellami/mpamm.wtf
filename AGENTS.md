@@ -10,8 +10,8 @@ venues live ONLY in `service/crates/venues/src/`; the core and the dashboard nev
 
 How it works and why: [docs/architecture.md](docs/architecture.md). The host, the TLS
 proxy, settings and deploys: [docs/deploy.md](docs/deploy.md). Operations:
-[docs/runbooks.md](docs/runbooks.md). The dashboard's redesign:
-[docs/dashboard-v2.md](docs/dashboard-v2.md); cut no release until it is finished.
+[docs/runbooks.md](docs/runbooks.md). The dashboard's design, and what v1 had that it
+leaves out: [docs/dashboard-v2.md](docs/dashboard-v2.md).
 
 ## Commands
 
