@@ -1,6 +1,6 @@
-//! Crystal Vault quote() on RECORDED getQuote results (fixtures/crystal.json:
+//! Crystal Vault quote() on RECORDED getQuote results (fixtures/crystal-v1.json:
 //! one block's discovery reads and the eight getQuote legs at block
-//! 117,081,122). The stub node answers a leg only for exactly its recorded
+//! 134,715,120). The stub node answers a leg only for exactly its recorded
 //! arguments (market, isBuy, isExactInput, isCompleteFill, size, worstPrice),
 //! so the sizing and the band are checked by the lookup itself. Expected
 //! prices come from the raw ints, not the venue.
@@ -9,18 +9,20 @@ mod rpc_stub;
 
 use alloy_primitives::{Address, U256};
 use alloy_sol_types::SolCall;
-use mpamm_core::{BlockRef, Pricer, QuoteCx, Venue, VenueError};
+use mpamm_core::{BlockRef, Pricer, QuoteCx, VenueError};
 use mpamm_registry::Registry;
 use mpamm_types::QuoteRow;
-use mpamm_venues::crystal::{
-    self,
-    abi::{getQuoteCall, getQuoteReturn, MarketInfo},
-    verify_book, Book, Crystal,
+use mpamm_venues::{
+    crystal::{
+        abi::{getQuoteCall, getQuoteReturn, MarketInfo},
+        verify_book, Book, Crystal, V0, V1,
+    },
+    generations::Generation,
 };
 use rpc_stub::{call_data, hex, pinned_to, Answer, Stub};
 use serde_json::{json, Value};
 
-const FX: &str = include_str!("fixtures/crystal.json");
+const FX: &str = include_str!("fixtures/crystal-v1.json");
 const HASH: [u8; 32] = [0xc7; 32];
 const SIZES: [f64; 4] = [100.0, 1_000.0, 10_000.0, 100_000.0];
 
@@ -150,7 +152,7 @@ async fn quote_with(stub: &Stub, v: &Crystal, pricer: &dyn Pricer) -> Result<Vec
 }
 
 async fn quote(stub: &Stub) -> Result<Vec<QuoteRow>, VenueError> {
-    quote_with(stub, &Crystal::with_book(recorded_book()), &AtMid).await
+    quote_with(stub, &Crystal::with_book(V1, recorded_book()), &AtMid).await
 }
 
 /// `Number(raw) / 10 ** decimals`.
@@ -176,10 +178,7 @@ async fn prices_each_leg_off_get_quote_banded_partial_when_in_band_depth_runs_ou
     let asked: Vec<getQuoteCall> = stub.seen().iter().map(|s| getQuoteCall::abi_decode(&s.data()).unwrap()).collect();
     assert_eq!(asked.len(), legs.len());
     assert!(asked.iter().zip(&legs).all(|(a, (r, _))| same(a, r)));
-    assert!(stub
-        .seen()
-        .iter()
-        .all(|s| s.params[0]["to"].as_str().unwrap().parse::<Address>().unwrap() == crystal::CRYSTAL));
+    assert!(stub.seen().iter().all(|s| s.params[0]["to"].as_str().unwrap().parse::<Address>().unwrap() == V1.core));
 
     assert_eq!(rows.iter().map(|r| r.size_usd).collect::<Vec<_>>(), SIZES);
     for (i, r) in rows.iter().enumerate() {
@@ -193,7 +192,7 @@ async fn prices_each_leg_off_get_quote_banded_partial_when_in_band_depth_runs_ou
         assert!(close(r.ask_bps, (ask_px / mid - 1.0) * 1e4, 9));
         assert!(close(r.bid_bps, (bid_px / mid - 1.0) * 1e4, 9));
         assert!(close(r.spread_bps, (ask_px - bid_px) / mid * 1e4, 9));
-        assert_eq!(r.fee_bps, 0.0);
+        assert_eq!(r.fee_bps, 2.0);
         assert_eq!(r.one_sided, None);
     }
     // $100/$1k fill inside the band; at $10k+ the in-band book runs out.
@@ -280,7 +279,9 @@ async fn asks_nothing_before_discovery_or_without_a_mid() {
         }
     }
     let stub = recording().await;
-    assert_eq!(quote_with(&stub, &Crystal::default(), &AtMid).await.unwrap(), []);
-    assert_eq!(quote_with(&stub, &Crystal::with_book(recorded_book()), &NoMid).await.unwrap(), []);
+    for d in [V0, V1] {
+        assert_eq!(quote_with(&stub, &Crystal::new(d), &AtMid).await.unwrap(), []);
+    }
+    assert_eq!(quote_with(&stub, &Crystal::with_book(V1, recorded_book()), &NoMid).await.unwrap(), []);
     assert!(stub.seen().is_empty());
 }

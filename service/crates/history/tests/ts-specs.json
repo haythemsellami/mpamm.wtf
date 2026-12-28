@@ -46,7 +46,8 @@
  "crystal": {
   "fromUtc": "2026-09-20",
   "specs": [
-   "history_revision_crystal_deploy-day=crystal#deploy-day:2026-10-27"
+   "history_revision_crystal_deploy-day=crystal#deploy-day:2026-10-27",
+   "history_revision_crystal_v1-vault=crystal#v1-vault:2026-12-24"
   ]
  },
  "woofi": {

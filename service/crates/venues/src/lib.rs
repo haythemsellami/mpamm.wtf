@@ -34,7 +34,7 @@ pub fn all() -> Vec<Arc<dyn Venue>> {
         Arc::new(lunarbase::Lunarbase::default()),
         Arc::new(thogamm::Thogamm::default()),
         Arc::new(capricorn::Capricorn::default()),
-        Arc::new(crystal::Crystal::default()),
+        Arc::new(crystal::venue()),
         Arc::new(woofi::Woofi::default()),
         Arc::new(btr::Btr::default()),
         Arc::new(uniswap::Uniswap::default()),

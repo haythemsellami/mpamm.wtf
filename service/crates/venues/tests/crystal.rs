@@ -1,34 +1,43 @@
 //! Crystal Vault on REAL recorded data: fixtures/crystal.json (every Crystal
-//! Fill/Trade log of six txs, and one block's discovery reads) and
-//! fixtures/crystal-keeper.json (the keeper's quote-update txs on both
-//! routes). Expected values come from the raw ints, not the venue. Each
+//! Fill/Trade log of six txs of the retired v0), fixtures/crystal-keeper.json
+//! (v0's keeper's quote-update txs on both routes) and fixtures/crystal-v1.json
+//! (the redeployed v1: three txs' logs, one block's discovery reads, a push on
+//! each route). Expected values come from the raw ints, not the venue. Each
 //! vault leg was cross-checked against its tx's ERC-20 Transfers.
 
 use std::collections::{BTreeMap, HashSet};
 
 use alloy_primitives::{Address, U256};
 use mpamm_core::{
-    block::hex_bytes, DecodeCx, EntryPoint, FinalBlock, FinalLog, FinalTxn, GasRelay, GasSources, NoPrices, Origin,
-    Pricer, RevisionSource, Venue, VenueError, VenueState,
+    block::hex_bytes, DecodeCx, EntryPoint, FinalBlock, FinalLog, FinalTxn, GasRelay, GasRevision, GasSources,
+    NoPrices, Origin, Pricer, RevisionSource, Venue, VenueError, VenueState,
 };
 use mpamm_registry::{parse_address, Registry};
 use mpamm_ring::TopicFilter;
 use mpamm_types::{Fill, FillCategory, Side};
 use mpamm_venues::{
-    crystal::{self, abi::MarketInfo, verify_book, Book, Crystal},
+    crystal::{self, abi::MarketInfo, verify_book, Book, Crystal, V0, V1},
+    generations::Generations,
     util::to_addr,
 };
 use serde_json::Value;
 
 const FX: &str = include_str!("fixtures/crystal.json");
+const V1_FX: &str = include_str!("fixtures/crystal-v1.json");
 const KEEPER_FX: &str = include_str!("fixtures/crystal-keeper.json");
 
 const VAULT: &str = "0x020f863a6212a9ed5caa73a087e62acd371b7334";
 const KEEPER: &str = "0xaf9ed4d3153d821046885b4aea0f778addbb3de5";
+const V1_VAULT: &str = "0x404cfa75ab6b10b0a2b7f3ff92d546c69910fd2f";
+const V1_KEEPER: &str = "0xc19f768be70ab7997d00922c3b04de6a2794856c";
 const HANDLER: &str = "0xd32edf6642d917dbbe7b8bf8e5d6f5df6a9fff58";
 
 fn fx() -> Value {
     serde_json::from_str(FX).unwrap()
+}
+
+fn v1_fx() -> Value {
+    serde_json::from_str(V1_FX).unwrap()
 }
 
 fn addr(s: &str) -> [u8; 20] {
@@ -64,7 +73,10 @@ fn log_of(v: &Value) -> (u64, FinalLog) {
 }
 
 fn logs_of(names: &[&str]) -> Vec<(u64, FinalLog)> {
-    let fx = fx();
+    logs_in(&fx(), names)
+}
+
+fn logs_in(fx: &Value, names: &[&str]) -> Vec<(u64, FinalLog)> {
     names.iter().flat_map(|n| fx["logs"][*n].as_array().unwrap().iter().map(log_of).collect::<Vec<_>>()).collect()
 }
 
@@ -74,7 +86,7 @@ fn u256(v: &Value) -> U256 {
 
 /// The recorded getMarket answer.
 fn market_info() -> MarketInfo {
-    let m = &fx()["discovery"]["getMarket"];
+    let m = &v1_fx()["discovery"]["getMarket"];
     let a = |k: &str| m[k].as_str().unwrap().parse::<Address>().unwrap();
     MarketInfo {
         quoteAsset: a("quoteAsset"),
@@ -97,13 +109,13 @@ fn market_info() -> MarketInfo {
 /// Discovery as recorded: vault market(), quoteAsset(), baseAsset(), then
 /// the market's getMarket.
 fn recorded_book() -> Book {
-    let v = &fx()["discovery"]["vault"];
+    let v = &v1_fx()["discovery"]["vault"];
     let a = |i: usize| v[i].as_str().unwrap().parse::<Address>().unwrap();
     verify_book(Registry::get(), a(0), a(2), a(1), &market_info()).unwrap()
 }
 
-fn discovered() -> Crystal {
-    Crystal::with_book(recorded_book())
+fn discovered() -> Generations {
+    crystal::compose(Crystal::new(V0), Crystal::with_book(V1, recorded_book()))
 }
 
 /// USDC is the quote leg: $1, so a trade's USD is its USDC leg.
@@ -161,31 +173,32 @@ fn close(a: f64, b: f64, digits: i32) -> bool {
 }
 
 #[test]
-fn holds_the_cursor_until_discovery_then_tails_fill_and_trade_on_crystal() {
-    assert!(matches!(Crystal::default().watch(), Err(VenueError::NotReady(_))));
-    assert!(Crystal::default().markets().is_empty());
+fn holds_the_cursor_until_discovery_then_tails_fill_and_trade_on_both_cores() {
+    assert!(matches!(crystal::venue().watch(), Err(VenueError::NotReady(_))));
+    assert!(crystal::venue().markets().is_empty());
     let v = discovered();
     let w = v.watch().unwrap();
     let fx = fx();
     let want = HashSet::from([b32(&fx["logs"]["buy"][0]["topics"][0]), b32(&fx["logs"]["buy"][1]["topics"][0])]);
-    assert_eq!(w.logs.len(), 1);
-    assert_eq!(w.logs[&to_addr(crystal::CRYSTAL)], TopicFilter::Topics(want));
+    assert_eq!(w.logs.len(), 2);
+    for d in [V0, V1] {
+        assert_eq!(w.logs[&to_addr(d.core)], TopicFilter::Topics(want.clone()));
+    }
     assert_eq!(v.markets(), ["MON/USDC"]);
-    // The direct route; the keeper's FastLane route is pinned below.
-    assert_eq!(v.gas_sources().unwrap().unwrap().destinations[0], addr(VAULT));
-    assert_eq!(v.entry_points(), [EntryPoint { address: to_addr(crystal::CRYSTAL), router: None }]);
+    assert_eq!(v.entry_points(), [V0, V1].map(|d| EntryPoint { address: to_addr(d.core), router: None }));
 }
 
 #[test]
 fn discovery_reads_the_book_and_fails_closed_on_other_tokens() {
     let b = recorded_book();
-    assert_eq!(b.market, addr("0x39fae95717cfd4bda22317f1c124660a166b6bec"));
+    assert_eq!(b.market, addr("0x969b63011b65ecb60fb526921e9626b7f14727a0"));
     assert_eq!(b.symbol, "MON/USDC");
     // scaleFactor 1e21 × 10^6 / 10^18.
     assert_eq!(b.px_scale, 1e9);
-    assert_eq!(b.fee_bps, 0.0);
+    // takerFee 99980.
+    assert_eq!(b.fee_bps, 2.0);
     let r = Registry::get();
-    let v = &fx()["discovery"]["vault"];
+    let v = &v1_fx()["discovery"]["vault"];
     let a = |i: usize| v[i].as_str().unwrap().parse::<Address>().unwrap();
     // The vault's tokens swapped, and the market's.
     assert!(verify_book(r, a(0), a(1), a(2), &market_info()).is_err());
@@ -223,6 +236,55 @@ fn decodes_a_buy_and_a_sell_at_their_gross_usdc_leg() {
     assert_eq!(sell.usd, 3815.336151);
     assert!(close(sell.base_amount, 175_547.592_709_188_46, 9));
     assert!(close(sell.exec_px / (0.021735 * 0.99995) - 1.0, 0.0, 8));
+}
+
+/// The redeployed book, same rules. The taker fee (2 bps) is around the legs:
+/// https://monadscan.com/tx/0xaf63cb2e46eff6d335f8c9969b96bcef642b7c363037dd929b0a047ed71705ac
+/// pays 608.412150 USDC, the vault's leg is 608.290468.
+#[test]
+fn decodes_the_redeployed_vaults_trades() {
+    let fills = decode(logs_in(&v1_fx(), &["buy", "sell", "multiLeg"])).unwrap();
+    let got: Vec<_> = fills.iter().map(|f| (f.id.as_str(), f.side, f.usd, f.base_amount)).collect();
+    assert_eq!(
+        got,
+        [
+            // https://monadscan.com/tx/0x8ee125093381633b7c9dab38e1cafed7401483f6d9b109eb1c05b48aeebfd215
+            // One sell across three vault bids.
+            (
+                "crystal-0x8ee125093381633b7c9dab38e1cafed7401483f6d9b109eb1c05b48aeebfd215-51",
+                Side::Sell,
+                (1728662110u64 + 864129344 + 529444063) as f64 / 1e6,
+                344_643_091_251_554_695_703_177u128 as f64 / 1e18
+            ),
+            (
+                "crystal-0xaf63cb2e46eff6d335f8c9969b96bcef642b7c363037dd929b0a047ed71705ac-23",
+                Side::Buy,
+                608.290468,
+                69_651_553_664_876_501_505_799u128 as f64 / 1e18
+            ),
+            (
+                "crystal-0xffa0b2f3bb099f2fcc29c6d365dc8581105d3461cc4fc15349e17497b344df2d-14",
+                Side::Sell,
+                318.269325,
+                36_400.0
+            ),
+        ]
+    );
+    assert!(close(fills[1].exec_px / (0.0087329 / 0.99995) - 1.0, 0.0, 8));
+    assert_eq!(fills[0].pool, "book 0x969B63");
+}
+
+/// Both vaults traded from 2026-12-24 to 2026-12-27, each on its own core: a
+/// block holding both counts both, and v0 ends at its last fill.
+#[test]
+fn counts_both_generations_until_v0s_last_fill() {
+    let last = V0.last_fill.unwrap();
+    let at = |n: u64| {
+        let both = [logs_of(&["buy"]), logs_in(&v1_fx(), &["sell"])].concat();
+        decode(both.into_iter().map(|(_, l)| (n, l)).collect()).unwrap().iter().map(|f| f.usd).collect::<Vec<_>>()
+    };
+    assert_eq!(at(last), [2487.246242, 318.269325]);
+    assert_eq!(at(last + 1), [318.269325]);
 }
 
 /// https://monadscan.com/tx/0xd064bb6f22a53ef5829f398be22a24bc9fb186c2fe68d59406c506e8362482c7
@@ -300,12 +362,15 @@ fn decode_reads_only_crystals_logs() {
 }
 
 #[test]
-fn replays_from_the_deploy_day() {
-    let v = Crystal::default();
+fn replays_from_the_deploy_day_and_the_redeploys_first_trades() {
+    let v = crystal::venue();
     let rev = v.history_revisions();
-    assert_eq!(rev.len(), 1);
-    assert_eq!((rev[0].id, rev[0].from), ("deploy-day", Some("2026-10-27")));
-    assert_eq!(rev[0].source, RevisionSource::Replay);
+    assert_eq!(
+        rev.iter().map(|r| (r.id, r.from)).collect::<Vec<_>>(),
+        [("deploy-day", Some("2026-10-27")), ("v1-vault", Some("2026-12-24"))]
+    );
+    assert!(rev.iter().all(|r| r.source == RevisionSource::Replay));
+    assert_eq!(v.gas_revisions(), [GasRevision { id: "v1-vault", from: Some("2026-12-24") }]);
     assert_eq!(v.history_from_utc(), Some("2026-09-20"));
     let m = &v.meta()[0];
     assert_eq!(
@@ -340,7 +405,7 @@ fn txn_of(t: &Value) -> FinalTxn {
 }
 
 /// A relay's rule as `GasRelay` states it: `to`, the selector, and the
-/// static word naming one of the destinations (an address-shaped word).
+/// static word naming one of its targets (an address-shaped word).
 fn relayed(g: &GasSources, t: &FinalTxn) -> bool {
     g.relays.iter().any(|r| {
         let at = 4 + 32 * r.target_word;
@@ -348,32 +413,32 @@ fn relayed(g: &GasSources, t: &FinalTxn) -> bool {
             && t.input.len() >= at + 32
             && t.input[..4] == r.selector
             && t.input[at..at + 12].iter().all(|b| *b == 0)
-            && g.destinations.iter().any(|d| t.input[at + 12..at + 32] == d[..])
+            && r.targets.iter().any(|d| t.input[at + 12..at + 32] == d[..])
     })
 }
 
 fn sources() -> GasSources {
-    Crystal::default().gas_sources().unwrap().unwrap()
+    crystal::venue().gas_sources().unwrap().unwrap()
 }
 
 #[test]
-fn tracks_the_vault_and_the_keeper_and_routes_fastlane_to_the_keeper() {
+fn tracks_each_vault_and_keeper_and_routes_fastlane_to_the_keeper() {
     let g = sources();
-    assert_eq!(g.destinations, [addr(VAULT), addr(KEEPER)]);
+    assert_eq!(g.destinations, [VAULT, KEEPER, V1_VAULT, V1_KEEPER].map(addr));
     assert_eq!(
         g.relays,
-        [GasRelay {
+        [KEEPER, V1_KEEPER].map(|k| GasRelay {
             address: addr(HANDLER),
             selector: [0x0c, 0x7a, 0xbd, 0x22],
             target_word: 5,
-            targets: vec![addr(KEEPER)]
-        }]
+            targets: vec![addr(k)]
+        })
     );
     assert!(g.logs.is_empty());
     // Gas needs no discovery; the watch set copies every destination's and
     // the relay's calldata once it is ready.
-    let w = Crystal::with_book(recorded_book()).watch().unwrap();
-    for a in [VAULT, KEEPER, HANDLER] {
+    let w = discovered().watch().unwrap();
+    for a in [VAULT, KEEPER, V1_VAULT, V1_KEEPER, HANDLER] {
         assert!(w.txn_input.contains(&addr(a)), "{a}");
     }
 }
@@ -391,6 +456,21 @@ fn counts_the_keepers_relayed_pushes_including_a_reverted_one() {
     for k in ["relayed", "relayedRev"] {
         assert_eq!(fx[k]["from"], KEEPER);
         assert_eq!(fx[k]["to"], HANDLER);
+    }
+}
+
+/// v1's pushes come from a pool of senders, on both routes: only the vault
+/// (direct) and the searcher word (relayed) name the venue.
+#[test]
+fn counts_v1_pushes_whoever_sends_them() {
+    let fx = v1_fx();
+    let g = sources();
+    let (relayed_push, direct) = (txn_of(&fx["pushes"]["relayed"]), txn_of(&fx["pushes"]["direct"]));
+    assert!(relayed(&g, &relayed_push) && !g.destinations.contains(&relayed_push.to.unwrap()));
+    assert_eq!(direct.to, Some(addr(V1_VAULT)));
+    assert!(g.destinations.contains(&direct.to.unwrap()));
+    for t in [&relayed_push, &direct] {
+        assert_ne!(t.from, addr(V1_KEEPER));
     }
 }
 
