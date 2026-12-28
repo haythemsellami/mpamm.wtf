@@ -13,6 +13,7 @@ import { useDashboard } from '../store';
 import { venueColor } from '../theme';
 import {
   bandPath,
+  boardDepth,
   boardSpreads,
   cheapest,
   cost,
@@ -234,6 +235,8 @@ function minuteOf(d: Dash, venues: readonly VenueMeta[], mid: number) {
 interface Shared {
   d: Dash;
   depth: DepthSnapshot | null;
+  /** The board's prices for this market, until the first curves. */
+  first: DepthSnapshot | null;
   board: QuoteRow[] | null;
   spreads: Spreads | null;
   mobile: boolean;
@@ -251,6 +254,7 @@ interface Shared {
 function Standard({
   d,
   depth,
+  first: early,
   board,
   mobile,
   venues,
@@ -299,22 +303,27 @@ function Standard({
   }, [depth, side, venues]);
 
   const at = SIZES.indexOf(n);
-  const offers = (model?.curves ?? [])
-    .flatMap(({ venue, costs }) => (costs[at] === null ? [] : [{ venue, bps: costs[at] }]))
-    .sort((a, b) => a.bps - b.bps);
+  const prices = depth ?? (n === BOARD_SIZE ? early : null);
+  const here =
+    model?.curves.map(({ venue, costs }) => ({ venue, bps: costs[at] })) ??
+    venues.flatMap((venue) => {
+      const curve = prices?.venues.find((c) => c.venueId === venue.id);
+      return curve ? [{ venue, bps: cost(curve, side, n) }] : [];
+    });
+  const offers = here.flatMap(({ venue, bps }) => (bps === null ? [] : [{ venue, bps }])).sort((a, b) => a.bps - b.bps);
   const best = offers[0] as (typeof offers)[number] | undefined;
   const exchange = offers.find((o) => o.venue === reference);
   const other = exchange ?? offers[1];
-  const get = (x: number) => (depth && perQuote ? received(side, n, x, depth.refMid, perQuote) : null);
+  const get = (x: number) => (prices && perQuote ? received(side, n, x, prices.refMid, perQuote) : null);
   const most = best && get(best.bps);
   const digits = decimals(most ?? 0, buy ? !!pairOf(d.pair)?.stableCross : perQuote === 1);
   const amount = (x: number | null) => (x === null ? '—' : plain(x, digits));
   const less = (o: { bps: number }) => (best && most ? amount(most - get(o.bps)!) : '—');
-  const short = (model?.curves ?? []).filter((c) => c.costs[at] === null).map((c) => c.venue);
+  const short = here.filter((c) => c.bps === null).map((c) => c.venue);
 
-  const headline = !depth
+  const headline = !prices
     ? 'Getting live prices…'
-    : !model?.curves.length
+    : !here.length
       ? `No venue is quoting ${d.pair} right now.`
       : !best
         ? `No venue fills ${usdText} right now.`
@@ -519,7 +528,7 @@ function Standard({
     </div>
   );
 
-  const receive = model && best && (
+  const receive = best && (
     <div style={{ ...card, flex: mobile ? '1 1 100%' : '1 1 400px' }}>
       <h2 style={{ ...title, marginBottom: 8 }}>You receive</h2>
       <ol style={{ listStyle: 'none', margin: 0, padding: 0 }}>
@@ -641,10 +650,15 @@ function Standard({
 
   return (
     <StandardPage mobile={mobile} controls={controls} headline={headline} sub={sub}>
-      {!depth && <div style={{ ...card, minHeight: mobile ? 480 : 578, color: 'var(--mut)' }}>Loading prices…</div>}
-      {best && (
+      {(best || !depth) && (
         <section style={{ display: 'flex', flexWrap: 'wrap', gap: mobile ? 16 : 24, alignItems: 'stretch' }}>
-          {costs}
+          {depth ? (
+            costs
+          ) : (
+            <div style={{ ...card, flex: mobile ? '1 1 100%' : '999 1 600px', minHeight: mobile ? 480 : 578, color: 'var(--mut)' }}>
+              Loading prices…
+            </div>
+          )}
           {receive}
         </section>
       )}
@@ -1183,6 +1197,9 @@ export function Execution({ view }: { view: View }) {
   }, [wanted, d.size]);
 
   const depth = useDepth(d.pair);
+  // The board is polled, so it stands in for the curves only while the page opens, never after.
+  const [opened, setOpened] = useState(false);
+  if (depth && !opened) setOpened(true);
   const reference = d.referenceFor(d.pair);
   const quoteMarkets = d.state?.quoteMarkets;
   const venues = useMemo(() => {
@@ -1210,6 +1227,7 @@ export function Execution({ view }: { view: View }) {
   const shared: Shared = {
     d,
     depth,
+    first: !opened && d.conn !== 'reconnecting' && board ? boardDepth(board, d.pair) : null,
     board,
     spreads,
     mobile,

@@ -42,6 +42,28 @@ export function quoteUsd(market: string, board: readonly QuoteRow[]): number | n
   return null;
 }
 
+/**
+ * Depth at the one size the board has, for the page to answer from until the stream's first curves.
+ * As the service builds those: only a row that fills the whole size has a price here. Null while no row does.
+ */
+export function boardDepth(board: readonly QuoteRow[], market: string): DepthSnapshot | null {
+  const rows = board.filter((r) => r.market === market);
+  const full = rows.find((r) => r.filledFull && rowMid(r));
+  if (!full) return null;
+  const side = (px: number, bps: number) => (px > 0 ? bps : undefined);
+  return {
+    market,
+    asOfBlock: 0,
+    refMid: rowMid(full)!,
+    ts: full.ts,
+    venues: rows.map((r) => ({
+      venueId: r.venueId,
+      points: r.filledFull ? [{ notional: r.sizeUsd, bidBps: side(r.bidPx, r.bidBps), askBps: side(r.askPx, r.askBps) }] : [],
+      maxNotional: r.filledFull ? r.sizeUsd : 0,
+    })),
+  };
+}
+
 /** What `usd` turns into at `bps` from the mid: the market's base token for a buy, its quote token for a sell. */
 export const received = (side: Side, usd: number, bps: number, refMid: number, perQuote: number): number =>
   side === 'buy' ? usd / (perQuote * refMid * (1 + bps / 1e4)) : (usd * (1 - bps / 1e4)) / perQuote;

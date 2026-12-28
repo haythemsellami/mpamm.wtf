@@ -142,17 +142,9 @@ export async function fetchGas(): Promise<GasResponse> {
 
 /** Server-side aggregated leaderboard/markout stats over the FULL window. */
 export async function fetchLeaderboard(days: number): Promise<LeaderboardResponse> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const index = await fetch(`/api/leaderboard/publication?days=${days}${attempt ? `&refresh=${Date.now()}` : ''}`);
-    if (!index.ok) throw new Error(`/api/leaderboard/publication ${index.status}`);
-    const { url } = (await index.json()) as { url: string };
-    if (!/^\/api\/analytics\/[a-f0-9]{64}\.json$/.test(url)) throw new Error('invalid aggregate revision');
-    const result = await fetch(url);
-    if (result.status === 404) continue;
-    if (!result.ok) throw new Error(`/api/analytics ${result.status}`);
-    return result.json();
-  }
-  throw new Error('aggregate revision expired');
+  const r = await fetch(`/api/leaderboard?days=${days}`);
+  if (!r.ok) throw new Error(`/api/leaderboard ${r.status}`);
+  return r.json();
 }
 
 /** Markout curves (−5s → +15s) over the window, as filterable cells. */

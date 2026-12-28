@@ -2,15 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CompactQuoteHistory, QuoteRow, QuoteSnapshot } from '@shared';
-import {
-  HIDDEN_GRACE_MS,
-  connectDashboardStream,
-  fetchFills,
-  fetchFillsBefore,
-  fetchLeaderboard,
-  fetchQuoteHistory,
-  whileVisible,
-} from './api';
+import { HIDDEN_GRACE_MS, connectDashboardStream, fetchFills, fetchFillsBefore, fetchQuoteHistory, whileVisible } from './api';
 import { appendQuoteSnapshot, type QuoteSeries } from './quote-series';
 import { subscribeTopics } from './subscriptions';
 
@@ -255,26 +247,5 @@ describe('/api/quotes/history', () => {
       vi.fn(async () => ({ ok: true, json: async () => full })),
     );
     expect(await fetchQuoteHistory('MON/USDC', 1000)).toBe(full);
-  });
-});
-
-describe('historical publications', () => {
-  it('refreshes an expired revision after a server restart', async () => {
-    const oldUrl = `/api/analytics/${'a'.repeat(64)}.json`;
-    const freshUrl = `/api/analytics/${'b'.repeat(64)}.json`;
-    const fetcher = vi
-      .fn()
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ url: oldUrl }) })
-      .mockResolvedValueOnce({ ok: false, status: 404 })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ url: freshUrl }) })
-      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ days: 7, generatedAt: 123 }) });
-    vi.stubGlobal('fetch', fetcher);
-    expect(await fetchLeaderboard(7)).toEqual({ days: 7, generatedAt: 123 });
-    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-      '/api/leaderboard/publication?days=7',
-      oldUrl,
-      expect.stringContaining('days=7&refresh='),
-      freshUrl,
-    ]);
   });
 });

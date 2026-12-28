@@ -3,6 +3,7 @@ import type { DepthSnapshot, QuoteRow, VenueMeta } from '@shared';
 import type { QuotePoint } from '../lib/quote-series';
 import {
   bandPath,
+  boardDepth,
   boardSpreads,
   cheapest,
   cost,
@@ -110,6 +111,28 @@ describe('depth', () => {
     expect(runs.map((r) => r.n)).toEqual([1, 5, 2, 8]);
     expect(cheapest(depth, 'buy', new Set(['b']))[0].id).toBe('b');
   });
+});
+
+it('prices one size from the board as the curves do: whole fills only, a missing side absent', () => {
+  const board = [
+    row('partial', -1, 1, { filledFull: false }),
+    row('asks', null, 5),
+    row('both', -3, 7),
+    row('elsewhere', -1, 1, { market: 'MON/AUSD' }),
+  ];
+  const first = boardDepth(board, 'MON/USDC')!;
+  expect(first.refMid).toBeCloseTo(2, 12);
+  const at = (id: string, side: 'buy' | 'sell') =>
+    cost(
+      first.venues.find((v) => v.venueId === id),
+      side,
+      1000,
+    );
+  expect([at('asks', 'buy'), at('asks', 'sell')]).toEqual([5, null]);
+  expect([at('both', 'buy'), at('both', 'sell')]).toEqual([7, 3]);
+  expect([at('partial', 'buy'), at('partial', 'sell')]).toEqual([null, null]);
+  expect(first.venues.map((v) => v.venueId)).not.toContain('elsewhere');
+  expect(boardDepth(board.slice(0, 1), 'MON/USDC')).toBeNull();
 });
 
 describe('live quotes', () => {
