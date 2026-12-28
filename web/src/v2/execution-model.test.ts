@@ -3,6 +3,7 @@ import type { DepthSnapshot, QuoteRow, VenueMeta } from '@shared';
 import type { QuotePoint } from '../lib/quote-series';
 import {
   bandPath,
+  boardDepth,
   boardSpreads,
   cheapest,
   cost,
@@ -110,6 +111,27 @@ describe('depth', () => {
     expect(runs.map((r) => r.n)).toEqual([1, 5, 2, 8]);
     expect(cheapest(depth, 'buy', new Set(['b']))[0].id).toBe('b');
   });
+});
+
+it('prices one size from the board, by whole fills and from one mid', () => {
+  const older = row('older', -3, 7);
+  const board = [
+    row('partial', -1, 1, { filledFull: false, ts: 3 }),
+    row('asks', null, 5, { ts: 2 }),
+    // Quoted blocks earlier, at a mid 10 bps higher: 7 bps from its own mid, about 17 from the newest.
+    { ...older, bidPx: older.bidPx * 1.001, askPx: older.askPx * 1.001 },
+    row('elsewhere', -1, 1, { market: 'MON/AUSD', ts: 9 }),
+  ];
+  const first = boardDepth(board, 'MON/USDC')!;
+  expect(first.refMid).toBeCloseTo(2, 12);
+  expect(first.venues.map((v) => v.venueId)).toEqual(['partial', 'asks', 'older']);
+  const [partial, asks, old] = first.venues;
+  expect([cost(partial, 'buy', 1000), cost(partial, 'sell', 1000)]).toEqual([null, null]);
+  expect(cost(asks, 'buy', 1000)).toBeCloseTo(5, 6);
+  expect(cost(asks, 'sell', 1000)).toBeNull();
+  expect(cost(old, 'buy', 1000)).toBeCloseTo(17.007, 6);
+  expect(cost(old, 'sell', 1000)).toBeCloseTo(-6.997, 6);
+  expect(boardDepth(board.slice(0, 1), 'MON/USDC')).toBeNull();
 });
 
 describe('live quotes', () => {

@@ -109,10 +109,9 @@ test('two browser tabs share one socket, union selections, and keep every dashbo
   await expect(page.getByRole('button', { name: 'Resume', exact: true })).toBeVisible();
   await open(page, 'Leaderboard');
   await expect.poll(async () => (await health(page)).topics).toBe(1);
-  await expect.poll(() => [...paths].some((path) => path.startsWith('/api/analytics/'))).toBe(true);
+  await expect.poll(() => paths.has('/api/leaderboard')).toBe(true);
   const otherWindow = page.waitForResponse(
-    async (response) =>
-      new URL(response.url()).pathname.startsWith('/api/analytics/') && response.ok() && (await response.json()).days === 7,
+    async (response) => new URL(response.url()).pathname === '/api/leaderboard' && response.ok() && (await response.json()).days === 7,
   );
   await page.getByRole('button', { name: '7D', exact: true }).click();
   await otherWindow;
@@ -444,6 +443,21 @@ test('an Execution load draws the blocks quoted while its stream was opening', a
   // Two seconds back is amid them: a gap there if they were missed.
   expect(await drawnBack(page, 2)).toBe(true);
   expect(requests).toHaveLength(2);
+});
+
+test('Execution answers from the board until its first curves, for the market it opened on alone', async ({ context, page }) => {
+  await context.addInitScript(() => Object.defineProperty(window, 'SharedWorker', { value: undefined }));
+  // A socket that opens and says nothing.
+  await page.routeWebSocket('**/stream', () => {});
+  await page.goto('/');
+  const answer = page.getByRole('heading', { level: 1 });
+  await expect(answer).toHaveText(/ gives you [\d,]+ MON\.$/);
+  await expect(page.getByText('best price')).toHaveCount(1);
+  await expect(page.getByRole('slider', { name: 'Trade size' })).toHaveCount(0);
+  await page.getByLabel('Asset').selectOption('BTC');
+  await expect(answer).toHaveText('Getting live prices…');
+  await page.getByLabel('Asset').selectOption('MON');
+  await expect(answer).toHaveText('Getting live prices…');
 });
 
 test('the view and theme survive the tabs and a reload, and each tab opens at its top', async ({ page }) => {
