@@ -92,7 +92,7 @@ One Rust service on the node's host does everything time-critical: it reads the 
 | Trade pipeline | The service | Decoding at Finalized, pricing, attribution, exact gas, markouts |
 | Store | The service, with SQLite on the host | Trades, totals, cursors and revisions; a continuous copy to object storage (Litestream) |
 | Stream and REST | The service (`axum`) | The v2 stream, REST and the dashboard's files: subscriptions, snapshots, compression |
-| Exchange feeds | The service | Kraken, Bybit and Binance references |
+| Exchange feeds | The service | Live references from Binance and Kraken; past prices from Binance's and Bybit's archives |
 | Hosted RPC pools | Providers | Fallback mode, history, gap repair beyond the node |
 | TLS proxy | nginx on the host | HTTPS for viewers, in front of the service's loopback port ([deploy.md](deploy.md)) |
 
