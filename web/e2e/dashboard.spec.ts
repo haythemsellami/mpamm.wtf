@@ -526,6 +526,7 @@ test('Leaderboard: opens on 30 days, follows its period and rank, and Pro groups
 
   await page.getByRole('button', { name: 'Switch to Pro view' }).click();
   await expect(page.getByRole('button', { name: '7D', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: '5s', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('columnheader', { name: 'Volume' }).getByRole('button').click();
   await expect(page.getByRole('columnheader', { name: 'Volume' })).toHaveAttribute('aria-sort', 'descending');
   await page.getByRole('group', { name: 'Group the table by' }).getByRole('button', { name: 'Came via' }).click();

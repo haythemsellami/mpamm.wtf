@@ -9,7 +9,7 @@ export const MOMENTS = [
   { index: 3, id: 'T+30S', pro: '30s', text: '30 sec' },
   { index: 4, id: 'T+60S', pro: '60s', text: '1 min' },
 ] as const;
-/** Standard's moment, as an index. At once, a venue can look ahead just before the price moves against it. */
+/** Standard's moment, as an index; Pro opens at it too (`lbHz` in the store). At once, a venue can look ahead just before the price moves against it. */
 export const RANKED = 1;
 
 export interface Row {

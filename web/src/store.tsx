@@ -140,7 +140,7 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     mkWin: '24H',
     lbWin: '30D',
     lbGroup: 'PROTOCOL',
-    lbHz: 'T+0S',
+    lbHz: 'T+5S',
     lbWinners: true,
     cvFlow: 'ALL',
     cvRoute: 'ALL',
