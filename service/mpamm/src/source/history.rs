@@ -376,7 +376,7 @@ mod tests {
     /// An exchange's row, its bps quoted against `mid`.
     fn exchange(market: &str, mid: f64) -> QuoteRow {
         let (bid_px, ask_px) = (mid * (1.0 - 1.5e-4), mid * (1.0 + 1.5e-4));
-        QuoteRow { bid_bps: -1.5, ask_bps: 1.5, bid_px, ask_px, ..row("bybit", market, 1000.0, 3.0) }
+        QuoteRow { bid_bps: -1.5, ask_bps: 1.5, bid_px, ask_px, ..row("binance", market, 1000.0, 3.0) }
     }
 
     /// A venue's two-sided row around `mid`.
@@ -432,8 +432,8 @@ mod tests {
         let got = poe_lag(&mut h, "MON/USDC", now).expect("poe trails the reference");
         assert!((got - 1_200.0).abs() <= 200.0, "3 blocks late: {got}");
         let st = h.stats("MON/USDC", 1000.0, now);
-        let bybit = st.rows.iter().find(|r| r.venue_id == "bybit").expect("the reference has statistics");
-        assert_eq!((bybit.n, bybit.lag_ms), (101, None), "the walks that filled, and never a LAG");
+        let binance = st.rows.iter().find(|r| r.venue_id == "binance").expect("the reference has statistics");
+        assert_eq!((binance.n, binance.lag_ms), (101, None), "the walks that filled, and never a LAG");
         assert_eq!(poe_lag(&mut h, "USDC/AUSD", now), None);
     }
 

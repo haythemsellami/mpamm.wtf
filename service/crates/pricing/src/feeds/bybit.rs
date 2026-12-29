@@ -7,6 +7,9 @@
 //! and ask of its REST snapshot until the next reconnect. Today's system does
 //! exactly that, and its MON/USDC and MON/USD1 references sit up to a tick
 //! (about 0.5 bp) off the live cross.
+//!
+//! No asset is priced live from Bybit since MON moved to Binance (2026-12-29),
+//! so the feed doesn't connect. `"cex": "bybit"` in the registry brings it back.
 
 use std::sync::Arc;
 
@@ -151,6 +154,9 @@ impl ws::Session for Bybit {
 }
 
 pub async fn run(ex: Arc<Exchange>, ep: Endpoints, stop: tokio::sync::watch::Receiver<bool>) {
+    if ex.symbols().is_empty() {
+        return;
+    }
     let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(8)).build().expect("http client");
     let mut args = vec![format!("orderbook.50.{BOOK_SYMBOL}")];
     args.extend(ex.symbols().iter().filter(|s| *s != BOOK_SYMBOL).map(|s| format!("orderbook.1.{s}")));

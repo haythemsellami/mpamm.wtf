@@ -39,7 +39,7 @@
     "CBBTC": {"symbol": "cbBTC", "address": "0xd18b7ec58cdf4876f6afebd3ed1730e4ce10414b", "decimals": 8, "stable": false, "baseAsset": "BTC"}
   },
   "assets": {
-    "MON": {"key": "MON", "symbol": "MON", "token": "WMON", "cex": "bybit", "cexSymbol": "MONUSDT"},
+    "MON": {"key": "MON", "symbol": "MON", "token": "WMON", "cex": "binance", "cexSymbol": "MONUSDT", "archiveCex": "bybit"},
     "BTC": {"key": "BTC", "symbol": "BTC", "token": "WBTC", "cex": "binance", "cexSymbol": "BTCUSDT", "wrapBasisSymbol": "WBTCBTC"},
     "ETH": {"key": "ETH", "symbol": "ETH", "token": "WETH", "cex": "binance", "cexSymbol": "ETHUSDT"},
     "XAUt": {"key": "XAUt", "symbol": "XAUt", "token": "XAUT0", "cex": "binance", "cexSymbol": "XAUTUSDT"},

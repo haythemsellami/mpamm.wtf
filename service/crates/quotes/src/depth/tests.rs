@@ -125,15 +125,13 @@ impl Venue for Stub {
 const MON: &str = "MON/USDC";
 const BTC: &str = "BTC/USDC";
 
-/// Live-looking books for MON/USDC (Bybit), BTC/USDC and ETH/USDC
-/// (Binance), a few levels deep, so their reference rows are partial past
+/// Live-looking books for MON/USDC, BTC/USDC and ETH/USDC, a few levels deep, so their reference rows are partial past
 /// the book.
 fn prices() -> Arc<Prices> {
     let p = Prices::new(Registry::get(), Fees::default());
     let now = mpamm_pricing::feeds::now_ms();
     for (ex, sym, mid, size) in [
-        (&p.feeds.bybit, "MONUSDT", 0.03, 2e6),
-        (&p.feeds.bybit, "USDCUSDT", 1.0001, 1e7),
+        (&p.feeds.binance, "MONUSDT", 0.03, 2e6),
         (&p.feeds.binance, "BTCUSDT", 90_000.0, 1.0),
         (&p.feeds.binance, "ETHUSDT", 3_000.0, 30.0),
         (&p.feeds.binance, "USDCUSDT", 1.0001, 1e7),
@@ -358,7 +356,7 @@ async fn a_market_is_computed_only_while_watched_and_viewers_share_it() {
     assert_eq!((s["market"].as_str(), s["asOfBlock"].as_u64()), (Some(MON), Some(10)));
     assert_eq!(s["blockHash"], format!("0x{}", "01".repeat(32)));
     assert!(s.get("revision").is_none());
-    assert_eq!(ids(&s, "venues"), ["a", "bybit"], "venues first, the exchange after");
+    assert_eq!(ids(&s, "venues"), ["a", "binance"], "venues first, the exchange after");
     assert_eq!(ids(&s, "missingVenues"), ["b"], "a failed venue is listed missing");
     let curve = &s["venues"][0];
     assert_eq!(curve["maxNotional"], 100_000.0, "the curve ends at the last full fill");
@@ -420,7 +418,7 @@ async fn every_pass_goes_out_at_wire_precision_unchanged_curves_too() {
     d.on_executed(block(10, 1));
     settle().await;
     let first: Value = serde_json::from_str(rx.borrow_and_update().as_deref().unwrap()).unwrap();
-    assert_eq!(ids(&first, "venues"), ["a", "bybit"]);
+    assert_eq!(ids(&first, "venues"), ["a", "binance"]);
     let bps: Vec<&Value> = first["venues"]
         .as_array()
         .unwrap()
@@ -657,7 +655,7 @@ async fn a_late_venue_is_missing_only_from_its_pass() {
     d.on_executed(block(10, 1));
     settle().await;
     let s = json(&rx);
-    assert_eq!(ids(&s, "venues"), ["fast", "bybit"]);
+    assert_eq!(ids(&s, "venues"), ["fast", "binance"]);
     assert_eq!(ids(&s, "missingVenues"), ["slow"]);
     assert!(d.view().last_error["slow"].starts_with("late"));
 }
@@ -672,7 +670,7 @@ async fn a_venue_filling_no_size_in_full_is_told_apart_from_one_not_quoting() {
     d.on_executed(block(10, 1));
     settle().await;
     let s = json(&rx);
-    assert_eq!(ids(&s, "venues"), ["some", "bybit"], "no curve from partial fills");
+    assert_eq!(ids(&s, "venues"), ["some", "binance"], "no curve from partial fills");
     assert_eq!(ids(&s, "missingVenues"), ["partial", "down"], "both still listed for older pages");
     assert_eq!(ids(&s, "partialVenues"), ["partial"]);
 }
@@ -699,9 +697,9 @@ async fn an_exchange_that_fills_no_size_is_partial_and_one_without_a_price_is_no
     let frame = Arc::new(FramePricer::capture(&d.prices, d.registry).only_markets(&[MON.to_string()]));
     // A price of 0: neither a book nor a ticker. An empty book with a ticker
     // has a price, and is partial here as it is in the quote table.
-    let pass = d.pass(&[MON.to_string()], block(10, 1), frame, vec![row("bybit", 0.03), row("kraken", 0.0)]).await;
+    let pass = d.pass(&[MON.to_string()], block(10, 1), frame, vec![row("binance", 0.03), row("kraken", 0.0)]).await;
     let s = &pass.snapshots[0];
-    assert_eq!(s.partial_venues, ["bybit"]);
+    assert_eq!(s.partial_venues, ["binance"]);
     assert_eq!(s.missing_venues, Some(vec![]), "exchanges are never listed missing");
 }
 

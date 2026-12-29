@@ -311,8 +311,8 @@ function Standard({ d, lb, mobile, color }: Shared) {
         )}
       </section>
       <p style={{ margin: 0, color: 'var(--mut)', lineHeight: 1.5 }}>
-        This isn’t profit: gas and hedging aren’t counted. The market price is Bybit’s for MON, Binance’s for BTC and ETH, and Kraken’s for
-        stock tokens. Trades with no market price to compare are left out.
+        This isn’t profit: gas and hedging aren’t counted. The market price is Binance’s for MON, BTC and ETH, and Kraken’s for stock
+        tokens. Trades with no market price to compare are left out.
       </p>
     </StandardPage>
   );

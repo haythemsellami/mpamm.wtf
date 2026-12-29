@@ -50,9 +50,8 @@ impl Rates for Rate {
 fn market() -> Fake {
     let mut f = Fake::default();
     for (cex, sym, m) in [
-        (Cex::Bybit, "MONUSDT", 0.03),
-        (Cex::Bybit, "USDCUSDT", 1.0002),
-        (Cex::Bybit, "USD1USDT", 0.9990),
+        (Cex::Binance, "MONUSDT", 0.03),
+        (Cex::Binance, "USD1USDT", 0.9990),
         (Cex::Binance, "BTCUSDT", 90_000.0),
         (Cex::Binance, "ETHUSDT", 3_000.0),
         (Cex::Binance, "XAUTUSDT", 4_000.0),
@@ -77,13 +76,13 @@ fn pair_terms_for_every_kind_of_pair() {
     let f = market();
     let r = Reference { registry: Registry::get(), ex: &f, rates: &Rate(1.25) };
     let cases: &[(&str, f64)] = &[
-        // Bybit base, stable quote with a Bybit cross.
-        ("MON/USDC", 0.03 / 1.0002),
+        // Binance base, stable quote with a Binance cross.
+        ("MON/USDC", 0.03 / 1.0001),
         ("MON/USD1", 0.03 / 0.9990),
         // USDT0 is USDT; AUSD on a crypto pair is approximated as USDT.
         ("MON/USDT0", 0.03),
         ("MON/AUSD", 0.03),
-        // Binance base with the WBTC basis and Binance's own USDC cross.
+        // The same with the WBTC basis.
         ("BTC/USDC", 90_000.0 * 0.9995 / 1.0001),
         // cbBTC: parity, no basis.
         ("cbBTC/USDC", 90_000.0 / 1.0001),
@@ -113,10 +112,10 @@ fn pair_terms_for_every_kind_of_pair() {
 #[test]
 fn a_missing_leg_makes_the_reference_unavailable() {
     let mut f = market();
-    f.mids.remove(&(Cex::Bybit, "USDCUSDT"));
+    f.mids.remove(&(Cex::Binance, "USD1USDT"));
     f.mids.remove(&(Cex::Kraken, "USDT/USD"));
     let r = Reference { registry: Registry::get(), ex: &f, rates: &Rate(0.0) };
-    assert_eq!(r.mid_for_pair("MON/USDC"), 0.0, "stable cross missing");
+    assert_eq!(r.mid_for_pair("MON/USD1"), 0.0, "stable cross missing");
     assert_eq!(r.mid_for_pair("SPYx/MON"), 0.0, "USDT/USD missing");
     assert_eq!(r.mid_for_pair("wSPYx/USDC"), 0.0, "share rate missing");
     assert!(r.mid_for_pair("SPYx/USDC") > 0.0, "a pair without those legs is unaffected");
@@ -132,8 +131,7 @@ fn a_missing_leg_makes_the_reference_unavailable() {
 fn a_stable_cross_is_the_ratio_of_its_legs_usdt_prices() {
     let f = market();
     let r = Reference { registry: Registry::get(), ex: &f, rates: &Rate(1.0) };
-    // USDC from Binance USDCUSDT (not Bybit's, which a Bybit base reads);
-    // USDT0 is 1; AUSD is Kraken AUSD/USD over USDT/USD.
+    // USDC from Binance USDCUSDT; USDT0 is 1; AUSD is Kraken AUSD/USD over USDT/USD.
     let ausd = 0.9990 / 1.0010;
     for (market, want) in [("USDC/USDT0", 1.0001), ("USDC/AUSD", 1.0001 / ausd), ("USDT0/AUSD", 1.0 / ausd)] {
         let got = r.mid_for_pair(market);
@@ -183,20 +181,20 @@ fn reference_rows_walk_once_and_convert_into_pair_terms() {
     for (p, s) in [(0.0301, 1_000_000.0), (0.0302, 5_000_000.0)] {
         b.set(Side::Buy, p, s);
     }
-    f.books.insert((Cex::Bybit, "MONUSDT"), b.clone());
+    f.books.insert((Cex::Binance, "MONUSDT"), b.clone());
     let r = Reference { registry: Registry::get(), ex: &f, rates: &Rate(1.0) };
     let only = |m: &str| m == "MON/USDC" || m == "MON/USDT0";
     let rows = r.quote(&[100.0, 100_000.0], Some(&only), &Fees::default(), 7.0);
     assert_eq!(rows.len(), 4);
     let row = rows.iter().find(|x| x.market == "MON/USDC" && x.size_usd == 100_000.0).unwrap();
-    let factor = 1.0 / 1.0002;
+    let factor = 1.0 / 1.0001;
     let base = 100_000.0 / 0.03;
     let buy = walk_levels([(0.0301, 1_000_000.0), (0.0302, 5_000_000.0)], base, 0.03);
-    let ask = buy.price * factor * (1.0 + 4.5e-4);
+    let ask = buy.price * factor * (1.0 + 2.3e-4);
     assert!(close(row.ask_px, ask));
     assert!(close(row.ask_bps, (ask / (0.03 * factor) - 1.0) * 1e4));
     assert!(close(row.spread_bps, (row.ask_px - row.bid_px) / (0.03 * factor) * 1e4));
-    assert_eq!((row.venue_id.as_str(), row.fee_bps, row.filled_full, row.ts), ("bybit", 4.5, true, 7.0));
+    assert_eq!((row.venue_id.as_str(), row.fee_bps, row.filled_full, row.ts), ("binance", 2.3, true, 7.0));
     // No book (a symbol never walked): fallback price is the mid, not filled.
     f.books.clear();
     let r = Reference { registry: Registry::get(), ex: &f, rates: &Rate(1.0) };

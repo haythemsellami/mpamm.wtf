@@ -33,7 +33,7 @@ export type DataSourceMode = 'live' | 'sim';
  *
  * `role: 'venue'` = a propAMM/on-chain venue that lands fills and shows in
  * Volume/Markouts/Leaderboard. `role: 'reference'` = a CEX benchmark venue
- * (Bybit for MON, Binance for BTC/ETH): it provides the markout/quote reference
+ * (Binance for MON/BTC/ETH, Kraken for xStocks): it provides the markout/quote reference
  * and shows only in Execution. `role: 'baseline'` = a quote-only standard-DEX
  * comparison (Uniswap v4, Kuru v2): Execution-page only — rendered as a
  * cost-envelope band, toggled OFF unless `defaultOn`, never in
@@ -167,7 +167,7 @@ export function isMonSymbol(sym: string | undefined): boolean {
   return sym === 'WMON' || sym === 'MON';
 }
 
-/** CEX benchmark: MON → Bybit, crypto/gold/euro → Binance, xStocks → Kraken. */
+/** CEX benchmark: MON, crypto, gold and euro → Binance, xStocks → Kraken. */
 export type CexId = 'bybit' | 'binance' | 'kraken';
 
 /**
@@ -187,6 +187,8 @@ export interface AssetSpec {
   cex: CexId;
   /** the CEX spot symbol (e.g. 'MONUSDT'|'BTCUSDT'|'ETHUSDT'). */
   cexSymbol: string;
+  /** the exchange whose archive prices past trades, where it isn't `cex` (MON: Bybit's). */
+  archiveCex?: CexId;
   /** CEX wrapped/native basis symbol (Binance): the on-chain asset is a WRAPPED
    *  representation, so the native reference is multiplied by this mid to show
    *  the CEX line in wrapped terms (e.g. BTC → 'WBTCBTC', ~−5bps live; pamm.wtf
@@ -345,7 +347,7 @@ export const MARKOUT_HORIZONS = [0, 5, 10, 30, 60] as const;
 // ──────────────────────────────────────────────────────────────────────────
 
 /** One realized quote for (venue, market, size). bid/ask are in bps vs the
- *  pair's CEX BBO mid (Bybit for MON, Binance for BTC/ETH); px is quote-per-base
+ *  pair's CEX BBO mid (Binance for MON/BTC/ETH, Kraken for xStocks); px is quote-per-base
  *  (stable per base asset). */
 export interface QuoteRow {
   /** which venue this quote belongs to (VenueMeta.id). */
