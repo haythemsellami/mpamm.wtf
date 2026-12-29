@@ -324,7 +324,7 @@ pub const CURVE_QUIET_MOVE_BPS: f64 = 1.0;
 
 /// Leaderboard windows (days), horizon indexes and groupings.
 pub const LEADERBOARD_WINDOW_DAYS: [u32; 3] = [1, 7, 30];
-pub const LEADERBOARD_HORIZON_IDX: [usize; 4] = [0, 2, 3, 4];
+pub const LEADERBOARD_HORIZON_IDX: [usize; 5] = [0, 1, 2, 3, 4];
 pub const LEADERBOARD_GROUPINGS: [&str; 4] = ["protocol", "pool", "to", "category"];
 
 /// One aggregated leaderboard row (TAKER-signed; the client derives MAKER).

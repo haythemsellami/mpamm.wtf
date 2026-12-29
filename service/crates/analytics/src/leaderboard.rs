@@ -242,7 +242,7 @@ impl Top {
 }
 
 /// What the second pass reads of a row that has a markout at some horizon:
-/// those markouts (`has`: which), its USD and its key numbers. 56 bytes, no
+/// those markouts (`has`: which), its USD and its key numbers. 64 bytes, no
 /// id: only the swap feeds need ids, and they keep their own.
 #[derive(Clone, Copy)]
 struct Kept {

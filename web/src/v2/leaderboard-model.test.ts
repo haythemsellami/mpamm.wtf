@@ -68,8 +68,8 @@ describe('venueSide', () => {
   });
 
   it('has nothing, not zero, at a moment no trade has reached', () => {
-    expect(overTime(lb, 'protocol', 'b', venues)).toEqual([4, null, null, -6]);
-    expect(overTime(lb, 'protocol', 'a', venues)).toEqual([-10, null, null, null]);
+    expect(overTime(lb, 'protocol', 'b', venues)).toEqual([4, null, null, null, -6]);
+    expect(overTime(lb, 'protocol', 'a', venues)).toEqual([-10, null, null, null, null]);
   });
 });
 

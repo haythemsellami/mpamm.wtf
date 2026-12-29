@@ -712,8 +712,8 @@ export interface GasResponse {
 export const LEADERBOARD_WINDOW_DAYS = [1, 7, 30] as const;
 
 /** Horizon INDEXES (into MARKOUT_HORIZONS) the leaderboard aggregates over
- *  (T+0/10/30/60s — the UI's horizon pills). */
-export const LEADERBOARD_HORIZON_IDX = [0, 2, 3, 4] as const;
+ *  (T+0/5/10/30/60s — the UI's horizon pills). */
+export const LEADERBOARD_HORIZON_IDX = [0, 1, 2, 3, 4] as const;
 
 /** Server-side group-by dimensions (the UI's GROUP BY pills). */
 export const LEADERBOARD_GROUPINGS = ['protocol', 'pool', 'to', 'category'] as const;
