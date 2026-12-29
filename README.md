@@ -4,8 +4,8 @@
 
 Real-time execution monitor for **propAMMs on Monad mainnet**: venues where a market maker
 or oracle sets the price on-chain. Every pair is benchmarked against its own exchange
-reference (Binance, or Kraken for tokenized equities) converted into the pair's own quote
-and wrapper basis, never a $1 peg.
+reference (Binance, Kraken, or both) converted into the pair's own quote and wrapper basis,
+never a $1 peg.
 
 Tracked across crypto, stablecoin, gold (`XAUt0`), FX (`EURW`), and tokenized-equity
 (`xStocks`) markets for 10 propAMMs (LFJ POE, Clober, Metric, Hanji pAMM Vault, Lunarbase,
