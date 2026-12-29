@@ -1,6 +1,6 @@
 //! Binance spot through its public data mirror (geo-unrestricted): a 20-level
 //! book every 100 ms (a full snapshot each push) and the book ticker for the
-//! best bid and ask, for the crypto bases, the stable crosses and the wrapper
+//! best bid and ask, with the 24 h ticker, for the crypto bases, the stable crosses and the wrapper
 //! bases (WBTCBTC). MON's whole book is kept instead (`DeepBook`): its 20 best
 //! levels hold about $12k a side.
 
@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{now_ms, ws, Exchange};
-use crate::book::Side;
+use crate::book::{Book, Side};
 
 #[derive(Debug, Clone)]
 pub struct Endpoints {
@@ -45,18 +45,19 @@ fn num(v: &Value) -> f64 {
     }
 }
 
-/// Sets the levels given, of a book emptied first if they are all of it.
-fn set_levels(ex: &Exchange, symbol: &str, bids: &Value, asks: &Value, whole: bool, now: u64) {
+fn set_levels(book: &mut Book, bids: &Value, asks: &Value) {
+    for l in bids.as_array().into_iter().flatten() {
+        book.set(Side::Sell, num(&l[0]), num(&l[1]));
+    }
+    for l in asks.as_array().into_iter().flatten() {
+        book.set(Side::Buy, num(&l[0]), num(&l[1]));
+    }
+}
+
+/// Changes a symbol's book, and takes its best bid and ask from it.
+fn update_book(ex: &Exchange, symbol: &str, now: u64, f: impl FnOnce(&mut Book)) {
     ex.update(symbol, now, |s| {
-        if whole {
-            s.book.clear();
-        }
-        for l in bids.as_array().into_iter().flatten() {
-            s.book.set(Side::Sell, num(&l[0]), num(&l[1]));
-        }
-        for l in asks.as_array().into_iter().flatten() {
-            s.book.set(Side::Buy, num(&l[0]), num(&l[1]));
-        }
+        f(&mut s.book);
         if let Some(b) = s.book.best_bid() {
             s.best_bid = b;
         }
@@ -64,6 +65,12 @@ fn set_levels(ex: &Exchange, symbol: &str, bids: &Value, asks: &Value, whole: bo
             s.best_ask = a;
         }
     });
+}
+
+fn whole_book(bids: &Value, asks: &Value) -> Book {
+    let mut book = Book::default();
+    set_levels(&mut book, bids, asks);
+    book
 }
 
 /// One change to a book (`depth@100ms`): the levels its updates
@@ -112,21 +119,27 @@ impl DeepBook {
             self.last = None;
             return self.change(ex, c, now);
         }
-        set_levels(ex, DEEP_SYMBOL, &c.bids, &c.asks, false, now);
+        update_book(ex, DEEP_SYMBOL, now, |b| set_levels(b, &c.bids, &c.asks));
         self.last = Some(c.last);
     }
 
+    /// Joins a snapshot to the held changes, out of readers' sight until they
+    /// all follow on: one that doesn't waits for the next snapshot.
     pub fn snapshot(&mut self, ex: &Exchange, d: &Value, now: u64) {
-        let Some(id) = d["lastUpdateId"].as_u64() else { return };
-        // Older than the first held change: the next one will reach it.
-        if self.held.front().is_some_and(|c| c.first > id + 1) {
-            return;
+        let Some(mut last) = d["lastUpdateId"].as_u64() else { return };
+        let mut book = whole_book(&d["bids"], &d["asks"]);
+        while let Some(c) = self.held.front() {
+            if c.first > last + 1 {
+                return;
+            }
+            if c.last > last {
+                set_levels(&mut book, &c.bids, &c.asks);
+                last = c.last;
+            }
+            self.held.pop_front();
         }
-        set_levels(ex, DEEP_SYMBOL, &d["bids"], &d["asks"], true, now);
-        self.last = Some(id);
-        for c in std::mem::take(&mut self.held) {
-            self.change(ex, c, now);
-        }
+        update_book(ex, DEEP_SYMBOL, now, |b| *b = book);
+        self.last = Some(last);
     }
 }
 
@@ -149,7 +162,12 @@ pub fn apply(ex: &Exchange, deep: &mut DeepBook, raw: &str, now: u64) {
             deep.change(ex, Change { first, last, bids: d["b"].take(), asks: d["a"].take() }, now);
         }
     } else if kind.starts_with("depth") {
-        set_levels(ex, &sym, &m.data["bids"], &m.data["asks"], true, now);
+        update_book(ex, &sym, now, |b| *b = whole_book(&m.data["bids"], &m.data["asks"]));
+    } else if kind == "ticker" {
+        ex.update(&sym, now, |s| {
+            s.last = num(&m.data["c"]);
+            s.change_pct = num(&m.data["P"]);
+        });
     } else if kind == "bookTicker" {
         ex.update(&sym, now, |s| {
             if num(&m.data["b"]) > 0.0 {
@@ -170,7 +188,7 @@ async fn get(http: &reqwest::Client, url: String) -> Result<Value, String> {
 pub async fn snapshot(ex: &Exchange, http: &reqwest::Client, ep: &Endpoints) -> Result<(), String> {
     for sym in ex.symbols() {
         let d = get(http, format!("{}/api/v3/depth?symbol={sym}&limit=20", ep.rest)).await?;
-        set_levels(ex, &sym, &d["bids"], &d["asks"], true, now_ms());
+        update_book(ex, &sym, now_ms(), |b| *b = whole_book(&d["bids"], &d["asks"]));
         let t = get(http, format!("{}/api/v3/ticker/24hr?symbol={sym}", ep.rest)).await?;
         ex.update(&sym, now_ms(), |s| {
             if num(&t["lastPrice"]) > 0.0 {
@@ -236,7 +254,7 @@ pub async fn run(ex: Arc<Exchange>, ep: Endpoints, stop: tokio::sync::watch::Rec
         .flat_map(|s| {
             let l = s.to_ascii_lowercase();
             let depth = if s == DEEP_SYMBOL { "depth@100ms" } else { "depth20@100ms" };
-            [format!("{l}@{depth}"), format!("{l}@bookTicker")]
+            [format!("{l}@{depth}"), format!("{l}@bookTicker"), format!("{l}@ticker")]
         })
         .collect();
     let url = format!("{}/stream?streams={}", ep.ws, streams.join("/"));

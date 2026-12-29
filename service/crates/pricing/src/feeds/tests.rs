@@ -81,6 +81,13 @@ fn binance_depth_and_book_ticker() {
     binance::apply(&ex, &mut deep, r#"{"stream":"btcusdt@bookTicker","data":{"b":"90000.00","a":"90010.00"}}"#, T + 2);
     assert_eq!(ex.mid("BTCUSDT", T + 2), 90_005.0);
     assert!(!ex.walk("BTCUSDT", Side::Buy, 1.0, T + 2).filled_full, "the book holds only 0.5");
+    binance::apply(
+        &ex,
+        &mut deep,
+        r#"{"stream":"btcusdt@ticker","data":{"e":"24hrTicker","p":"-900.00","P":"-0.990","c":"89999.00"}}"#,
+        T + 3,
+    );
+    assert_eq!((ex.change_pct("BTCUSDT", T + 3), ex.mid("BTCUSDT", T + 3)), (-0.99, 90_005.0));
 }
 
 /// MON's whole book: a snapshot joins the changes held for it, and a missed
@@ -106,7 +113,7 @@ fn binance_deep_book_follows_its_changes() {
 
     change(&mut deep, 95, 100, r#"[["0.0299","1"]]"#, "[]"); // the snapshot counts it already
     change(&mut deep, 101, 104, r#"[["0.0299","0"],["0.0298","500"]]"#, "[]");
-    deep.snapshot(&ex, &snapshot(94 - 1), T);
+    deep.snapshot(&ex, &snapshot(93), T);
     assert!(!deep.synced(), "a snapshot from before the first held change can't join it");
     deep.snapshot(&ex, &snapshot(100), T);
     assert!(deep.synced());
@@ -120,9 +127,13 @@ fn binance_deep_book_follows_its_changes() {
     assert!(!deep.synced() && !sell(1.0).filled_full, "106 was missed");
     binance::apply(&ex, &mut deep, r#"{"stream":"monusdt@bookTicker","data":{"b":"0.0300","a":"0.0302"}}"#, T);
     assert!((ex.mid("MONUSDT", T) - 0.0301).abs() < 1e-12, "the ticker still prices it");
+    change(&mut deep, 110, 110, "[]", r#"[["0.0303","5"]]"#);
     deep.snapshot(&ex, &snapshot(107), T);
-    assert!(deep.synced() && sell(1_005.0).filled_full, "107 to 108 straddles the snapshot, and is applied");
-    assert_eq!(ex.read("MONUSDT", |s| s.book.bids.len()), Some(3));
+    assert!(!deep.synced() && !sell(1.0).filled_full, "109 is missing: the snapshot stays unseen");
+    assert!((ex.mid("MONUSDT", T) - 0.0301).abs() < 1e-12, "and so do its prices");
+    deep.snapshot(&ex, &snapshot(109), T);
+    assert!(deep.synced() && sell(9_500.0).filled_full, "joined from 110");
+    assert_eq!(ex.read("MONUSDT", |s| (s.book.bids.len(), s.book.asks.len())), Some((2, 3)));
 }
 
 fn kraken() -> (Arc<Exchange>, Kraken) {
