@@ -6,7 +6,7 @@ import { useViewport } from '../lib/viewport';
 import { LB_WIN_DAYS, useDashboard } from '../store';
 import { venueColor } from '../theme';
 import { amount, bps, count, day, gain, local, money, niceMax, share, tone, usd } from './format';
-import { aheadText, MOMENTS, overTime, venueSide, viaName, type Row } from './leaderboard-model';
+import { aheadText, MOMENTS, overTime, RANKED, venueSide, viaName, type Row } from './leaderboard-model';
 import type { View } from './Shell';
 import {
   Busy,
@@ -53,7 +53,7 @@ const RANKS = [
 function Standard({ d, lb, mobile, color }: Shared) {
   const [rank, setRank] = useState<Rank>('pnl');
   const [pickId, setPick] = useState<string | null>(null);
-  const rows = venueSide(lb, 'protocol', 0, d.venuesById).sort((a, b) => b[rank] - a[rank]);
+  const rows = venueSide(lb, 'protocol', RANKED, d.venuesById).sort((a, b) => b[rank] - a[rank]);
   const per = lb.days === 1 ? '24 hours' : `${lb.days} days`;
   const top = rows[0] as Row | undefined;
   const pick = rows.find((r) => r.key === pickId) ?? top;
@@ -73,7 +73,7 @@ function Standard({ d, lb, mobile, color }: Shared) {
           : `${top.name} earned the best rate, ${money(top.avg)} per $10,000.`;
 
   const steps = pick ? overTime(lb, 'protocol', pick.key, d.venuesById) : [];
-  const later = steps[3] ?? null;
+  const later = steps.at(-1) ?? null;
   const side = (x: number) => `${money(x)} ${x < 0 ? 'behind' : 'ahead'}`;
   const story =
     pick &&
@@ -96,9 +96,9 @@ function Standard({ d, lb, mobile, color }: Shared) {
     }));
   const totals = race.flatMap((l) => l.points.map(([, v]) => v));
   // The last of the traders' 50 best: a gain large enough to read, and not a freak one.
-  const gains = lb.topSwaps['0']?.winners ?? [];
+  const gains = lb.topSwaps[RANKED]?.winners ?? [];
   const trade = gains.findLast((f) => f.market.startsWith('MON/')) ?? gains.at(-1);
-  const traderGot = trade ? ((trade.markoutsBps[0] ?? 0) * trade.usd) / 1e4 : 0;
+  const traderGot = trade ? ((trade.markoutsBps[RANKED] ?? 0) * trade.usd) / 1e4 : 0;
   const tradeVenue = trade && (d.venuesById[trade.venueId]?.name ?? trade.venueId);
   const left = mobile ? 56 : 66,
     right = mobile ? 112 : 152;
@@ -136,7 +136,7 @@ function Standard({ d, lb, mobile, color }: Shared) {
             <p style={{ margin: mobile ? '4px 12px 12px' : '4px 16px 12px', color: 'var(--mut)' }}>
               {rank === 'vol'
                 ? `Dollars traded in ${per}. Select a venue to see more.`
-                : `${rank === 'avg' ? 'For every $10,000 traded, ' : 'In total, '}against the market price at the moment of each trade. Select a venue to see more.`}
+                : `${rank === 'avg' ? 'For every $10,000 traded, ' : 'In total, '}against the market price 5 seconds after each trade. Select a venue to see more.`}
             </p>
             {rows.map((r, i) => {
               const x = r[rank];
@@ -304,8 +304,8 @@ function Standard({ d, lb, mobile, color }: Shared) {
               ))}
             </div>
             <p style={{ margin: '16px 0 0', color: 'var(--mut)', lineHeight: 1.5 }}>
-              What a trader gains against the market price, the venue gives up. This page shows the venue’s side, so a plus is good for the
-              venue. Markouts shows the trader’s side.
+              What a trader gains against the market price 5 seconds later, the venue gives up. This page shows the venue’s side, so a plus
+              is good for the venue. Markouts shows the trader’s side.
             </p>
           </div>
         )}

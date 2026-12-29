@@ -4,10 +4,13 @@ import { avgMarkoutBps } from '../lib/markout';
 /** The moments after a trade the service ranks: its horizon index, and the store's name for it. */
 export const MOMENTS = [
   { index: 0, id: 'T+0S', pro: '0s', text: 'At once' },
+  { index: 1, id: 'T+5S', pro: '5s', text: '5 sec' },
   { index: 2, id: 'T+10S', pro: '10s', text: '10 sec' },
   { index: 3, id: 'T+30S', pro: '30s', text: '30 sec' },
   { index: 4, id: 'T+60S', pro: '60s', text: '1 min' },
 ] as const;
+/** Standard's moment, as an index. At once, a venue can look ahead just before the price moves against it. */
+export const RANKED = 1;
 
 export interface Row {
   key: string;
@@ -79,12 +82,12 @@ export const overTime = (
 
 const venuesText = (n: number, of: number) => (n === 0 ? 'No venue' : n === of && of > 1 ? `All ${of} venues` : `${n} of ${of} venues`);
 
-/** Who was ahead at the moment of trading, and who still was a minute later. */
+/** Who was ahead at Standard's moment, and who still was a minute later. */
 export function aheadText(now: readonly Row[], minute: readonly Row[]): string {
   const up = now.filter((r) => r.pnl > 0),
     late = minute.filter((r) => r.pnl > 0);
   if (up.length === 1 && late.length === 1 && up[0].key === late[0].key)
-    return `Only ${up[0].name} was ahead of the market price at the moment of trading, and it still was a minute later.`;
-  const first = `${venuesText(up.length, now.length)} ${up.length < 2 ? 'was' : 'were'} ahead of the market price at the moment of trading.`;
+    return `Only ${up[0].name} was ahead of the market price 5 seconds after trading, and it still was a minute later.`;
+  const first = `${venuesText(up.length, now.length)} ${up.length < 2 ? 'was' : 'were'} ahead of the market price 5 seconds after trading.`;
   return `${first} A minute later, ${late.length === 0 ? 'none were' : late.length === 1 ? `only ${late[0].name} was` : `${late.length} were`}.`;
 }

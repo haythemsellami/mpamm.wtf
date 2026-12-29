@@ -300,7 +300,8 @@ export function Steps({
             style={{
               color: tone(value),
               whiteSpace: 'nowrap',
-              ...(size > 13 ? { font: `600 17px ${DISPLAY}` } : { fontSize: size, fontWeight: i === on ? 700 : 400 }),
+              // Five dollar figures side by side touch at 17px, on a phone or in a narrow card.
+              ...(size > 13 ? { font: `600 clamp(13px, 3.9vw, 16px) ${DISPLAY}` } : { fontSize: size, fontWeight: i === on ? 700 : 400 }),
             }}
           >
             {text}
