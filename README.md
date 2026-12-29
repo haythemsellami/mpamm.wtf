@@ -4,8 +4,8 @@
 
 Real-time execution monitor for **propAMMs on Monad mainnet**: venues where a market maker
 or oracle sets the price on-chain. Every pair is benchmarked against its own exchange
-reference (Bybit, Binance, or Kraken) converted into the pair's own quote and wrapper basis,
-never a $1 peg.
+reference (Binance, or Kraken for tokenized equities) converted into the pair's own quote
+and wrapper basis, never a $1 peg.
 
 Tracked across crypto, stablecoin, gold (`XAUt0`), FX (`EURW`), and tokenized-equity
 (`xStocks`) markets for 10 propAMMs (LFJ POE, Clober, Metric, Hanji pAMM Vault, Lunarbase,
@@ -13,18 +13,25 @@ ThogAMM, Capricorn pAMM, Crystal Vault, WOOFi sPMM, and BTR) alongside Uniswap v
 Kuru v2 baselines. See [`service/crates/venues/src/lib.rs`](service/crates/venues/src/lib.rs) and
 [`shared/registry.json`](shared/registry.json) for the live roster.
 
-![mpamm.wtf — realtime execution comparison](docs/assets/dashboard.png)
+![Execution in the Standard view: what $1,000 buys at each venue, and what each size costs](docs/assets/dashboard.png)
 
 ## What it shows
 
-1. **Execution** — Per-block bid/ask quotes against the pair's exchange reference, rolling
-   5-minute spread distributions, and live 25-size depth curves (`$100` to `$1M`).
-2. **Volume** — Daily and cumulative filled notional, market share, and exact quote-update
-   gas burn in MON from finalized receipts.
-3. **Markouts** — Per-swap markouts at `0s`, `5s`, `10s`, `30s`, and `60s` horizons with
-   taker and router attribution.
-4. **Leaderboard** — Volume-weighted markout rankings, `-5s` to `+15s` markout curves, and
-   top swaps by USD markout.
+Every page has two views, on desktop and phone, light and dark. **Standard**, the default,
+answers in plain words: what a trade gets you, and who came out ahead. **Pro** puts the full
+tables, filters, and charts on one dense screen.
+
+![Execution in the Pro view: live quotes, depth, and spreads for one market](docs/assets/dashboard-pro.png)
+
+1. **Execution** — What each venue gives for a trade of a chosen size, against the pair's
+   exchange reference: quotes that follow every block, the spread range over the last
+   5 minutes, and live depth curves (up to `$100k` in Pro).
+2. **Volume** — Filled notional up to the latest block by UTC day, week, or month, running
+   totals, market share, and the gas each venue burns updating its quotes, in MON.
+3. **Markouts** — Each trade's price against the market at `0s`, `5s`, `10s`, `30s`, and `60s`
+   after it, and whether it came through a router.
+4. **Leaderboard** — Venues ranked by their markout `5s` after each trade. Pro adds the other
+   horizons, `-5s` to `+15s` markout curves, and the best and worst single trades.
 
 ## Architecture
 
@@ -39,8 +46,8 @@ API, WebSocket stream, SSE depth feed, and built dashboard from one process.
 │ Monad node (local)   │─────────────────────────▶│      service/      │─────────────────────▶│    web/    │
 │ + JSON-RPC           │  discovery / mirror fill │ Rust · monad-evm2  │ /api /stream /depth  │ React UI   │
 ├──────────────────────┤                          │       SQLite       │                      └────────────┘
-│ Bybit · Binance ·    │── live books & archives ▶│                    │
-│ Kraken feeds         │                          │                    │
+│ Binance · Kraken     │── live books ───────────▶│                    │
+│ Binance · Bybit      │── archives (history) ───▶│                    │
 ├──────────────────────┤                          │                    │
 │ Hosted RPC           │── archive (history),  ──▶│                    │
 │                      │   hot node (fallback)    └────────────────────┘
