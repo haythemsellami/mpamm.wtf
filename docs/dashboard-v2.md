@@ -16,6 +16,7 @@ It lives in `web/src/v2/`. v1's pages are deleted; [`358bf84`](https://github.co
 - **Latest, on Markouts, lists every new trade of $100 or more.** The design leaves out one with no market price to compare; here it shows a dash, as does one too new for the moment picked. The totals still leave them out.
 - **No list of the venues that aren't quoting.** The design has one in both views; Execution shows only who quotes.
 - **Two things the design doesn't draw stay.** The source link is the AGPL's offer to visitors. A line under the header says when the feed is stalled or reconnecting, or when trades trail the chain: "Live" would be false then.
+- **A tour opens over the page on each visit until its box is ticked** (`web/src/v2/Tour.tsx`), which the design doesn't draw. It has its own `localStorage` key, so those who dismissed v1's see it once more. Its pictures (`web/src/v2/tour/`) are captures of the real pages from 2026-12-29, per view, theme and screen: retake them when a page changes enough to look different.
 
 ## In v1, not in the design
 
@@ -23,7 +24,6 @@ Left out of the redesign's first release (decided 2026-12-27). Some may come bac
 
 **Everywhere**
 
-- The first-visit tour. Its text and recordings show v1.
 - Keys 1 to 4 to change tab.
 - The MON price, the UTC clock, the network badge and the RPC status chip in the header, and the dot for the block's commit state.
 - The "what do these fields mean" legends on Markouts and Leaderboard.

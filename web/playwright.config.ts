@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const dist = fileURLToPath(new URL('./dist', import.meta.url));
+const seen = [{ name: 'pamm-tour-v2-dismissed', value: '1' }];
 
 // The dashboard's browser suite against the API's fake example
 // (service/crates/api/examples/fake.rs): the built app served same-origin with
@@ -16,6 +17,11 @@ export default defineConfig({
   timeout: 30_000,
   use: {
     baseURL: 'http://127.0.0.1:8894',
+    // The welcome tour covers the page until it is closed; tour.spec.ts starts without this.
+    storageState: {
+      cookies: [],
+      origins: ['http://127.0.0.1:8894', 'http://127.0.0.1:8895'].map((origin) => ({ origin, localStorage: seen })),
+    },
     viewport: { width: 1440, height: 1000 },
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
