@@ -1,12 +1,14 @@
 //! Binance spot through its public data mirror (geo-unrestricted): a 20-level
 //! book every 100 ms (a full snapshot each push) and the book ticker for the
 //! best bid and ask, for the crypto bases, the stable crosses and the wrapper
-//! bases (WBTCBTC).
+//! bases (WBTCBTC). MON's whole book is kept instead (`DeepBook`): its 20 best
+//! levels hold about $12k a side.
 
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::oneshot;
 
 use super::{now_ms, ws, Exchange};
 use crate::book::Side;
@@ -25,6 +27,16 @@ impl Default for Endpoints {
     }
 }
 
+/// The symbol whose whole book is kept.
+pub const DEEP_SYMBOL: &str = "MONUSDT";
+/// Levels a side of its snapshot: the whole book, 240 at most on 2026-12-29.
+const DEEP_LEVELS: u32 = 1000;
+/// Before each snapshot request, so that it covers the first held change, and
+/// so that retries stay far under the mirror's request limit.
+const SNAPSHOT_WAIT: Duration = Duration::from_secs(2);
+/// Changes held while a snapshot is on its way: a minute of them.
+const HELD_MAX: usize = 600;
+
 fn num(v: &Value) -> f64 {
     match v {
         Value::String(s) => s.parse().unwrap_or(0.0),
@@ -33,9 +45,12 @@ fn num(v: &Value) -> f64 {
     }
 }
 
-fn replace_book(ex: &Exchange, symbol: &str, bids: &Value, asks: &Value, now: u64) {
+/// Sets the levels given, of a book emptied first if they are all of it.
+fn set_levels(ex: &Exchange, symbol: &str, bids: &Value, asks: &Value, whole: bool, now: u64) {
     ex.update(symbol, now, |s| {
-        s.book.clear();
+        if whole {
+            s.book.clear();
+        }
         for l in bids.as_array().into_iter().flatten() {
             s.book.set(Side::Sell, num(&l[0]), num(&l[1]));
         }
@@ -51,6 +66,70 @@ fn replace_book(ex: &Exchange, symbol: &str, bids: &Value, asks: &Value, now: u6
     });
 }
 
+/// One change to a book (`depth@100ms`): the levels its updates
+/// `first..=last` left.
+#[derive(Debug)]
+pub struct Change {
+    first: u64,
+    last: u64,
+    bids: Value,
+    asks: Value,
+}
+
+/// Keeps `DEEP_SYMBOL`'s whole book the way Binance documents it: changes are
+/// held until a REST snapshot arrives, the ones it already counts are dropped,
+/// and each later one must follow on from the last. A missed one empties the
+/// book and starts over, while the best bid and ask go on from the ticker.
+#[derive(Debug, Default)]
+pub struct DeepBook {
+    /// The last update the book counts; `None` until a snapshot is in.
+    last: Option<u64>,
+    held: VecDeque<Change>,
+}
+
+impl DeepBook {
+    pub fn synced(&self) -> bool {
+        self.last.is_some()
+    }
+
+    pub fn change(&mut self, ex: &Exchange, c: Change, now: u64) {
+        let Some(last) = self.last else {
+            if self.held.is_empty() {
+                // Levels no change has followed would only go stale.
+                ex.update(DEEP_SYMBOL, now, |s| s.book.clear());
+            }
+            if self.held.len() == HELD_MAX {
+                self.held.pop_front();
+            }
+            self.held.push_back(c);
+            return;
+        };
+        if c.last <= last {
+            return;
+        }
+        if c.first > last + 1 {
+            tracing::warn!(target: "feeds", "binance {DEEP_SYMBOL}: missed updates {} to {}", last + 1, c.first - 1);
+            self.last = None;
+            return self.change(ex, c, now);
+        }
+        set_levels(ex, DEEP_SYMBOL, &c.bids, &c.asks, false, now);
+        self.last = Some(c.last);
+    }
+
+    pub fn snapshot(&mut self, ex: &Exchange, d: &Value, now: u64) {
+        let Some(id) = d["lastUpdateId"].as_u64() else { return };
+        // Older than the first held change: the next one will reach it.
+        if self.held.front().is_some_and(|c| c.first > id + 1) {
+            return;
+        }
+        set_levels(ex, DEEP_SYMBOL, &d["bids"], &d["asks"], true, now);
+        self.last = Some(id);
+        for c in std::mem::take(&mut self.held) {
+            self.change(ex, c, now);
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Msg {
     stream: Option<String>,
@@ -58,14 +137,19 @@ struct Msg {
     data: Value,
 }
 
-pub fn apply(ex: &Exchange, raw: &str, now: u64) {
+pub fn apply(ex: &Exchange, deep: &mut DeepBook, raw: &str, now: u64) {
     ex.touch(now);
     let Ok(m) = serde_json::from_str::<Msg>(raw) else { return };
     let Some(stream) = m.stream else { return };
     let Some((sym, kind)) = stream.split_once('@') else { return };
     let sym = sym.to_ascii_uppercase();
-    if kind.starts_with("depth") {
-        replace_book(ex, &sym, &m.data["bids"], &m.data["asks"], now);
+    if kind == "depth@100ms" {
+        let mut d = m.data;
+        if let (Some(first), Some(last)) = (d["U"].as_u64(), d["u"].as_u64()) {
+            deep.change(ex, Change { first, last, bids: d["b"].take(), asks: d["a"].take() }, now);
+        }
+    } else if kind.starts_with("depth") {
+        set_levels(ex, &sym, &m.data["bids"], &m.data["asks"], true, now);
     } else if kind == "bookTicker" {
         ex.update(&sym, now, |s| {
             if num(&m.data["b"]) > 0.0 {
@@ -78,20 +162,16 @@ pub fn apply(ex: &Exchange, raw: &str, now: u64) {
     }
 }
 
+async fn get(http: &reqwest::Client, url: String) -> Result<Value, String> {
+    let r = http.get(url).send().await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url().to_string())?;
+    r.json().await.map_err(|e| e.without_url().to_string())
+}
+
 pub async fn snapshot(ex: &Exchange, http: &reqwest::Client, ep: &Endpoints) -> Result<(), String> {
     for sym in ex.symbols() {
-        let get = |url: String| async move {
-            http.get(url)
-                .send()
-                .await
-                .map_err(|e| e.without_url().to_string())?
-                .json::<Value>()
-                .await
-                .map_err(|e| e.without_url().to_string())
-        };
-        let d = get(format!("{}/api/v3/depth?symbol={sym}&limit=20", ep.rest)).await?;
-        replace_book(ex, &sym, &d["bids"], &d["asks"], now_ms());
-        let t = get(format!("{}/api/v3/ticker/24hr?symbol={sym}", ep.rest)).await?;
+        let d = get(http, format!("{}/api/v3/depth?symbol={sym}&limit=20", ep.rest)).await?;
+        set_levels(ex, &sym, &d["bids"], &d["asks"], true, now_ms());
+        let t = get(http, format!("{}/api/v3/ticker/24hr?symbol={sym}", ep.rest)).await?;
         ex.update(&sym, now_ms(), |s| {
             if num(&t["lastPrice"]) > 0.0 {
                 s.last = num(&t["lastPrice"]);
@@ -103,14 +183,47 @@ pub async fn snapshot(ex: &Exchange, http: &reqwest::Client, ep: &Endpoints) -> 
     Ok(())
 }
 
-struct Binance;
+struct Binance {
+    http: reqwest::Client,
+    rest: String,
+    deep: DeepBook,
+    /// The deep book's snapshot, on its way.
+    fetching: Option<oneshot::Receiver<Result<Value, String>>>,
+}
+
+impl Binance {
+    fn fetch(&self) -> oneshot::Receiver<Result<Value, String>> {
+        let (tx, rx) = oneshot::channel();
+        let (http, url) =
+            (self.http.clone(), format!("{}/api/v3/depth?symbol={DEEP_SYMBOL}&limit={DEEP_LEVELS}", self.rest));
+        tokio::spawn(async move {
+            tokio::time::sleep(SNAPSHOT_WAIT).await;
+            // No receiver is left once the connection was replaced.
+            let _ = tx.send(get(&http, url).await);
+        });
+        rx
+    }
+}
 
 impl ws::Session for Binance {
     fn subscribe(&mut self) -> Vec<String> {
+        // A new connection continues nothing.
+        self.deep = DeepBook::default();
+        self.fetching = None;
         Vec::new()
     }
     fn handle(&mut self, ex: &Exchange, raw: &str, now: u64) -> Result<Vec<String>, String> {
-        apply(ex, raw, now);
+        apply(ex, &mut self.deep, raw, now);
+        if self.deep.synced() || self.deep.held.is_empty() {
+            return Ok(Vec::new());
+        }
+        match self.fetching.as_mut().map(oneshot::Receiver::try_recv) {
+            Some(Err(oneshot::error::TryRecvError::Empty)) => return Ok(Vec::new()),
+            Some(Ok(Ok(d))) => self.deep.snapshot(ex, &d, now),
+            Some(Ok(Err(e))) => tracing::warn!(target: "feeds", "binance {DEEP_SYMBOL} book: {e}"),
+            Some(Err(_)) | None => {}
+        }
+        self.fetching = (!self.deep.synced()).then(|| self.fetch());
         Ok(Vec::new())
     }
 }
@@ -122,7 +235,8 @@ pub async fn run(ex: Arc<Exchange>, ep: Endpoints, stop: tokio::sync::watch::Rec
         .iter()
         .flat_map(|s| {
             let l = s.to_ascii_lowercase();
-            [format!("{l}@depth20@100ms"), format!("{l}@bookTicker")]
+            let depth = if s == DEEP_SYMBOL { "depth@100ms" } else { "depth20@100ms" };
+            [format!("{l}@{depth}"), format!("{l}@bookTicker")]
         })
         .collect();
     let url = format!("{}/stream?streams={}", ep.ws, streams.join("/"));
@@ -132,5 +246,6 @@ pub async fn run(ex: Arc<Exchange>, ep: Endpoints, stop: tokio::sync::watch::Rec
         }
         url.clone()
     };
-    ws::run_loop("binance", ex.clone(), stop, prepare, Binance).await;
+    let session = Binance { http: http.clone(), rest: ep.rest.clone(), deep: DeepBook::default(), fetching: None };
+    ws::run_loop("binance", ex.clone(), stop, prepare, session).await;
 }

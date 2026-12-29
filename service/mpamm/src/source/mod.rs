@@ -403,7 +403,7 @@ impl ServiceSource {
         st.block = newest;
         st.mon_usd = r.asset_usd("MON");
         st.mon_change_pct = r.change_pct("MON");
-        st.taker_bps = self.prices.fees.bybit;
+        st.taker_bps = self.prices.fees.of(self.prices.registry.cex_for_base("MON"));
         st.venues = self.venue_metas();
         st.quote_markets = Some(quote_markets);
         st.tail = tail;

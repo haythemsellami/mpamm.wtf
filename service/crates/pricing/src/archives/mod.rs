@@ -2,9 +2,10 @@
 //! can't (its markouts when it was decoded after the fact, a closed day
 //! replayed by a history scan).
 //!
-//! Both exchanges publish what the live reference reads, keylessly:
+//! Both exchanges publish their books or prices, keylessly:
 //!  - Bybit: daily order-book archives replayed to a BBO-mid curve, the base
-//!    series for MON and the stable crosses of Bybit-based pairs (USDCUSDT,
+//!    series for MON, though its live reference is Binance's
+//!    (`Asset::archive_cex`), and the stable crosses of its pairs (USDCUSDT,
 //!    USD1USDT). Published the next day.
 //!  - Binance: 1-second klines through the data mirror (BTC, ETH, XAUt), and
 //!    1-minute klines for the slow cross and wrap legs. Served as they close.
@@ -241,7 +242,7 @@ pub fn legs(registry: &Registry, market: &str) -> Option<Vec<Leg>> {
         return stable_cross_legs(registry, pair);
     }
     let base = registry.asset_of(&pair.base)?;
-    if base.cex == Cex::Kraken {
+    if base.archive_cex() == Cex::Kraken {
         return None;
     }
     let mut out = Vec::new();
@@ -250,7 +251,7 @@ pub fn legs(registry: &Registry, market: &str) -> Option<Vec<Leg>> {
             out.push(Leg { cex, symbol: symbol.to_string(), role });
         }
     };
-    add(base.cex, &base.cex_symbol, Role::Base);
+    add(base.archive_cex(), &base.cex_symbol, Role::Base);
     if let Some(w) = registry.wrap_basis_for(pair) {
         add(Cex::Binance, w, Role::Slow);
     }
@@ -259,12 +260,12 @@ pub fn legs(registry: &Registry, market: &str) -> Option<Vec<Leg>> {
     }
     if pair.is_asset_quoted() {
         let q = registry.asset_of(&pair.quote)?;
-        if q.cex == Cex::Kraken {
+        if q.archive_cex() == Cex::Kraken {
             return None;
         }
-        add(q.cex, &q.cex_symbol, Role::Base);
+        add(q.archive_cex(), &q.cex_symbol, Role::Base);
     } else if let Some(cross) = registry.tokens.get(&pair.quote).and_then(|t| t.usdt_cross.as_deref()) {
-        add(if base.cex == Cex::Binance { Cex::Binance } else { Cex::Bybit }, cross, Role::Slow);
+        add(if base.archive_cex() == Cex::Binance { Cex::Binance } else { Cex::Bybit }, cross, Role::Slow);
     }
     Some(out)
 }
@@ -288,19 +289,17 @@ fn stable_cross_legs(registry: &Registry, pair: &Pair) -> Option<Vec<Leg>> {
     Some(out)
 }
 
-/// The exchanges as the archives had them at `t`.
+/// The exchanges as the archives had them at `t`. A leg answers for its symbol
+/// whichever exchange the reference names: its archive may be another's
+/// (`Asset::archive_cex`).
 struct ArchiveAt<'a> {
     legs: &'a [(Leg, StepSeries)],
     t: f64,
 }
 
 impl Exchanges for ArchiveAt<'_> {
-    fn mid(&self, cex: Cex, symbol: &str) -> f64 {
-        self.legs
-            .iter()
-            .find(|(l, _)| l.cex == cex && l.symbol == symbol)
-            .and_then(|(_, s)| s.at(self.t))
-            .unwrap_or(0.0)
+    fn mid(&self, _cex: Cex, symbol: &str) -> f64 {
+        self.legs.iter().find(|(l, _)| l.symbol == symbol).and_then(|(_, s)| s.at(self.t)).unwrap_or(0.0)
     }
 }
 
@@ -592,7 +591,7 @@ impl Archives {
         let Some(a) = self.registry.asset_of(asset) else { return Ok(None) };
         let Some(start) = day_start(day) else { return Ok(None) };
         let end = start + DAY_MS;
-        match a.cex {
+        match a.archive_cex() {
             Cex::Kraken => Ok(None),
             // Klines are served as they close, so an empty closed day is a
             // day the symbol didn't trade, not one still to come.

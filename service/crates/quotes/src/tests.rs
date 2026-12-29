@@ -73,14 +73,13 @@ fn engine(venues: Vec<Arc<dyn Venue>>) -> Arc<Engine> {
     Engine::new(venues, nowhere(), nowhere(), Prices::new(reg, Fees::default()), reg, Duration::from_millis(150))
 }
 
-/// Books for MON (Bybit), BTC, ETH and gold (Binance) and the stables'
+/// Books for MON, BTC, ETH and gold and the stables'
 /// crosses: those assets' registered markets get a reference mid.
 fn prices() -> Arc<Prices> {
     let p = Prices::new(Registry::get(), Fees::default());
     let now = mpamm_pricing::feeds::now_ms();
     for (ex, sym, mid) in [
-        (&p.feeds.bybit, "MONUSDT", 0.03),
-        (&p.feeds.bybit, "USDCUSDT", 1.0001),
+        (&p.feeds.binance, "MONUSDT", 0.03),
         (&p.feeds.binance, "BTCUSDT", 90_000.0),
         (&p.feeds.binance, "ETHUSDT", 3_000.0),
         (&p.feeds.binance, "XAUTUSDT", 2_600.0),
@@ -305,7 +304,7 @@ async fn the_frame_job_quotes_the_watched_selections_and_the_background_every_ma
     // Nobody watches: the frame's job is the opening selection alone; once
     // it has ended, the background quotes every market at every size.
     assert_eq!(mine, [(Phase::Watched, Outcome::Published, 1), (Phase::Background, Outcome::Published, 16)]);
-    assert!(got.iter().any(|q| q.venue == "bybit"), "the exchanges' rows: {got:?}");
+    assert!(got.iter().any(|q| q.venue == "binance"), "the exchanges' rows: {got:?}");
     assert!(got.iter().filter(|q| q.venue != "v").all(|q| q.phase == Phase::Watched), "they make the frame");
     assert_eq!(v.jobs(), [(10, strings(&["MON/USDC"]), vec![1000.0]), (10, strings(&FOUR), e.sizes.clone())]);
 

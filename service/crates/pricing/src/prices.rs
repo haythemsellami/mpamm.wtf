@@ -169,22 +169,15 @@ impl Pricer for AtPricer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::feeds::bybit as by;
 
     #[test]
     fn a_block_is_priced_as_of_its_own_time() {
         let p = Prices::new(Registry::get(), Fees::default());
         let t = now_ms();
-        by::apply(
-            &p.feeds.bybit,
-            r#"{"topic":"tickers.MONUSDT","data":{"bid1Price":"0.0299","ask1Price":"0.0301"}}"#,
-            t - 60_000,
-        );
-        by::apply(
-            &p.feeds.bybit,
-            r#"{"topic":"tickers.MONUSDT","data":{"bid1Price":"0.0399","ask1Price":"0.0401"}}"#,
-            t,
-        );
+        let mut deep = binance::DeepBook::default();
+        let mut ticker = |raw: &str, t: u64| binance::apply(&p.feeds.binance, &mut deep, raw, t);
+        ticker(r#"{"stream":"monusdt@bookTicker","data":{"b":"0.0299","a":"0.0301"}}"#, t - 60_000);
+        ticker(r#"{"stream":"monusdt@bookTicker","data":{"b":"0.0399","a":"0.0401"}}"#, t);
         let then = p.at((t - 30_000) as f64);
         assert!((then.usd_for_token("WMON", 100.0) - 3.0).abs() < 1e-9, "the price a minute ago, not now");
         assert!((p.at(t as f64).usd_for_token("MON", 100.0) - 4.0).abs() < 1e-9);

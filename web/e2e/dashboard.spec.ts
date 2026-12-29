@@ -272,21 +272,21 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
   const duringAbsence = replay.frames.filter((q: { block: number }) => q.block > firstBlock && q.block <= firstBlock + 8);
   expect(duringAbsence.map((q: { block: number }) => q.block)).toEqual(Array.from({ length: 8 }, (_, i) => firstBlock + i + 1));
   expect(stats.windowMs).toBe(300_000);
-  const reference = stats.rows.find((row: { venueId: string }) => row.venueId === 'bybit');
+  const reference = stats.rows.find((row: { venueId: string }) => row.venueId === 'binance');
   expect(reference.n).toBeGreaterThanOrEqual(8);
   await expect
-    .poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n')))
+    .poll(async () => Number(await page.locator('[data-stats-venue="binance"]').getAttribute('data-stats-n')))
     .toBeGreaterThanOrEqual(reference.n);
   await expect(page.locator('svg[data-quote]')).toBeVisible();
   await page.getByRole('button', { name: 'Switch to Pro view' }).click();
   // The lag rides the same statistics: a venue's estimate, and a dash without one.
   const lagMs = (venueId: string) => stats.rows.find((row: { venueId: string }) => row.venueId === venueId)?.lagMs;
-  expect([lagMs('poe'), lagMs('clober-vault'), lagMs('metric'), lagMs('bybit')]).toEqual([400, 1300, undefined, undefined]);
+  expect([lagMs('poe'), lagMs('clober-vault'), lagMs('metric'), lagMs('binance')]).toEqual([400, 1300, undefined, undefined]);
   const lag = (venueId: string) => page.locator(`[data-stats-venue="${venueId}"] [data-lag]`);
   await expect(lag('poe')).toHaveText('400');
   await expect(lag('clober-vault')).toHaveText('1300');
   await expect(lag('metric')).toHaveText('—');
-  await expect(lag('bybit')).toHaveText('—');
+  await expect(lag('binance')).toHaveText('—');
 
   // A new browser context has no local samples or shared worker. It must see
   // the existing server window immediately, rather than start its own count.
@@ -295,7 +295,7 @@ test('Execution replays quotes collected on other pages and loads shared five-mi
     const newcomer = await freshContext.newPage();
     await newcomer.goto(new URL('/', page.url()).href);
     await expect
-      .poll(async () => Number(await newcomer.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n')))
+      .poll(async () => Number(await newcomer.locator('[data-stats-venue="binance"]').getAttribute('data-stats-n')))
       .toBeGreaterThanOrEqual(reference.n);
   } finally {
     await freshContext.close();
@@ -406,9 +406,9 @@ test('a cold Execution load past a replacement asks once for its history and sta
   expect(new Set(frames.map((q) => q.revision))).toEqual(new Set([1]));
   const summary = (await (await stats).json()) as QuoteStatsResponse;
   expect(summary.revision).toBe(1);
-  const n = summary.rows.find((row) => row.venueId === 'bybit')!.n;
+  const n = summary.rows.find((row) => row.venueId === 'binance')!.n;
   await expect
-    .poll(async () => Number(await page.locator('[data-stats-venue="bybit"]').getAttribute('data-stats-n')))
+    .poll(async () => Number(await page.locator('[data-stats-venue="binance"]').getAttribute('data-stats-n')))
     .toBeGreaterThanOrEqual(n);
   // 20 s back is before the page opened: drawn from the history alone.
   expect(await drawnBack(page, 20)).toBe(true);

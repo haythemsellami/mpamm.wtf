@@ -99,7 +99,7 @@ interface Dashboard extends UiState {
   baselines: VenueMeta[]; // role === 'baseline' (quote-only comparisons, exec-page band)
   reference: VenueMeta | undefined; // default CEX benchmark (first reference)
   references: VenueMeta[]; // all CEX benchmarks (role === 'reference')
-  /** the CEX benchmark for a market, routed by base asset (Bybit for MON, Binance for BTC/ETH). */
+  /** the CEX benchmark for a market, routed by base asset (Binance for MON/BTC/ETH, Kraken for xStocks). */
   referenceFor: (market: string) => VenueMeta | undefined;
   venuesById: Record<string, VenueMeta>;
   series: Record<string, Series>;
@@ -750,8 +750,8 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
       venuesById: byId,
     };
   }, [venues]);
-  // the CEX benchmark for a market, routed by base asset (Bybit for MON, Binance
-  // for BTC/ETH). A stable cross has none: no CEX walk, its mid is a leg ratio.
+  // the CEX benchmark for a market, routed by base asset (Binance for
+  // MON/BTC/ETH, Kraken for xStocks). A stable cross has none: no CEX walk, its mid is a leg ratio.
   const referenceFor = useMemo(
     () =>
       (market: string): VenueMeta | undefined => {

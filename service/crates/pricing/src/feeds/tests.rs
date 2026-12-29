@@ -8,8 +8,8 @@ const T: u64 = 1_795_762_800_000;
 #[test]
 fn symbols_follow_the_registry() {
     let (bybit, binance, kraken) = symbols_for(Registry::get());
-    assert_eq!(bybit, ["MONUSDT", "USDCUSDT", "USD1USDT"]);
-    for s in ["BTCUSDT", "ETHUSDT", "XAUTUSDT", "WBTCBTC", "USDCUSDT"] {
+    assert!(bybit.is_empty(), "nothing is priced live from Bybit: {bybit:?}");
+    for s in ["MONUSDT", "USD1USDT", "BTCUSDT", "ETHUSDT", "XAUTUSDT", "WBTCBTC", "USDCUSDT"] {
         assert!(binance.iter().any(|x| x == s), "binance lacks {s}: {binance:?}");
     }
     for s in ["USDT/USD", "SPYx/USD", "ANTx/USD", "USDC/USD", "AUSD/USD"] {
@@ -63,21 +63,66 @@ fn bybit_book_deltas_tickers_and_crosses() {
 #[test]
 fn binance_depth_and_book_ticker() {
     let ex = Exchange::new(Cex::Binance, &["BTCUSDT".into()]);
+    let mut deep = binance::DeepBook::default();
     binance::apply(
         &ex,
+        &mut deep,
         r#"{"stream":"btcusdt@depth20@100ms","data":{"bids":[["89990.00","0.5"]],"asks":[["90010.00","0.5"]]}}"#,
         T,
     );
     assert_eq!(ex.mid("BTCUSDT", T), 90_000.0);
     binance::apply(
         &ex,
+        &mut deep,
         r#"{"stream":"btcusdt@bookTicker","data":{"s":"BTCUSDT","b":"89995.00","a":"90005.00"}}"#,
         T + 1,
     );
     assert_eq!(ex.mid("BTCUSDT", T + 1), 90_000.0);
-    binance::apply(&ex, r#"{"stream":"btcusdt@bookTicker","data":{"b":"90000.00","a":"90010.00"}}"#, T + 2);
+    binance::apply(&ex, &mut deep, r#"{"stream":"btcusdt@bookTicker","data":{"b":"90000.00","a":"90010.00"}}"#, T + 2);
     assert_eq!(ex.mid("BTCUSDT", T + 2), 90_005.0);
     assert!(!ex.walk("BTCUSDT", Side::Buy, 1.0, T + 2).filled_full, "the book holds only 0.5");
+}
+
+/// MON's whole book: a snapshot joins the changes held for it, and a missed
+/// change empties the book until the next one.
+#[test]
+fn binance_deep_book_follows_its_changes() {
+    let ex = Exchange::new(Cex::Binance, &["MONUSDT".into()]);
+    let mut deep = binance::DeepBook::default();
+    let change = |deep: &mut binance::DeepBook, first: u64, last: u64, bids: &str, asks: &str| {
+        let raw = format!(
+            r#"{{"stream":"monusdt@depth@100ms","data":{{"e":"depthUpdate","U":{first},"u":{last},"b":{bids},"a":{asks}}}}}"#
+        );
+        binance::apply(&ex, deep, &raw, T);
+    };
+    let snapshot = |id: u64| {
+        serde_json::json!({
+            "lastUpdateId": id,
+            "bids": [["0.0299", "1000"], ["0.0290", "9000"]],
+            "asks": [["0.0301", "1000"], ["0.0310", "9000"]],
+        })
+    };
+    let sell = |base: f64| ex.walk("MONUSDT", Side::Sell, base, T);
+
+    change(&mut deep, 95, 100, r#"[["0.0299","1"]]"#, "[]"); // the snapshot counts it already
+    change(&mut deep, 101, 104, r#"[["0.0299","0"],["0.0298","500"]]"#, "[]");
+    deep.snapshot(&ex, &snapshot(94 - 1), T);
+    assert!(!deep.synced(), "a snapshot from before the first held change can't join it");
+    deep.snapshot(&ex, &snapshot(100), T);
+    assert!(deep.synced());
+    assert_eq!(ex.read("MONUSDT", |s| (s.best_bid, s.best_ask)), Some((0.0298, 0.0301)));
+    let w = sell(9_500.0);
+    assert!(w.filled_full && (w.price - (500.0 * 0.0298 + 9_000.0 * 0.029) / 9_500.0).abs() < 1e-12, "{w:?}");
+
+    change(&mut deep, 105, 105, r#"[["0.0298","700"]]"#, "[]");
+    assert_eq!(sell(700.0).price, 0.0298);
+    change(&mut deep, 107, 108, r#"[["0.0297","5"]]"#, "[]");
+    assert!(!deep.synced() && !sell(1.0).filled_full, "106 was missed");
+    binance::apply(&ex, &mut deep, r#"{"stream":"monusdt@bookTicker","data":{"b":"0.0300","a":"0.0302"}}"#, T);
+    assert!((ex.mid("MONUSDT", T) - 0.0301).abs() < 1e-12, "the ticker still prices it");
+    deep.snapshot(&ex, &snapshot(107), T);
+    assert!(deep.synced() && sell(1_005.0).filled_full, "107 to 108 straddles the snapshot, and is applied");
+    assert_eq!(ex.read("MONUSDT", |s| s.book.bids.len()), Some(3));
 }
 
 fn kraken() -> (Arc<Exchange>, Kraken) {
@@ -183,17 +228,15 @@ fn kraken_status_closures_and_settled_prices() {
 #[test]
 fn the_feeds_as_of_a_past_time() {
     let feeds = Feeds::new(Registry::get());
-    bybit::apply(&feeds.bybit, r#"{"topic":"tickers.MONUSDT","data":{"bid1Price":"0.0299","ask1Price":"0.0301"}}"#, T);
-    bybit::apply(
-        &feeds.bybit,
-        r#"{"topic":"tickers.MONUSDT","data":{"bid1Price":"0.0309","ask1Price":"0.0311"}}"#,
-        T + 60_000,
-    );
+    let mut deep = binance::DeepBook::default();
+    let mut ticker = |raw: &str, t: u64| binance::apply(&feeds.binance, &mut deep, raw, t);
+    ticker(r#"{"stream":"monusdt@bookTicker","data":{"b":"0.0299","a":"0.0301"}}"#, T);
+    ticker(r#"{"stream":"monusdt@bookTicker","data":{"b":"0.0309","a":"0.0311"}}"#, T + 60_000);
     let at = feeds.at((T + 30_000) as f64);
-    assert!((at.mid(Cex::Bybit, "MONUSDT") - 0.03).abs() < 1e-12);
-    assert!((feeds.at((T + 60_000) as f64).mid(Cex::Bybit, "MONUSDT") - 0.031).abs() < 1e-12);
-    assert_eq!(feeds.at((T - 1) as f64).mid(Cex::Bybit, "MONUSDT"), 0.0, "before the history starts");
-    assert!(feeds.at((T + 600_000) as f64).mid(Cex::Bybit, "MONUSDT") > 0.0, "a quiet book is still the price");
-    feeds.bybit.reset_books();
-    assert_eq!(feeds.at(now_ms() as f64 + 1.0).mid(Cex::Bybit, "MONUSDT"), 0.0, "not across an outage");
+    assert!((at.mid(Cex::Binance, "MONUSDT") - 0.03).abs() < 1e-12);
+    assert!((feeds.at((T + 60_000) as f64).mid(Cex::Binance, "MONUSDT") - 0.031).abs() < 1e-12);
+    assert_eq!(feeds.at((T - 1) as f64).mid(Cex::Binance, "MONUSDT"), 0.0, "before the history starts");
+    assert!(feeds.at((T + 600_000) as f64).mid(Cex::Binance, "MONUSDT") > 0.0, "a quiet book is still the price");
+    feeds.binance.reset_books();
+    assert_eq!(feeds.at(now_ms() as f64 + 1.0).mid(Cex::Binance, "MONUSDT"), 0.0, "not across an outage");
 }

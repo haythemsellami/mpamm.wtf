@@ -369,8 +369,8 @@ function Standard({ d, lb, mobile }: { d: Dash; lb: LeaderboardResponse; mobile:
         )}
       </section>
       <p style={{ margin: 0, color: 'var(--mut)', lineHeight: 1.5 }}>
-        The market price is Bybit’s for MON, Binance’s for BTC and ETH, and Kraken’s for stock tokens. This measure is called a markout.
-        Network fees aren’t counted, and trades with no market price to compare are left out of the totals.
+        The market price is Binance’s for MON, BTC and ETH, and Kraken’s for stock tokens. This measure is called a markout. Network fees
+        aren’t counted, and trades with no market price to compare are left out of the totals.
       </p>
     </StandardPage>
   );
@@ -969,7 +969,7 @@ function Pro({ d, mobile }: { d: Dash; mobile: boolean }) {
           }}
         >
           <h1 style={{ margin: 0, font: `600 24px ${GROTESK}` }}>Markouts</h1>
-          <span style={{ flex: '1 1 200px', color: 'var(--mut)' }}>vs Bybit for MON, Binance for BTC and ETH, Kraken for stocks</span>
+          <span style={{ flex: '1 1 200px', color: 'var(--mut)' }}>vs Binance for MON, BTC and ETH, Kraken for stocks</span>
           {momentChoice}
           {pause}
         </div>

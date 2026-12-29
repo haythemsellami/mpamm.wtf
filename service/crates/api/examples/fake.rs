@@ -115,9 +115,7 @@ const MARKETS: &[&str] = &["MON/USDC", "BTC/USDC", "ETH/USDC", "MON/USDT0", "XAU
 const TRADERS: &[&str] = &["Relay", "KyberSwap", "0x", "0x12…34ab", "0x9f…01cd", "FastLane"];
 
 fn reference_for(market: &str) -> &'static str {
-    if market.starts_with("MON/") {
-        "bybit"
-    } else if market.starts_with("SPYx/") {
+    if market.starts_with("SPYx/") {
         "kraken"
     } else {
         "binance"

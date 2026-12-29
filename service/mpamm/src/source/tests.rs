@@ -235,12 +235,12 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     }
 
     // A block's quote answers: the exchanges first, then every venue.
-    engine.published.send(answer("bybit", 20, vec![row("bybit")])).unwrap();
+    engine.published.send(answer("binance", 20, vec![row("binance")])).unwrap();
     engine.published.send(answer("poe", 20, vec![row("poe")])).unwrap();
     match next(&mut rx, "quotes").await {
         StreamMessage::Quotes(q) => {
             assert_eq!(q.block, 20);
-            assert_eq!(q.rows.iter().map(|r| r.venue_id.as_str()).collect::<Vec<_>>(), ["poe", "bybit"]);
+            assert_eq!(q.rows.iter().map(|r| r.venue_id.as_str()).collect::<Vec<_>>(), ["poe", "binance"]);
         }
         m => panic!("{m:?}"),
     }
@@ -289,7 +289,7 @@ async fn the_dashboard_reads_the_service_through_every_route() {
     assert_eq!(hist.as_array().map(Vec::len), Some(1));
     let (s, stats) = get(&router, "/api/quotes/stats?market=MON%2FUSDC&size=1000").await;
     assert_eq!(s, 200);
-    assert_eq!(stats["rows"].as_array().unwrap().len(), 2, "poe and bybit spreads");
+    assert_eq!(stats["rows"].as_array().unwrap().len(), 2, "poe and binance spreads");
 
     // A page asks for the history and statistics beside bootstrap and keeps
     // them only at the revision bootstrap's head names. A second proposal at
@@ -303,7 +303,7 @@ async fn the_dashboard_reads_the_service_through_every_route() {
         (boot["quotes"]["revision"].clone(), hist, stats["revision"].clone())
     }
     assert_eq!(revisions(&router).await, (json!(0), vec![json!(0)], json!(0)));
-    for venue in ["bybit", "poe"] {
+    for venue in ["binance", "poe"] {
         let mut replacement = (*answer(venue, 20, vec![row(venue)])).clone();
         replacement.block_ref.hash = [0xee; 32];
         engine.published.send(Arc::new(replacement)).unwrap();
@@ -943,8 +943,8 @@ async fn depth_curves_follow_a_viewer_through_the_router() {
     let prices = Prices::new(registry, Fees::default());
     let now = mpamm_pricing::feeds::now_ms();
     for (sym, mid) in [("MONUSDT", 0.03), ("USDCUSDT", 1.0)] {
-        prices.feeds.bybit.touch(now);
-        prices.feeds.bybit.update(sym, now, |s| {
+        prices.feeds.binance.touch(now);
+        prices.feeds.binance.update(sym, now, |s| {
             s.book.set(mpamm_pricing::Side::Sell, mid * 0.9999, 1e9);
             s.book.set(mpamm_pricing::Side::Buy, mid * 1.0001, 1e9);
             (s.best_bid, s.best_ask) = (mid * 0.9999, mid * 1.0001);
@@ -988,7 +988,7 @@ async fn depth_curves_follow_a_viewer_through_the_router() {
     let snap: Value = serde_json::from_str(data(&first)).unwrap();
     assert_eq!((snap["market"].as_str(), snap["asOfBlock"].as_u64()), (Some("MON/USDC"), Some(20)));
     let curves: Vec<&str> = snap["venues"].as_array().unwrap().iter().map(|c| c["venueId"].as_str().unwrap()).collect();
-    assert_eq!(curves, ["stub", "bybit"]);
+    assert_eq!(curves, ["stub", "binance"]);
     assert_eq!(snap["venues"][0]["points"].as_array().unwrap().len(), 25);
     assert_eq!(snap["missingVenues"], Value::Array(vec![]));
     assert_eq!(calls(), 1);
@@ -1090,8 +1090,7 @@ async fn background_answers_reach_the_matrix_the_history_and_topic_snapshots_but
     let prices = Prices::new(registry, Fees::default());
     let now = mpamm_pricing::feeds::now_ms();
     for (ex, sym, mid) in [
-        (&prices.feeds.bybit, "MONUSDT", 0.03),
-        (&prices.feeds.bybit, "USDCUSDT", 1.0),
+        (&prices.feeds.binance, "MONUSDT", 0.03),
         (&prices.feeds.binance, "BTCUSDT", 90_000.0),
         (&prices.feeds.binance, "USDCUSDT", 1.0),
     ] {

@@ -78,9 +78,20 @@ pub struct Asset {
     pub token: String,
     pub cex: Cex,
     pub cex_symbol: String,
+    /// The exchange whose archive prices past trades, where it isn't `cex`
+    /// (same symbol there). MON is live on Binance, whose archive has only
+    /// trade prices and starts 2026-12-02: Bybit's archived book is closer to
+    /// Binance's mid (1.6 bps apart at the median, against 3.3).
+    pub archive_cex: Option<Cex>,
     /// Wrapped/native basis symbol (Binance) when the on-chain token is a
     /// wrapper whose price differs from the native asset.
     pub wrap_basis_symbol: Option<String>,
+}
+
+impl Asset {
+    pub fn archive_cex(&self) -> Cex {
+        self.archive_cex.unwrap_or(self.cex)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -347,7 +358,7 @@ mod tests {
         assert_eq!(ref_cex("USDC/AUSD"), None, "a stable cross has no exchange rows");
         assert_eq!(
             (ref_cex("MON/USDC"), ref_cex("BTC/MON"), ref_cex("SPYx/USDC")),
-            (Some(Cex::Bybit), Some(Cex::Binance), Some(Cex::Kraken))
+            (Some(Cex::Binance), Some(Cex::Binance), Some(Cex::Kraken))
         );
     }
 

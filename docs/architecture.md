@@ -404,8 +404,9 @@ Trade ids stay `venue-txHash-logIndex`, with the block-level log index. The fail
 ### Markouts
 
 - Markouts anchor on the trade's proposal time, at 0, 5, 10, 30 and 60 s, against the pair-terms reference.
+- MON's market price is Binance's since 2026-12-29, and was Bybit's before: Binance trades about twice as much MON, its price step is a tenth of Bybit's, and its spread is tighter. Marks already stored keep Bybit's price, so a window that spans the change mixes the two for up to 30 days.
 - The reference history keeps every exchange update rather than a sample, so the precise anchor buys real precision.
-- Marks the history couldn't give come from the exchanges' keyless archives, which only Bybit and Binance have. Kraken-priced markets (xStocks, and the stable crosses with an AUSD leg) are marked live only.
+- Marks the history couldn't give come from the exchanges' keyless archives, which only Bybit and Binance have. Kraken-priced markets (xStocks, and the stable crosses with an AUSD leg) are marked live only. MON reads Bybit's archived order book (`archiveCex` in the registry): Binance's archive has trade prices only, which sat 3.3 bps from its own mid at the median where Bybit's mid sat 1.6, and none before it listed MON on 2026-12-02.
 - Later horizons age in memory and are written as they complete.
 
 ### Exact gas

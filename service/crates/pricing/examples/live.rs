@@ -41,7 +41,7 @@ async fn main() {
         }
         println!("{:<14} {:>16.8} closed={}", p.symbol, m, r.market_closed(&p.base));
     }
-    let hist: usize = ["MONUSDT"].iter().map(|s| feeds.bybit.read(s, |x| x.history.len()).unwrap_or(0)).sum();
+    let hist: usize = ["MONUSDT"].iter().map(|s| feeds.binance.read(s, |x| x.history.len()).unwrap_or(0)).sum();
     println!("priced {priced}/{} pairs; MON history points {hist}", reg.pairs.len());
     let _ = stop_tx.send(true);
 }
