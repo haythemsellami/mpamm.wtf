@@ -6,6 +6,7 @@ import { Execution } from './Execution';
 import { Leaderboard } from './Leaderboard';
 import { Markouts } from './Markouts';
 import { Header, PhoneNav, type View } from './Shell';
+import { Tour } from './Tour';
 import { Volume } from './Volume';
 import './v2.css';
 
@@ -70,6 +71,7 @@ export function App() {
         , AGPL-3.0
       </footer>
       <TimingOverlay />
+      <Tour view={view} setView={choose} />
       {mobile && <PhoneNav view={view} />}
     </div>
   );

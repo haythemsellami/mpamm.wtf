@@ -79,6 +79,25 @@
   outline-offset: -2px;
 }
 
+/* The welcome dialog's box; the rest of it is styled inline. The page behind stays put. */
+.v2-tour {
+  width: min(760px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  overflow: auto;
+  background: var(--pn);
+  color: var(--ink);
+}
+.v2-tour:focus {
+  outline: none;
+}
+.v2-tour::backdrop {
+  background: rgb(8 9 11 / 62%);
+}
+:root:has(.v2-tour[open]) {
+  overflow: hidden;
+}
+
 /* A choice from a long list: the browser's own list, under the design's label. */
 .v2-pick {
   position: relative;
