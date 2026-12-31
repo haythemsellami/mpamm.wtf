@@ -6,7 +6,7 @@
 //!                                          exact-in quote (`amountOut` is what
 //!                                          a swap pays)
 //!   pool.getAsset(t) / getRiskFlags(t)   → listing, decimals, swap-enabled bit
-//!   pool.storageVersion()                → which bit that is (v14 moved it)
+//!   pool.storageVersion()                → which bit that is (v14 moved it; v15 keeps it)
 //!   pool.Swapped(…)                      → the trade (amounts = in | out << 128)
 //!   pool.Swap14(w0..w5)                  → the trade from v14 on: legs by id
 //!                                          (w0), amounts in w2, recipient w1
@@ -19,7 +19,9 @@
 //! names its legs by id. The token behind an id is a word in the pool's own
 //! storage, read in `prepare` at the block's parent (its start state), never
 //! taken from a table kept here; a `LegsRetiered` earlier in the same block
-//! moves an id before a later swap reads it.
+//! moves an id before a later swap reads it. Pool v15 (block 135,428,600,
+//! 2026-12-30 22:53:46Z) keeps `Swap14`, legs 0..63 and the layout tag's
+//! meaning, raises the tag to 15 and puts legs 64..127 on the hashed hi page.
 //!
 //! The decode table is static: a swap names both tokens, so it maps to the
 //! first registered pair of those two tokens (either way round) whatever the
@@ -86,13 +88,15 @@ pub const RETIRED_POOL: Address = address!("bbbbbbb04f5b762a4cdd1d89e341e2537e32
 
 /// Every implementation the two proxies have run, oldest first. APPEND-ONLY:
 /// each is a quote-update destination, and the ABIs were checked against it.
-/// Pool v2 ran 0xf1dd from creation, 0x997d from block 125,364,882 and
-/// 0x65c69e from block 128,886,293 (v14).
-pub const IMPLEMENTATIONS: [Address; 4] = [
+/// Pool v2 ran 0xf1dd from creation, 0x997d from block 125,364,882,
+/// 0x65c69e from block 128,886,293 (v14) and 0xbbbb…96cb from block
+/// 135,428,600 (v15).
+pub const IMPLEMENTATIONS: [Address; 5] = [
     address!("154be75fff18c9dfdd15d7f902b64a7b93b2a638"), // retired pool
     address!("f1dd174b3540f298809d51e06ffc9f7f05b161f5"), // pool v2, from creation
     address!("997d371684ccd06a28b3ba51baa0e8fec8f37063"), // pool v2, from block 125,364,882
     address!("65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed"), // pool v2, v14 from block 128,886,293
+    address!("bbbbbbb74e99c379703254e524d6468efa0996cb"), // pool v2, v15 from block 135,428,600
 ];
 
 /// `publishMarks` (dex-evm OracleTobRelay): the keeper's mark push, sent to
@@ -101,27 +105,32 @@ pub const IMPLEMENTATIONS: [Address; 4] = [
 /// selector count there.
 pub const PUSH_SELECTOR: [u8; 4] = [0x01, 0x3b, 0x64, 0x36];
 
-/// Pool v14's storage layout for leg tokens (dex-evm LayoutV14Lib: legBase,
+/// Pool v14/v15 storage layout for leg tokens (dex-evm LayoutV14Lib: legBase,
 /// LO_TOK, S_POOL_HOT, PH_LAYOUT_TAG), as BTR's own indexer reads it. A leg
-/// is read only while the pool's hot word carries layout tag 14, so a v13
-/// word is never taken for a token.
+/// is read only while the pool's hot word carries a layout tag this knows
+/// (14 or 15), so a v13 word is never taken for a token. v15 keeps legs
+/// 0..63 at the v14 slots and puts legs 64..127 on the hashed hi page.
 pub mod legs {
     use alloy_primitives::U256;
 
-    /// Leg ids run 0..LEG_MAX.
+    /// Leg ids run 0..LEG_MAX on v14; v15 raises the domain to LEG_MAX_V15.
     pub const LEG_MAX: u8 = 64;
+    pub const LEG_MAX_V15: u8 = 128;
     /// The pool's hot word, which carries the layout tag at bit 112.
     pub const S_POOL_HOT: u64 = 5;
     const PH_LAYOUT_TAG: usize = 112;
     pub const LAYOUT_TAG: u64 = 14;
+    pub const LAYOUT_TAG_V15: u64 = 15;
     const S_HOT_LEGS: u64 = 45;
     const S_WARM_A: u64 = 128;
     const S_WARM_B: u64 = 256;
     /// The token word's offset inside a leg's 4-word record.
     const LO_TOK: u64 = 3;
+    /// v15 `S_HI` = (keccak256("btr.pool.v15.hi") >> 128) & ~127.
+    const S_HI: [u64; 4] = [0x3bf4a1ce58fe1700, 0x9a07e80e0eb21be5, 0, 0];
 
-    /// The storage slot holding leg `id`'s token (low 160 bits); `None`
-    /// outside the layout.
+    /// The storage slot holding leg `id`'s token (low 160 bits) in the v14
+    /// layout; `None` outside it.
     pub fn token_slot(id: u8) -> Option<u64> {
         let id = u64::from(id);
         let base = match id {
@@ -133,9 +142,30 @@ pub mod legs {
         Some(base + LO_TOK)
     }
 
-    /// The layout tag in the pool's hot word.
+    /// The v15 layout's slot for leg `id`: 0..63 as v14, 64..127 at
+    /// `S_HI + 32 + 4·(id − 64)`.
+    pub fn token_slot_v15(id: u8) -> Option<U256> {
+        let id = u64::from(id);
+        match id {
+            0..64 => token_slot(id as u8).map(U256::from),
+            64..128 => Some(U256::from_limbs(S_HI) + U256::from(32 + 4 * (id - 64)) + U256::from(LO_TOK)),
+            _ => None,
+        }
+    }
+
+    /// The leg token slot under a hot word's layout tag.
+    pub fn token_slot_for(tag: u64, id: u8) -> Option<U256> {
+        match tag {
+            LAYOUT_TAG => token_slot(id).map(U256::from),
+            LAYOUT_TAG_V15 => token_slot_v15(id),
+            _ => None,
+        }
+    }
+
+    /// The layout tag in the pool's hot word (a u8 at bit 112 on v15; v14's
+    /// wider field carried the same value).
     pub fn layout_tag(hot: U256) -> u64 {
-        ((hot >> PH_LAYOUT_TAG) & U256::from(0xffff_ffffu64)).to::<u64>()
+        ((hot >> PH_LAYOUT_TAG) & U256::from(0xffu64)).to::<u64>()
     }
 
     /// The (in, out) leg ids a `Swap14` names: w0 = sender | inId << 160 |
@@ -149,17 +179,20 @@ pub mod legs {
 /// Whether a leg's risk-flag word lets it be swapped, in the layout of the
 /// pool's `storageVersion()`:
 ///  - 5..=12: SWAP_ENABLED at bit 4 (value 16);
-///  - 14: HALT at bit 0, SWAP_ENABLED at bit 1. A halted leg still answers
-///    `getSwapQuote`, but its swap reverts, so it is not depth.
+///  - 14, 15: HALT at bit 0, SWAP_ENABLED at bit 1. A halted leg still
+///    answers `getSwapQuote`, but its swap reverts, so it is not depth.
+///    v15 keeps those bits in the same word (KNOWN_FLAGS_MASK 0x3fbf =
+///    16319; bit 6 reserved and refused, bit 13 FLAT_LO derived), so the
+///    swap gate reads the same two bits.
 ///
 /// Any other version is an error: a wrong bit reads exactly like a quiet
 /// venue.
 pub fn swap_open(storage_version: u64, flags: u16) -> Result<bool, VenueError> {
     match storage_version {
         5..=12 => Ok(flags & 16 != 0),
-        14 => Ok(flags & 2 != 0 && flags & 1 == 0),
+        14 | 15 => Ok(flags & 2 != 0 && flags & 1 == 0),
         v => Err(VenueError::Chain(format!(
-            "BTR pool storageVersion {v} has no known risk-flag layout (known: 5..12, 14)"
+            "BTR pool storageVersion {v} has no known risk-flag layout (known: 5..12, 14, 15)"
         ))),
     }
 }
@@ -483,9 +516,9 @@ fn word_addr(w: U256) -> Addr {
 }
 
 /// One storage word at a block.
-async fn storage_at(rpc: &mpamm_chain::Rpc, pool: &Addr, slot: u64, block: u64) -> Result<U256, VenueError> {
+async fn storage_at(rpc: &mpamm_chain::Rpc, pool: &Addr, slot: U256, block: u64) -> Result<U256, VenueError> {
     let v = rpc
-        .call("eth_getStorageAt", json!([addr_hex(pool), mpamm_chain::quantity(slot), mpamm_chain::quantity(block)]))
+        .call("eth_getStorageAt", json!([addr_hex(pool), format!("0x{slot:x}"), mpamm_chain::quantity(block)]))
         .await
         .map_err(|e| {
             VenueError::Chain(format!("BTR {} slot {slot} at block {block}: {e}", short_hex(&addr_hex(pool))))
@@ -611,14 +644,14 @@ impl Venue for Btr {
             let tag = match tags.get(&pool) {
                 Some(t) => *t,
                 None => {
-                    let t = legs::layout_tag(storage_at(cx.rpc, &pool, legs::S_POOL_HOT, read).await?);
+                    let t = legs::layout_tag(storage_at(cx.rpc, &pool, U256::from(legs::S_POOL_HOT), read).await?);
                     tags.insert(pool, t);
                     t
                 }
             };
-            let got = if tag != legs::LAYOUT_TAG {
-                Err(format!("layout tag {tag} at block {read}, not {}: leg {id} unreadable", legs::LAYOUT_TAG))
-            } else if let Some(slot) = legs::token_slot(id) {
+            let got = if tag != legs::LAYOUT_TAG && tag != legs::LAYOUT_TAG_V15 {
+                Err(format!("layout tag {tag} at block {read}, not 14 or 15: leg {id} unreadable"))
+            } else if let Some(slot) = legs::token_slot_for(tag, id) {
                 let token = word_addr(storage_at(cx.rpc, &pool, slot, read).await?);
                 if token == [0u8; 20] {
                     Err(format!("leg {id} is empty at block {read}"))
@@ -626,7 +659,7 @@ impl Venue for Btr {
                     Ok(token)
                 }
             } else {
-                Err(format!("leg id {id} is outside the v14 layout"))
+                Err(format!("leg id {id} is outside the layout tag {tag}"))
             };
             found.push(((pool, read, id), got));
         }
@@ -859,8 +892,11 @@ impl Venue for Btr {
         // no BTR gas from then on. No twin on today's side: the same fix there
         // (e182fd3) changed its sources signature, which rebuilt its BTR
         // series by itself, so a database migrated from it re-costs these
-        // days too.
-        vec![GasRevision { id: "mark-pushes", from: Some("2026-11-25") }]
+        // days too. v15 adds its implementation to the destinations (12-30).
+        vec![
+            GasRevision { id: "mark-pushes", from: Some("2026-11-25") },
+            GasRevision { id: "v15-impl", from: Some("2026-12-30") },
+        ]
     }
 
     fn history_revisions(&self) -> Vec<HistoryRevision> {
@@ -885,6 +921,11 @@ impl Venue for Btr {
                 from: Some("2026-10-01"),
                 source: RevisionSource::Markets(&["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]),
             },
+            // Pool v15 (block 135,428,600, 2026-12-30 22:53:46Z) emits Swap14
+            // under layout tag 15, which v14's tag check skipped: every fill
+            // since then was dropped. Closed days from 12-30 are re-derived
+            // (today's prefix is re-read as well).
+            HistoryRevision { id: "v15-fills", from: Some("2026-12-30"), source: RevisionSource::Replay },
         ]
     }
 

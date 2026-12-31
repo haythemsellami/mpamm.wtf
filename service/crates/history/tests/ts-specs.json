@@ -59,7 +59,8 @@
   "specs": [
    "history_revision_btr_fill-time-usd=btr#fill-time-usd:2026-10-13",
    "history_revision_btr_swap14-fills=btr#swap14-fills:2026-12-08",
-   "history_revision_btr_stable-crosses=btr#stable-crosses:markets:2026-10-01:USDC/AUSD,USDC/USDT0,USDT0/AUSD"
+   "history_revision_btr_stable-crosses=btr#stable-crosses:markets:2026-10-01:USDC/AUSD,USDC/USDT0,USDT0/AUSD",
+   "history_revision_btr_v15-fills=btr#v15-fills:2026-12-30"
   ]
  },
  "uniswap-v4": {

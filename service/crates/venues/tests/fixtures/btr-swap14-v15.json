@@ -1,0 +1,27 @@
+{
+ "_provenance": "Monad pool 0xbbbbbbbd7060b1ced79c381ead40d73fcb9ae0c6 (proxy, pool v2, layout 15 from upgrade block 135428600, 2026-12-30 22:53:46Z, Upgraded tx 0x38270fa4fa2f5a6663aa4f4763fa707f0496fc3058d025100ce4f909f979fc92). Real Swap14 log read read-only from rpc.monad.xyz, 2026-12-31. expected.tokenIn/tokenOut = the ERC-20 Transfers in the same tx: cbBTC 100000 into the pool, USDC 50930812 out. The leg tokens were read at the parent block 135586779: hot slot 5 tag 15, slot 72 cbBTC, slot 48 USDC.",
+ "logs": [
+  {
+   "log": {
+    "address": "0xbbbbbbbd7060b1ced79c381ead40d73fcb9ae0c6",
+    "topics": [
+     "0x96c3a6c09c5a91af00232ff703a7dfa0aa217c7af407accc8cfdb779498104d3"
+    ],
+    "data": "0x000000000000000003950006dde621d56d17c67d966a0bd2c19f9287e413631b000000000000000000000000dde621d56d17c67d966a0bd2c19f9287e413631b0000000000000000000000000309247c000000000000000000000000000186a000000000000000000000000000005223000000000000000000000000000009200000000000000acb1acaeabffcdab1910000000000000acb1b800000000000000000000000000000000000000000000000000000000000000000000000003eed",
+    "blockNumber": 135586780,
+    "logIndex": 25,
+    "transactionHash": "0x92e77d6b1c0f023ed1916328a40ccfefe9f89d5dea6299e0e3472221369b7fa9"
+   },
+   "expected": {
+    "tokenIn": "0xd18b7ec58cdf4876f6afebd3ed1730e4ce10414b",
+    "tokenOut": "0x754704bc059f8c67012fed69bc8a327a5aafb603",
+    "inId": 6,
+    "outId": 0,
+    "amountIn": "100000",
+    "amountOut": "50930812",
+    "recipient": "0xdde621d56d17c67d966a0bd2c19f9287e413631b",
+    "spreadPbps": 917
+   }
+  }
+ ]
+}
