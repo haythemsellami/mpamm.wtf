@@ -113,9 +113,8 @@ pub const PUSH_SELECTOR: [u8; 4] = [0x01, 0x3b, 0x64, 0x36];
 pub mod legs {
     use alloy_primitives::U256;
 
-    /// Leg ids run 0..LEG_MAX on v14; v15 raises the domain to LEG_MAX_V15.
+    /// Leg ids run 0..LEG_MAX on v14, 0..128 on v15.
     pub const LEG_MAX: u8 = 64;
-    pub const LEG_MAX_V15: u8 = 128;
     /// The pool's hot word, which carries the layout tag at bit 112.
     pub const S_POOL_HOT: u64 = 5;
     const PH_LAYOUT_TAG: usize = 112;
@@ -619,8 +618,8 @@ impl Venue for Btr {
 
     /// Reads the token of every leg the block's `Swap14`s name, at the
     /// block's parent: the swap's start state. One that can never be read
-    /// (the pool not on layout 14 then, an id outside the layout, an empty
-    /// leg) is recorded as such and its swap skipped; a failed read holds.
+    /// (the pool not on layout 14 or 15 then, an id outside the layout, an
+    /// empty leg) is recorded as such and its swap skipped; a failed read holds.
     async fn prepare(&self, cx: &ChainCx<'_>, block: &FinalBlock) -> Result<(), VenueError> {
         let mut wanted: BTreeSet<(Addr, u8)> = BTreeSet::new();
         for l in block.logs.iter().filter(|l| is_pool(&l.address)) {
@@ -649,9 +648,7 @@ impl Venue for Btr {
                     t
                 }
             };
-            let got = if tag != legs::LAYOUT_TAG && tag != legs::LAYOUT_TAG_V15 {
-                Err(format!("layout tag {tag} at block {read}, not 14 or 15: leg {id} unreadable"))
-            } else if let Some(slot) = legs::token_slot_for(tag, id) {
+            let got = if let Some(slot) = legs::token_slot_for(tag, id) {
                 let token = word_addr(storage_at(cx.rpc, &pool, slot, read).await?);
                 if token == [0u8; 20] {
                     Err(format!("leg {id} is empty at block {read}"))
@@ -659,7 +656,7 @@ impl Venue for Btr {
                     Ok(token)
                 }
             } else {
-                Err(format!("leg id {id} is outside the layout tag {tag}"))
+                Err(format!("layout tag {tag} at block {read} has no known slot for leg {id}"))
             };
             found.push(((pool, read, id), got));
         }

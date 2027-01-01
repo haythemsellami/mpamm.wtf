@@ -17,7 +17,7 @@ mod rpc_stub;
 
 use std::collections::BTreeMap;
 
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{keccak256, Address, U256};
 use alloy_sol_types::SolEvent;
 use mpamm_core::{block::hex_bytes, ChainCx, DecodeCx, FinalBlock, FinalLog, Origin, Pricer, Venue, VenueState};
 use mpamm_registry::{parse_address, Registry};
@@ -375,9 +375,9 @@ fn v15_layout_tag_is_u8_and_legs_64_to_127_sit_on_the_hi_page() {
     assert_eq!(legs::layout_tag(U256::from(15u8) << 112), 15);
     // Only the u8 at bit 112: bits above it in the word do not change the tag.
     assert_eq!(legs::layout_tag((U256::from(15u8) << 112) | (U256::from(0xdeadbu64) << 120)), 15);
-    // `S_HI` = keccak256("btr.pool.v15.hi") >> 128 & ~127.
-    let hi =
-        |id: u64| U256::from_limbs([0x3bf4a1ce58fe1700, 0x9a07e80e0eb21be5, 0, 0]) + U256::from(35 + 4 * (id - 64));
+    // The page starts at the hash's high half, rounded down to 128 slots.
+    let s_hi = (U256::from_be_bytes(keccak256("btr.pool.v15.hi").0) >> 128) & !U256::from(127);
+    let hi = |id: u64| s_hi + U256::from(35 + 4 * (id - 64));
     assert_eq!(legs::token_slot_for(14, 63), Some(U256::from(335)));
     assert_eq!(legs::token_slot_for(14, 64), None);
     assert_eq!(legs::token_slot_for(15, 0), Some(U256::from(48)));
