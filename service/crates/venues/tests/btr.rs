@@ -165,7 +165,11 @@ fn every_known_implementation_and_the_proxys_mark_pushes_are_gas_sources() {
     assert!(g.destinations.contains(&v2));
     assert!(g.destinations.contains(&parse_address("0x154be75fff18c9dfdd15d7f902b64a7b93b2a638").unwrap()));
     // Pool v2's later implementations, v14's included (block 128,886,293).
-    for i in ["0x997d371684ccd06a28b3ba51baa0e8fec8f37063", "0x65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed"] {
+    for i in [
+        "0x997d371684ccd06a28b3ba51baa0e8fec8f37063",
+        "0x65c69e0c369c8e6b2ef90859439ed7c63e1fb9ed",
+        "0xbbbbbbb74e99c379703254e524d6468efa0996cb",
+    ] {
         assert!(g.destinations.contains(&parse_address(i).unwrap()), "{i}");
     }
     // Since v14 the keeper pushes to pool v2's proxy, which takes swaps too:
@@ -293,7 +297,7 @@ fn discovered_at(
 ) -> Result<Vec<String>, mpamm_core::VenueError> {
     let r = Registry::get();
     let native = parse_address(&r.native_mon);
-    let enabled = if version == 14 { 2 } else { 16 };
+    let enabled = if version == 14 || version == 15 { 2 } else { 16 };
     let listing: Vec<Listing<'_>> = r
         .tokens
         .iter()
@@ -374,9 +378,26 @@ fn discovery_skips_an_unlisted_asset_whose_flags_read_reverts() {
     assert_eq!(m, ["MON/USDC"]);
 }
 
+// Pool v15 (block 135,428,600, 2026-12-30 22:53:46Z) keeps v14's risk-flag
+// bits and adds no swap gate of its own: KNOWN_FLAGS_MASK 0x3fbf (16319),
+// bit 6 reserved/refused, bit 13 FLAT_LO derived.
+#[test]
+fn discovery_reads_the_v15_flag_layout() {
+    let m = discovered_at(15, &[("USDC", None, None), ("WMON", None, None), ("WETH", None, None)], None).unwrap();
+    assert_eq!(m, ["ETH/USDC", "MON/ETH", "MON/USDC"]);
+    let m =
+        discovered_at(15, &[("USDC", None, None), ("WETH", None, None), ("WMON", None, Some(2 | 8192 | 256))], None)
+            .unwrap();
+    assert_eq!(m, ["ETH/USDC", "MON/ETH", "MON/USDC"]);
+    let m = discovered_at(15, &[("USDC", None, None), ("WETH", None, None), ("WMON", None, Some(3))], None).unwrap();
+    assert_eq!(m, ["ETH/USDC"]);
+    assert!(btr::swap_open(15, 2).unwrap() && btr::swap_open(15, 2 | 8192).unwrap());
+    assert!(!btr::swap_open(15, 1).unwrap() && !btr::swap_open(15, 3).unwrap() && !btr::swap_open(15, 16).unwrap());
+}
+
 #[test]
 fn discovery_fails_loud_on_an_unknown_storage_version() {
-    for v in [4, 13, 15] {
+    for v in [4, 13, 16] {
         let err = discovered_at(v, &[("USDC", None, None), ("WMON", None, None)], Some(0)).unwrap_err();
         assert!(err.to_string().contains(&format!("storageVersion {v} has no known risk-flag layout")), "{err}");
     }
@@ -409,7 +430,7 @@ fn meta_and_history_match_today() {
     assert_eq!((m.color.light.as_str(), m.color.dark.as_str()), ("#1E3A8A", "#E0E7FF"));
     assert_eq!(b.history_from_utc(), Some("2026-10-01"));
     let rev = b.history_revisions();
-    assert_eq!(rev.len(), 3);
+    assert_eq!(rev.len(), 4);
     assert_eq!((rev[0].id, rev[0].from), ("fill-time-usd", Some("2026-10-13")));
     assert_eq!(rev[0].source, RevisionSource::Replay);
     // Every v14 fill was dropped before Swap14 decoded: replayed from 12-08.
@@ -420,9 +441,17 @@ fn meta_and_history_match_today() {
         (rev[2].id, rev[2].from, rev[2].source),
         ("stable-crosses", Some("2026-10-01"), RevisionSource::Markets(&["USDC/USDT0", "USDC/AUSD", "USDT0/AUSD"]))
     );
+    // Pool v15 skipped every Swap14 under layout tag 15: replayed from 12-30.
+    assert_eq!((rev[3].id, rev[3].from, rev[3].source), ("v15-fills", Some("2026-12-30"), RevisionSource::Replay));
     // The keeper's pushes went to 0x997d from block 125,364,882 (2026-11-25)
     // and to the proxy from v14; builds before both rules booked none.
-    assert_eq!(b.gas_revisions(), [GasRevision { id: "mark-pushes", from: Some("2026-11-25") }]);
+    assert_eq!(
+        b.gas_revisions(),
+        [
+            GasRevision { id: "mark-pushes", from: Some("2026-11-25") },
+            GasRevision { id: "v15-impl", from: Some("2026-12-30") },
+        ]
+    );
     assert_eq!(Address::from(to_addr(btr::POOL)), btr::POOL);
 }
 

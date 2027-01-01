@@ -17,7 +17,7 @@ mod rpc_stub;
 
 use std::collections::BTreeMap;
 
-use alloy_primitives::{Address, U256};
+use alloy_primitives::{keccak256, Address, U256};
 use alloy_sol_types::SolEvent;
 use mpamm_core::{block::hex_bytes, ChainCx, DecodeCx, FinalBlock, FinalLog, Origin, Pricer, Venue, VenueState};
 use mpamm_registry::{parse_address, Registry};
@@ -30,10 +30,12 @@ use rpc_stub::{Answer, Stub};
 use serde_json::{json, Value};
 
 const FX: &str = include_str!("fixtures/btr-swap14.json");
+const FX_V15: &str = include_str!("fixtures/btr-swap14-v15.json");
 const ETH_USD: f64 = 3_000.0;
 const USDC: &str = "0x754704bc059f8c67012fed69bc8a327a5aafb603";
 const WETH: &str = "0xee8c0e9f1bffb4eb878d8f15f368a02a35481242";
 const USDT0: &str = "0xe7cd86e13ac4309349f30b3435a9d337750fc82d";
+const CBBTC: &str = "0xd18b7ec58cdf4876f6afebd3ed1730e4ce10414b";
 
 fn fx() -> Vec<Value> {
     serde_json::from_str::<Value>(FX).unwrap()["logs"].as_array().unwrap().clone()
@@ -108,6 +110,15 @@ fn legs_history(move_at: Option<u64>) -> History {
     if let Some(b) = move_at {
         h.get_mut(&legs::token_slot(1).unwrap()).unwrap().push((b, word_of(USDT0)));
     }
+    h
+}
+
+/// The v15 pool on layout tag 15; leg 6 cbBTC, leg 0 USDC.
+fn v15_history() -> History {
+    let mut h = History::new();
+    h.insert(legs::S_POOL_HOT, vec![(0, U256::from(15u8) << 112)]);
+    h.insert(legs::token_slot(0).unwrap(), vec![(0, word_of(USDC))]);
+    h.insert(legs::token_slot(6).unwrap(), vec![(0, word_of(CBBTC))]);
     h
 }
 
@@ -301,4 +312,80 @@ async fn a_failed_read_holds_the_block() {
     let state = VenueState::default();
     let err = v.decode(&DecodeCx { registry: Registry::get(), pricer: &TestPrices, state: &state }, &b).unwrap_err();
     assert!(err.to_string().contains("was not read"), "{err}");
+}
+
+#[tokio::test]
+async fn the_recorded_v15_swap_decodes_under_layout_tag_15() {
+    let fx: Value = serde_json::from_str(FX_V15).unwrap();
+    let e = &fx["logs"][0];
+    let (number, l) = log_of(&e["log"]);
+    let x = &e["expected"];
+    let stub = node(v15_history()).await;
+    let fills = decode_on(&Btr::default(), &stub, &block(number, vec![l])).await.unwrap();
+    assert_eq!(fills.len(), 1);
+    let f = &fills[0];
+    let tx = e["log"]["transactionHash"].as_str().unwrap();
+    assert_eq!(f.id, format!("btr-{tx}-{}", e["log"]["logIndex"].as_u64().unwrap()));
+    assert_eq!((f.venue_id.as_str(), f.market.as_str()), ("btr", "cbBTC/USDC"));
+    assert_eq!((f.side, f.category), (Side::Sell, FillCategory::Unknown));
+    assert_eq!((f.tx_hash.as_str(), f.block_number, f.pool.as_str()), (tx, number, "btr 0xbbbbbbbd"));
+    assert_eq!(f.to, short_hex(x["recipient"].as_str().unwrap()));
+    assert!(close(f.base_amount, 0.001, 1e-12), "{}", f.base_amount);
+    assert!(close(f.usd, 50.930812, 1e-12), "{}", f.usd);
+    assert!(close(f.exec_px, 50_930.812, 1e-12), "{}", f.exec_px);
+    // The hot word and both legs were read at the swap's parent block.
+    let r = reads(&stub);
+    assert!(r.contains(&(legs::S_POOL_HOT, number - 1)), "{r:?}");
+    assert!(r.contains(&(legs::token_slot(0).unwrap(), number - 1)), "{r:?}");
+    assert!(r.contains(&(legs::token_slot(6).unwrap(), number - 1)), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_v15_high_leg_reads_its_token_slot_from_the_hi_page() {
+    let fx: Value = serde_json::from_str(FX_V15).unwrap();
+    let e = &fx["logs"][0];
+    let (number, mut swap) = log_of(&e["log"]);
+    // w0 inId bits 160..167: move the input leg from 6 to 64.
+    swap.data[11] = 64;
+    let hi = legs::token_slot_v15(64).unwrap();
+    let hi_hex = format!("0x{hi:x}");
+    let want = hi_hex.clone();
+    let stub = Stub::start(move |method, params| -> Answer {
+        assert_eq!(method, "eth_getStorageAt");
+        assert_eq!(params[0].as_str().unwrap(), format!("{}", btr::POOL).to_lowercase());
+        assert_eq!(quantity(&params[2]), number - 1);
+        let w = match params[1].as_str().unwrap() {
+            "0x5" => U256::from(15u8) << 112,
+            "0x30" => word_of(USDC),
+            s if s == want => word_of(CBBTC),
+            other => panic!("unexpected slot {other}"),
+        };
+        Ok(json!(format!("0x{w:064x}")))
+    })
+    .await;
+    let f = decode_on(&Btr::default(), &stub, &block(number, vec![swap])).await.unwrap().remove(0);
+    assert_eq!((f.market.as_str(), f.side), ("cbBTC/USDC", Side::Sell));
+    assert!(close(f.base_amount, 0.001, 1e-12));
+    assert!(close(f.usd, 50.930812, 1e-12));
+    assert!(stub.seen().iter().any(|s| s.params[1].as_str() == Some(hi_hex.as_str())));
+}
+
+#[test]
+fn v15_layout_tag_is_u8_and_legs_64_to_127_sit_on_the_hi_page() {
+    assert_eq!(legs::layout_tag(U256::from(15u8) << 112), 15);
+    // Only the u8 at bit 112: bits above it in the word do not change the tag.
+    assert_eq!(legs::layout_tag((U256::from(15u8) << 112) | (U256::from(0xdeadbu64) << 120)), 15);
+    // The page starts at the hash's high half, rounded down to 128 slots.
+    let s_hi = (U256::from_be_bytes(keccak256("btr.pool.v15.hi").0) >> 128) & !U256::from(127);
+    let hi = |id: u64| s_hi + U256::from(35 + 4 * (id - 64));
+    assert_eq!(legs::token_slot_for(14, 63), Some(U256::from(335)));
+    assert_eq!(legs::token_slot_for(14, 64), None);
+    assert_eq!(legs::token_slot_for(15, 0), Some(U256::from(48)));
+    assert_eq!(legs::token_slot_for(15, 63), Some(U256::from(335)));
+    assert_eq!(legs::token_slot_for(15, 64), Some(hi(64)));
+    assert_eq!(legs::token_slot_for(15, 127), Some(hi(127)));
+    assert_eq!(legs::token_slot_for(15, 128), None);
+    assert_eq!(legs::token_slot_for(13, 0), None);
+    assert_eq!(legs::token_slot(64), None);
+    assert_eq!(legs::token_slot_v15(128), None);
 }
